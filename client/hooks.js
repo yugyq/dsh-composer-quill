@@ -250,9 +250,13 @@
         return undefined
       }
     const overlayBlocking = () => {
-      // The layer is fixed with a high z-index: without this it painted grey text
-      // over dialogs opened from the sidebar. A dialog that contains the composer
-      // itself (some hosts nest it) must not count.
+      // Dialogs (modals at 1000) now stack above the ghost on their own, but the
+      // ghost is still cleared: a dialog with a translucent mask would otherwise
+      // leave the suggestion half-visible inside it. Menus, popovers and tooltips
+      // are deliberately NOT in this list — they open and close around a draft
+      // whose suggestion should survive, and the layer's z-index already puts
+      // them above it (see LAYER_Z_INDEX in ghost-layer.js). A dialog that
+      // contains the composer itself (some hosts nest it) must not count.
       const editor = editorEl()
       const dialogs = typeof document.querySelectorAll === 'function'
   ? document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')

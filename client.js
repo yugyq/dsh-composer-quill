@@ -12,9 +12,11 @@
  * Completion and cleanup are therefore a single entry rather than two. Nothing
  * mutates the draft without an explicit accept.
  *
- * The inline ghost is an absolutely positioned layer inside the composer, so the
- * host's own overflow clips it and dialogs cover it. Hints live in the composer dock
- * row in normal flow, so a suggestion stays reachable even without the inline layer.
+ * The inline ghost is a fixed layer on <body>: above the composer's pane, below the
+ * host's menus, popovers and dialogs (see LAYER_Z_INDEX in ghost-layer.js), so a
+ * long suggestion can grow past the composer card without covering host overlays.
+ * Hints live in the composer dock row in normal flow, so a suggestion stays
+ * reachable even without the inline layer.
  *
  * A beacon is posted once per mount and one `paint` report records the real
  * rects, so a silent failure leaves a trace in the Host's composer-quill.log.
@@ -2341,6 +2343,24 @@ const COVERED_DEBOUNCE_MS = 1200
     // claimed last is the one on screen; everyone else goes quiet.
     let liveLayer = null
 
+    /**
+     * Where the ghost sits in the host's stacking order. It has to clear the pane
+     * the composer lives in — dock cells stack at 10 and floating cells at 60 — and
+     * stay under every surface that may open on top of the composer: context menus
+     * at 70, tooltips/hovercards at 100, modals at 1000, and the menu/toast portals
+     * at 1100/1101 (all hardcoded in the host's `dsh-web-frontend` stylesheet).
+     * 65 is the one slot between the floating dock layer and the first overlay.
+     *
+     * 0.33.7 used 2147483000, which is above all of them: a fixed body-level layer
+     * with a top-of-document z-index covered the permission menu and the session
+     * stats popover whenever they opened over the composer. `overlayBlocking()`
+     * only clears dialogs, and it runs when the ghost paints, not when a menu
+     * opens — so no repaint can be relied on to get out of the way. The number
+     * itself was the bug: lowering it lets the host's own overlays cover the
+     * ghost, whatever their opening order.
+     */
+    const LAYER_Z_INDEX = 65
+
 
     function createGhostLayer(owner = '') {
       // The Session this layer belongs to. A dock that has been unmounted keeps a
@@ -2712,7 +2732,8 @@ const COVERED_DEBOUNCE_MS = 1200
         // On <body>, fixed: the composer's own overflow clipped the tail after two lines
         // no matter how much height the text wanted. A viewport-anchored layer cannot be
         // clipped by an ancestor, and `place()` already works in viewport coordinates.
-        host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;overflow:visible;z-index:2147483000;pointer-events:none;'
+        // LAYER_Z_INDEX keeps it above the composer's pane but below the host's overlays.
+        host.style.cssText = `position:fixed;left:0;top:0;width:0;height:0;overflow:visible;z-index:${LAYER_Z_INDEX};pointer-events:none;`
         textEl = document.createElement('div')
         textEl.setAttribute('data-composer-quill', 'text')
         spacerEl = document.createElement('i')
@@ -3188,9 +3209,13 @@ const COVERED_DEBOUNCE_MS = 1200
         return undefined
       }
     const overlayBlocking = () => {
-      // The layer is fixed with a high z-index: without this it painted grey text
-      // over dialogs opened from the sidebar. A dialog that contains the composer
-      // itself (some hosts nest it) must not count.
+      // Dialogs (modals at 1000) now stack above the ghost on their own, but the
+      // ghost is still cleared: a dialog with a translucent mask would otherwise
+      // leave the suggestion half-visible inside it. Menus, popovers and tooltips
+      // are deliberately NOT in this list — they open and close around a draft
+      // whose suggestion should survive, and the layer's z-index already puts
+      // them above it (see LAYER_Z_INDEX in ghost-layer.js). A dialog that
+      // contains the composer itself (some hosts nest it) must not count.
       const editor = editorEl()
       const dialogs = typeof document.querySelectorAll === 'function'
   ? document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')
