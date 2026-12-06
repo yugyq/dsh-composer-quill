@@ -9,6 +9,24 @@
     // claimed last is the one on screen; everyone else goes quiet.
     let liveLayer = null
 
+    /**
+     * Where the ghost sits in the host's stacking order. It has to clear the pane
+     * the composer lives in — dock cells stack at 10 and floating cells at 60 — and
+     * stay under every surface that may open on top of the composer: context menus
+     * at 70, tooltips/hovercards at 100, modals at 1000, and the menu/toast portals
+     * at 1100/1101 (all hardcoded in the host's `dsh-web-frontend` stylesheet).
+     * 65 is the one slot between the floating dock layer and the first overlay.
+     *
+     * 0.33.7 used 2147483000, which is above all of them: a fixed body-level layer
+     * with a top-of-document z-index covered the permission menu and the session
+     * stats popover whenever they opened over the composer. `overlayBlocking()`
+     * only clears dialogs, and it runs when the ghost paints, not when a menu
+     * opens — so no repaint can be relied on to get out of the way. The number
+     * itself was the bug: lowering it lets the host's own overlays cover the
+     * ghost, whatever their opening order.
+     */
+    const LAYER_Z_INDEX = 65
+
 
     function createGhostLayer(owner = '') {
       // The Session this layer belongs to. A dock that has been unmounted keeps a
@@ -380,7 +398,8 @@
         // On <body>, fixed: the composer's own overflow clipped the tail after two lines
         // no matter how much height the text wanted. A viewport-anchored layer cannot be
         // clipped by an ancestor, and `place()` already works in viewport coordinates.
-        host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;overflow:visible;z-index:2147483000;pointer-events:none;'
+        // LAYER_Z_INDEX keeps it above the composer's pane but below the host's overlays.
+        host.style.cssText = `position:fixed;left:0;top:0;width:0;height:0;overflow:visible;z-index:${LAYER_Z_INDEX};pointer-events:none;`
         textEl = document.createElement('div')
         textEl.setAttribute('data-composer-quill', 'text')
         spacerEl = document.createElement('i')

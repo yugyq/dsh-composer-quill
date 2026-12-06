@@ -12,9 +12,11 @@
  * Completion and cleanup are therefore a single entry rather than two. Nothing
  * mutates the draft without an explicit accept.
  *
- * The inline ghost is an absolutely positioned layer inside the composer, so the
- * host's own overflow clips it and dialogs cover it. Hints live in the composer dock
- * row in normal flow, so a suggestion stays reachable even without the inline layer.
+ * The inline ghost is a fixed layer on <body>: above the composer's pane, below the
+ * host's menus, popovers and dialogs (see LAYER_Z_INDEX in ghost-layer.js), so a
+ * long suggestion can grow past the composer card without covering host overlays.
+ * Hints live in the composer dock row in normal flow, so a suggestion stays
+ * reachable even without the inline layer.
  *
  * A beacon is posted once per mount and one `paint` report records the real
  * rects, so a silent failure leaves a trace in the Host's composer-quill.log.

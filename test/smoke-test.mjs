@@ -1267,6 +1267,22 @@ check('the served client.js is generated from client/ and in sync', () => {
   assert.equal(shipped, buildClient(), 'client.js is stale: run `npm run build:client`')
 })
 
+check('the ghost layer sits between the composer pane and the host overlays', () => {
+  // Host stacking order (all hardcoded in dsh-web-frontend's stylesheet): dock cells
+  // 10, floating cells 60, context menu 70, tooltip/hovercard 100, modal 1000, and the
+  // menu/toast portals at 1100/1101. The ghost is a fixed layer on <body>, so its
+  // z-index alone decides whether the host's menus open above it: 2147483000 painted
+  // the suggestion over the permission menu and the session stats popover. Above 70
+  // it covers those overlays again; at or below 60 it hides under the composer's own
+  // pane. The value is checked on the shipped bundle because that is what the Host loads.
+  const shipped = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const match = /const LAYER_Z_INDEX = (\d+)/.exec(shipped)
+  assert.ok(match, 'LAYER_Z_INDEX is missing from client.js')
+  const z = Number(match[1])
+  assert.ok(z > 60, `ghost z-index ${z} hides under the floating dock layer (60)`)
+  assert.ok(z < 70, `ghost z-index ${z} paints over the host's context menu (70)`)
+})
+
 // The client's own state lives inside the module it just built: a fresh factory call
 // per case would re-run all its module-level caches, but the slot components below are
 // already bound to one face. Clearing the stores is enough.

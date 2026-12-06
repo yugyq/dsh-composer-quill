@@ -2090,6 +2090,67 @@ def main() -> int:
             f"焦点={s94_focus} 被拦截={s94_press.get('prevented')} 灰字 {s94_visible}->{s94_layers}",
         )
 
+        # ---- S96 灰字在宿主菜单/弹窗下面、在输入框与浮动面板上面
+        # 图层是挂在 <body> 上的 fixed 层，z-index 决定一切。命中测试走的是同一套
+        # 层叠顺序：临时把灰字恢复成可命中，点在同一点上，谁在上面就返回谁。
+        page.reload()
+        page.wait_for_selector("[data-composer-input]")
+        page.wait_for_function("() => window.__harnessReady === true", timeout=15000)
+        page.wait_for_timeout(1200)
+        h("typeLive('把这段构建日志从头到尾看一遍')")
+        s96 = {}
+        for _ in range(12):
+            page.wait_for_timeout(400)
+            s96 = page.evaluate(
+                """() => {
+                    const layer = document.querySelector('[data-composer-quill="layer"]');
+                    const text = document.querySelector('[data-composer-quill="text"]');
+                    if (layer === null || text === null || !(text.textContent || '').length) return { ghost: 0 };
+                    const r = text.getBoundingClientRect();
+                    const hitAt = () => {
+                        const prev = text.style.pointerEvents;
+                        text.style.pointerEvents = 'auto';
+                        const node = document.elementFromPoint(r.left + Math.min(40, r.width / 2), r.top + 8);
+                        text.style.pointerEvents = prev;
+                        return node === null ? '' : (node.id || node.getAttribute('data-composer-quill') || node.tagName);
+                    };
+                    const overlay = (id, z) => {
+                        const box = document.createElement('div');
+                        box.id = id;
+                        box.style.cssText = `position:fixed;left:${r.left - 4}px;top:${r.top - 4}px;width:${r.width + 8}px;height:${r.height + 8}px;background:#fff;z-index:${z};`;
+                        document.body.appendChild(box);
+                        const hit = hitAt();
+                        box.remove();
+                        return hit;
+                    };
+                    return {
+                        ghost: (text.textContent || '').length,
+                        z: Number(getComputedStyle(layer).zIndex),
+                        bare: hitAt(),
+                        float60: overlay('s96-float', 60),
+                        ctx70: overlay('s96-ctx', 70),
+                        modal1000: overlay('s96-modal', 1000),
+                        menu1100: overlay('s96-menu', 1100),
+                    };
+                }"""
+            )
+            if s96.get("ghost"):
+                break
+        record(
+            "S96 灰字在宿主菜单与弹窗下面、在输入框上面",
+            bool(s96.get("ghost"))
+            and s96.get("z", 9999) < 70
+            and s96.get("bare") == "text"
+            # 浮动面板（60）与输入框同侧：灰字必须还在它上面，否则自己被盖住。
+            and s96.get("float60") == "text"
+            and s96.get("ctx70") == "s96-ctx"
+            and s96.get("modal1000") == "s96-modal"
+            and s96.get("menu1100") == "s96-menu",
+            f"z={s96.get('z')} 命中 无遮挡={s96.get('bare')} 浮动60={s96.get('float60')} "
+            f"菜单70={s96.get('ctx70')} 弹窗1000={s96.get('modal1000')} 菜单1100={s96.get('menu1100')}",
+        )
+        h("setComposeMode('ok')")
+
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
         page.screenshot(path="daily-final.png")
 
@@ -2104,7 +2165,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 95
+EXPECTED_SCENARIOS = 96
 
 
 if __name__ == "__main__":
