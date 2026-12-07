@@ -2149,6 +2149,25 @@ def main() -> int:
             f"z={s96.get('z')} 命中 无遮挡={s96.get('bare')} 浮动60={s96.get('float60')} "
             f"菜单70={s96.get('ctx70')} 弹窗1000={s96.get('modal1000')} 菜单1100={s96.get('menu1100')}",
         )
+        # ---- S97 切会话时要留下「我做过决定」的痕迹（issue 里的埋点缺口）
+        # 这一条分支里除了复位一堆 ref，还要停表、取消在飞请求、复位 lastRequested。
+        # 线上 0.33.21 三天里三个会话、十六次挂载、十三次恢复，这条 beacon 一条都没有：
+        # 说明线上那块 dock 在切会话时被重新挂载了，`prior === null` 提前 return 吃掉整段。
+        # 这里钉住的是「只要实例没被换掉，这条分支就会跑并留下 switch 开头的 detail」。
+        h("setSession('s97-a')")
+        page.wait_for_timeout(400)
+        decisions_before = len([c for c in h("calls") if c.get("event") == "dock-decision"])
+        h("setSession('s97-b')")
+        page.wait_for_timeout(500)
+        decisions = [c for c in h("calls") if c.get("event") == "dock-decision"][decisions_before:]
+        switched = [c for c in decisions if str(c.get("detail", "")).startswith("switch ")]
+        record(
+            "S97 切会话会走那条分支并记一条 dock-decision",
+            len(switched) >= 1,
+            f"dock-decision={len(decisions)} switch={len(switched)} "
+            f"detail={[c.get('detail') for c in decisions][:2]!r}",
+        )
+
         h("setComposeMode('ok')")
 
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
@@ -2165,7 +2184,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 96
+EXPECTED_SCENARIOS = 97
 
 
 if __name__ == "__main__":
