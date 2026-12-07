@@ -176,8 +176,10 @@ async function gradeOne(index, row) {
   const whole = String(row.text ?? '')
   const prefix = draft.trim()
   const suggestion = prefix !== '' && whole.startsWith(prefix) ? whole.slice(prefix.length) : whole
+  // A probe that built its own transcript (a sliced conversation, a synthetic context)
+  // passes the exact strings the model saw; the corpus lookup stays the fallback.
   const payload = {
-    transcript: trimTranscript(source.events ?? []),
+    transcript: typeof row.transcript === 'string' ? row.transcript : trimTranscript(source.events ?? []),
     draft,
     suggestion,
     reference: SHOW_REFERENCE ? (source.expectedTail ?? row.expected ?? null) : null,
