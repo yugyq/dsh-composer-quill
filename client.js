@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.33.20'
+    const BUILD = '0.33.21'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -2344,12 +2344,15 @@ const COVERED_DEBOUNCE_MS = 1200
     let liveLayer = null
 
     /**
-     * Where the ghost sits in the host's stacking order. It has to clear the pane
-     * the composer lives in — dock cells stack at 10 and floating cells at 60 — and
-     * stay under every surface that may open on top of the composer: context menus
-     * at 70, tooltips/hovercards at 100, modals at 1000, and the menu/toast portals
-     * at 1100/1101 (all hardcoded in the host's `dsh-web-frontend` stylesheet).
-     * 65 is the one slot between the floating dock layer and the first overlay.
+     * Where the ghost sits in the host's stacking order. Measured on 0.2.3-alpha.4:
+     * the composer's own ancestors never go above 1, and the one absolutely
+     * positioned layer that overlaps the input box is the app's overlay layer at 20.
+     * Above it the host stacks its own surfaces — context menus at 70 (70 and 71 are
+     * the only values in the 60–99 band), tooltips at 100, modals at 1000, and the
+     * menu/toast portals at 1100/1101 — so 65 clears the composer and still loses to
+     * every one of them. (An earlier version of this note said dock cells stack at 10
+     * and floating cells at 60; that is what the stylesheet declares, not where the
+     * composer actually sits. The numbers above are the ones that were measured.)
      *
      * 0.33.7 used 2147483000, which is above all of them: a fixed body-level layer
      * with a top-of-document z-index covered the permission menu and the session

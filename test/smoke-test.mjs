@@ -6971,6 +6971,37 @@ group('host: the per-session ledger')
     assert.equal(rows.some((row) => row.sessionId === 's-24'), false, 'beyond the payload limit')
   })
 
+  await checkAsync('the ledger drops the oldest sessions instead of growing forever', async () => {
+    const { trimSessions, SESSION_CAPACITY, noteUsage, flushUsage, usageLedgerPath, resetUsage } = host.__test
+    // The pure rule first: newest kept, oldest dropped, and the row being written right
+    // now is exempt even before its timestamp exists (sessionEntry creates it at 0).
+    const oneshot = {}
+    for (let i = 0; i < 10; i += 1) oneshot[`s-${String(i).padStart(3, '0')}`] = { calls: 1, adopted: 0, lastAt: i }
+    trimSessions(oneshot)
+    assert.equal(Object.keys(oneshot).length, 10, 'below the cap nothing is dropped')
+    const fresh = { 's-new': { calls: 0, adopted: 0, lastAt: 0 } }
+    for (let i = 0; i < SESSION_CAPACITY; i += 1) fresh[`old-${i}`] = { calls: 1, adopted: 0, lastAt: 1000 + i }
+    trimSessions(fresh, 's-new')
+    assert.equal(fresh['s-new'] !== undefined, true, 'the session being touched survives')
+    assert.equal(Object.keys(fresh).length, SESSION_CAPACITY, 'still capped')
+
+    // Then the real path: a call per session must not leave the map growing on disk.
+    const file = usageLedgerPath()
+    rmSync(file, { force: true })
+    resetUsage()
+    for (let i = 0; i < SESSION_CAPACITY + 10; i += 1) {
+      noteUsage({ mode: 'compose', model: 'deepseek-flash', usage: { inputTokens: 1 }, sessionId: `sess-${i}`, at: 1_000_000 + i })
+    }
+    await flushUsage({ force: true })
+    const onDisk = JSON.parse(readFileSync(file, 'utf8'))
+    const keys = Object.keys(onDisk.sessions ?? {})
+    assert.equal(keys.length, SESSION_CAPACITY, `on disk: ${keys.length} sessions`)
+    assert.equal(keys.includes('sess-0'), false, 'the oldest session is gone')
+    assert.equal(keys.includes(`sess-${SESSION_CAPACITY + 9}`), true, 'the newest session is there')
+    rmSync(file, { force: true })
+    resetUsage()
+  })
+
   check('merging two ledgers adds sessions instead of replacing them', () => {
     const { addLedgerData } = host.__test
     const merged = addLedgerData(
@@ -6981,6 +7012,17 @@ group('host: the per-session ledger')
     assert.deepEqual(merged.sessions.t, { calls: 1, adopted: 0, lastAt: 3 })
     assert.equal(merged.adoptedUnknown, 3)
   })
+
+check('the manifest admits the runtimes we test and refuses 0.3 prereleases', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  // The Host evaluates engines.dsh with semver's { includePrerelease: true }
+  // (@deepseek-ai/dsh-app-boot, `satisfies()`), so 0.2.x prereleases — 0.2.1-rc.2
+  // through 0.2.3-alpha.4 — already satisfy the lower bound without a `-0` suffix.
+  // The upper bound does need one: plain `<0.3.0` also admits 0.3.0-rc.1, a release
+  // line this plugin has never run on.
+  assert.equal(manifest.engines?.dsh, '>=0.2.1-rc.2 <0.3.0-0')
+  assert.equal(manifest.engines?.node, '>=20')
+})
 
 // ---- documentation counts -------------------------------------------------
 // README and DEVELOPMENT state how many checks and scenarios exist. Those four
