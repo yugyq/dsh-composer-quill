@@ -2200,11 +2200,14 @@ def main() -> int:
             c for c in later
             if c.get("event") == "ignored" and c.get("reason") == "turn-started" and c.get("id") == shown_id
         ]
+        # One send is one outcome: if a dismissal already claimed this showing, the
+        # turn window must not add a second row for the same id.
+        claimed = [c for c in later if c.get("event") == "ignored" and c.get("id") == shown_id]
         reasons = " ".join(f"{c.get('reason')}:{c.get('id')}" for c in ignores)
         record(
             "S98 发送时被清掉的建议补记一条 ignored(turn-started)",
-            shown_id != "" and len(ignores) == 1,
-            f"建议 id={shown_id[:12]!r} 忽略上报={len(ignores)} 原因={reasons.strip()[:40] or '无'}",
+            shown_id != "" and len(ignores) == 1 and len(claimed) == 1,
+            f"建议 id={shown_id[:12]!r} 忽略上报={len(ignores)} 同一 id 的行数={len(claimed)} 原因={reasons.strip()[:40] or '无'}",
         )
 
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")

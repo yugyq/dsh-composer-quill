@@ -1212,6 +1212,9 @@ const COVERED_DEBOUNCE_MS = 1200
       // that empties the draft, so a React-side deadline never fires.
       /** @type {any} */
       let pendingTimer = null
+      // Any explicit outcome has already claimed the showing: a later clear (the send
+      // path empties the draft right after it) must not arm the window again.
+      let outcomeTaken = false
       let turnStartedListener = null
       const pendingWindowMs = 1500
 
@@ -1311,12 +1314,19 @@ const COVERED_DEBOUNCE_MS = 1200
         },
         /** A suggestion was shown and thrown away. */
         noteIgnored: () => {
+          // Someone already accounted for this showing (a dismissal, a send the turn
+          // branch saw, typing over): the turn window must not add a second row.
+          cancelPendingTurn()
+          outcomeTaken = true
           ignoredStreak += 1
           recomputeSuppress()
           return ignoredStreak
         },
         /** One accept earns rewrites back. */
         noteAccepted: () => {
+          // Accepting resolves the showing: nothing left for the turn window to say.
+          cancelPendingTurn()
+          outcomeTaken = true
           ignoredStreak = 0
           recomputeSuppress()
         },
@@ -1478,7 +1488,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // The id is the join key: a showing that was cleared is worth reporting even
           // when the draft it was written for is already gone (the Host empties the
           // composer first, and the store has no draft to remember by then).
-          if (shownId !== '') {
+          if (shownId !== '' && !outcomeTaken) {
             armPendingTurn({ id: shownId, draft: shownDraft, at: Date.now() })
           }
           acc = ''
@@ -1567,6 +1577,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // A restored suggestion can arrive for the empty draft right after a send;
           // that is not a new showing, so it must not close the turn-started window.
           if (typeof draft === 'string' && draft !== '') cancelPendingTurn()
+          if (typeof draft === 'string' && draft !== '') outcomeTaken = false
           shownId = typeof id === 'string' ? id : ''
           shownDraft = typeof draft === 'string' ? draft : ''
           const full = typeof text === 'string' ? text : ''
