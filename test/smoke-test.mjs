@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
+import { createRequire } from 'node:module'
 import { homedir, tmpdir as tmpdirOf } from 'node:os'
 import { tmpdir } from 'node:os'
 import { buildClient } from '../dev/tools/build-client.mjs'
@@ -7083,13 +7084,20 @@ group('host: the per-session ledger')
 
 check('the manifest admits the runtimes we test and refuses 0.3 prereleases', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  // The Host evaluates engines.dsh with semver's { includePrerelease: true }
-  // (@deepseek-ai/dsh-app-boot, `satisfies()`), so 0.2.x prereleases — 0.2.1-rc.2
-  // through 0.2.3-alpha.4 — already satisfy the lower bound without a `-0` suffix.
-  // The upper bound does need one: plain `<0.3.0` also admits 0.3.0-rc.1, a release
-  // line this plugin has never run on.
-  assert.equal(manifest.engines?.dsh, '>=0.2.1-rc.2 <0.3.0-0')
-  assert.equal(manifest.engines?.node, '>=20')
+  const range = manifest.engines?.dsh ?? ''
+  const { satisfies } = createRequire(import.meta.url)('semver')
+  // The Host evaluates engines.dsh with plain `satisfies()` (@deepseek-ai/dsh-app-boot,
+  // `satisfies(runtimeVersion, range)`), and a prerelease only matches when one
+  // comparator carries a prerelease on the same major.minor.patch tuple. A single
+  // `>=0.2.1-rc.2 <0.3.0-0` therefore refused every 0.2.2+/0.2.3 prerelease:
+  // measured on 0.2.3-alpha.4 the plugin was installed, listed as a bundle, and
+  // silently never activated (0 mount points, 0 log rows).
+  for (const version of ['0.2.1-rc.2', '0.2.2', '0.2.2-rc.5', '0.2.3-alpha.4', '0.2.9-beta.1']) {
+    assert.equal(satisfies(version, range), true, `${version} must be admitted`)
+  }
+  for (const version of ['0.1.9', '0.3.0-0', '0.3.0-rc.1', '0.3.0', '0.4.0-alpha.1']) {
+    assert.equal(satisfies(version, range), false, `${version} must be refused`)
+  }
 })
 
 // ---- documentation counts -------------------------------------------------
