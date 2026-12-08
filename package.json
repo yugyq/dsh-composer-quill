@@ -91,11 +91,12 @@
     "check:scratch": "node dev/tools/check-scratch.mjs"
   },
   "devDependencies": {
+    "semver": "^7.6.3",
     "typescript": "^5.9.3"
   },
   "peerDependencies": {
-    "@deepseek/dsh-llm": "*",
     "@deepseek/dsh-conversation": "*",
+    "@deepseek/dsh-llm": "*",
     "@deepseek/dsh-slots": "*"
   },
   "peerDependenciesMeta": {
