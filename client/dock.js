@@ -112,7 +112,10 @@
        * reported once — the text itself never leaves the browser.
        */
       React.useEffect(() => {
-        if (latest.current.capture !== true || typeof report !== 'function') return
+        // Not gated on `capture`: this row carries an id and nothing else, and the
+        // bucket is otherwise invisible — with capture off (the default) the log
+        // never showed a single `followed`, which read like the case never happens.
+        if (typeof report !== 'function') return
         const shown = learnedShown.current
         if (shown !== null && shown.consumed === true) return
         if (ghost.followed?.(draft) !== true) return

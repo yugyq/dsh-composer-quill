@@ -6400,6 +6400,24 @@ group('client: the id rides along, and an ignored suggestion is visible in the l
   })
 }
 
+group('the followed bucket is not hidden behind the capture switch')
+
+check('a followed row is not hidden behind the capture switch', () => {
+  const dock = readFileSync(new URL('../client/dock.js', import.meta.url), 'utf8')
+  const at = dock.indexOf("report('followed'")
+  assert.equal(at > 0, true, 'the row is still reported')
+  // The row carries an id and nothing else, so gating it on the tail-capture switch
+  // made the bucket look like it never happens: 1,541 log rows, zero `followed`.
+  const block = dock.slice(Math.max(0, at - 700), at + 120)
+  assert.equal(block.includes('capture !== true'), false, 'not gated on capture')
+  const ghost = moduleExports.__test.createGhostStore()
+  ghost.noteSuggestionId('f.1', '把这段构建日志', '把这段构建日志按时间顺序')
+  assert.equal(ghost.followed('把这段构建日志按时间顺序'), true, 'typing the tail counts')
+  assert.equal(ghost.followed('把这段构建日志按时间顺序排'), false, 'only once')
+  ghost.noteSuggestionId('f.2', '好在', '好在，我先跑一遍')
+  assert.equal(ghost.followed('好在，我先跑一遍'), true, 'same for a short draft')
+})
+
 group('the style tools notice what they claim to notice')
 
 {
