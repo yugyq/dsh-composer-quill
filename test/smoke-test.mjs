@@ -6402,6 +6402,22 @@ group('client: the id rides along, and an ignored suggestion is visible in the l
 
 group('the followed bucket is not hidden behind the capture switch')
 
+check('a fresh dock starts with a clean ignore streak', () => {
+  const host = readFileSync(new URL('../client/hooks.js', import.meta.url), 'utf8')
+  const at = host.indexOf('if (prior === null) {')
+  assert.equal(at > 0, true, 'the fresh-instance path is still there')
+  const branch = host.slice(at, at + 700)
+  // This host builds a new dock for every Session, so that branch is the Session
+  // switch in production: without the reset one Esc in A silences rewrites in B.
+  assert.equal(branch.includes('ghost.resetStreak()'), true, 'the branch resets the streak')
+  const ghost = moduleExports.__test.createGhostStore()
+  const start = ghost.suppressState()
+  ghost.noteIgnored()
+  assert.equal(ghost.suppressState().streak, start.streak + 1, 'an ignore counts')
+  ghost.resetStreak()
+  assert.equal(ghost.suppressState().streak, 0, 'a new dock starts over')
+})
+
 check('a followed row is not hidden behind the capture switch', () => {
   const dock = readFileSync(new URL('../client/dock.js', import.meta.url), 'utf8')
   const at = dock.indexOf("report('followed'")

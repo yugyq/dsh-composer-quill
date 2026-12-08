@@ -3933,6 +3933,10 @@ const COVERED_DEBOUNCE_MS = 1200
           const prior = previous.current
           previous.current = { sessionId, running }
           if (prior === null) {
+            // This host builds a new dock for every Session, so a fresh instance is a
+            // Session switch: the previous one's ignored streak must not silence
+            // rewrites here (measured: one Esc in Session A kept rewrites off in B).
+            ghost.resetStreak()
             if (hydrateStored('next', '')) return
             if (!running && sessionId !== null && nextEnabled && draftEmpty && settings.mode !== 'manual') request('next', '', true)
             return
