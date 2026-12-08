@@ -400,6 +400,38 @@
       // the same suggestion land in both buckets when someone deletes text and then
       // types the tail back by hand.
       let shownResolved = false
+      // A clear while something is on screen is usually the user sending the
+      // draft: the draft empties a beat before the turn starts, so the running
+      // branch has nothing left to report. Keep the identity for that beat.
+      let pendingTurn = null
+      // Who to tell when that beat passes without anyone claiming the showing. The
+      // store keeps this timer because the dock's effect does not run on the beat
+      // that empties the draft, so a React-side deadline never fires.
+      /** @type {any} */
+      let pendingTimer = null
+      let turnStartedListener = null
+      const pendingWindowMs = 1500
+
+      const cancelPendingTurn = () => {
+        if (pendingTimer !== null) {
+          clearTimeout(pendingTimer)
+          pendingTimer = null
+        }
+        pendingTurn = null
+      }
+
+      const armPendingTurn = (entry) => {
+        if (pendingTimer !== null) clearTimeout(pendingTimer)
+        pendingTurn = entry
+        if (typeof turnStartedListener !== 'function') return
+        pendingTimer = setTimeout(() => {
+          pendingTimer = null
+          const seen = pendingTurn
+          pendingTurn = null
+          if (seen !== null && typeof turnStartedListener === 'function') turnStartedListener(seen)
+        }, pendingWindowMs)
+        if (typeof pendingTimer?.unref === 'function') pendingTimer.unref()
+      }
       let shownTail = ''
       // Every request gets a number, and every write has to quote it. Two keystrokes
       // and two answers used to be distinguishable only by draft text, which is the
@@ -640,6 +672,12 @@
           cancel()
           // The streaming scratch space outlives the snapshot: without this the next
           // result is composed onto the draft that was cleared ("old draft + new tail").
+          // The id is the join key: a showing that was cleared is worth reporting even
+          // when the draft it was written for is already gone (the Host empties the
+          // composer first, and the store has no draft to remember by then).
+          if (shownId !== '') {
+            armPendingTurn({ id: shownId, draft: shownDraft, at: Date.now() })
+          }
           acc = ''
           streamMode = 'full'
           streamBase = ''
@@ -723,6 +761,9 @@
          * an answer with no id (an older Host) must not keep crediting the last one.
          */
         noteSuggestionId: (id, draft, text) => {
+          // A restored suggestion can arrive for the empty draft right after a send;
+          // that is not a new showing, so it must not close the turn-started window.
+          if (typeof draft === 'string' && draft !== '') cancelPendingTurn()
           shownId = typeof id === 'string' ? id : ''
           shownDraft = typeof draft === 'string' ? draft : ''
           const full = typeof text === 'string' ? text : ''
@@ -730,6 +771,25 @@
           shownResolved = false
         },
         suggestionId: () => shownId,
+        /** The showing a clear just took off screen, once, if it is recent. */
+        takePendingTurn: (maxAgeMs = 1500) => {
+          const seen = pendingTurn
+          cancelPendingTurn()
+          if (seen === null || Date.now() - seen.at > maxAgeMs) return null
+          return seen
+        },
+        /**
+         * Called when a showing was taken off screen and nobody claimed it inside the
+         * window: that is a send, the one outcome the log could not see. Returns the
+         * unsubscribe, and accepting a suggestion drops the timer.
+         */
+        onTurnStarted: (listener) => {
+          turnStartedListener = typeof listener === 'function' ? listener : null
+          if (turnStartedListener === null) cancelPendingTurn()
+          return () => {
+            if (turnStartedListener === listener) turnStartedListener = null
+          }
+        },
         // True at most once per showing: the text moved off the draft the tail was
         // written for, so this suggestion was neither accepted nor dismissed — it was
         // typed over. Without this bucket it counts as silence, mixed in with closed
@@ -737,6 +797,9 @@
         typedOver: (text) => {
           if (shownResolved || shownDraft === '') return false
           const now = String(text ?? '')
+          // Emptying the box is the send path, not typing over: leave the showing for
+          // the turn-started window to explain.
+          if (now === '') return false
           // Still the draft, or a longer one that starts with it: the tail may still
           // apply, so nothing is resolved yet.
           if (now.startsWith(shownDraft)) return false

@@ -307,17 +307,17 @@
         const editorEmpty = editorText.trim() === ''
         if (data.nextActive && editorEmpty) {
           anchor = 'box'
-          ghostLayer.render({ inlineText: data.current, anchor: 'box' })
+          ghostLayer.render({ inlineText: data.current, anchor: 'box', id: ghost.suggestionId() })
         } else if (data.composeActive && data.proposalIsTail && caretAtEnd()) {
           // Trim at paint time against the text that is really in the editor.
           // Between a keystroke and the render that follows it this data is one
           // draft behind, and painting it would put the character the user just
           // typed on screen a second time.
           anchor = 'caret'
-          ghostLayer.render({ inlineText: followRemainder(data.fullText, editorText.replace(/\s+$/, '')), anchor: 'caret' })
+          ghostLayer.render({ inlineText: followRemainder(data.fullText, editorText.replace(/\s+$/, '')), anchor: 'caret', id: ghost.suggestionId() })
         } else if (data.historyActive && caretAtEnd()) {
           anchor = 'caret'
-          ghostLayer.render({ inlineText: data.proposal, anchor: 'caret' })
+          ghostLayer.render({ inlineText: data.proposal, anchor: 'caret', id: ghost.suggestionId() })
         } else {
           // A rewrite of existing text has no single insertion point: it is
           // previewed in the dock row and applied as a whole draft.
@@ -951,16 +951,14 @@
           }
           if (running) {
             const shown = learnedShown.current
+            // The emptied-draft order is handled by the store's own window (see
+            // `onTurnStarted`): the effect does not run on the commit that clears the
+            // draft, so a React-side deadline would never fire.
             if (shown !== null && shown.consumed !== true && Date.now() - shown.at < 120_000) {
+              // Mark it here, report it in one place only: the store's window owns the
+              // `ignored(turn-started)` row, so a send cannot be counted twice.
               shown.consumed = true
               recordOutcome(shown.features, false)
-              ghost.noteIgnored()
-              // `ignored` was the missing half of the measurement: an accepted row
-              // existed, but a suggestion that was shown and then walked away from
-              // left no trace, so the denominator was invisible.
-              if (latest.current.capture === true && typeof report === 'function') {
-                report('ignored', { sessionId: latest.current.sessionId, id: ghost.suggestionId(), reason: 'turn-started' })
-              }
             }
             // A turn started: stop any in-flight request and hide the ghost, but
             // keep the proposal. The row is hidden by `running` anyway, and keeping

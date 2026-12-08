@@ -1203,6 +1203,38 @@ const COVERED_DEBOUNCE_MS = 1200
       // the same suggestion land in both buckets when someone deletes text and then
       // types the tail back by hand.
       let shownResolved = false
+      // A clear while something is on screen is usually the user sending the
+      // draft: the draft empties a beat before the turn starts, so the running
+      // branch has nothing left to report. Keep the identity for that beat.
+      let pendingTurn = null
+      // Who to tell when that beat passes without anyone claiming the showing. The
+      // store keeps this timer because the dock's effect does not run on the beat
+      // that empties the draft, so a React-side deadline never fires.
+      /** @type {any} */
+      let pendingTimer = null
+      let turnStartedListener = null
+      const pendingWindowMs = 1500
+
+      const cancelPendingTurn = () => {
+        if (pendingTimer !== null) {
+          clearTimeout(pendingTimer)
+          pendingTimer = null
+        }
+        pendingTurn = null
+      }
+
+      const armPendingTurn = (entry) => {
+        if (pendingTimer !== null) clearTimeout(pendingTimer)
+        pendingTurn = entry
+        if (typeof turnStartedListener !== 'function') return
+        pendingTimer = setTimeout(() => {
+          pendingTimer = null
+          const seen = pendingTurn
+          pendingTurn = null
+          if (seen !== null && typeof turnStartedListener === 'function') turnStartedListener(seen)
+        }, pendingWindowMs)
+        if (typeof pendingTimer?.unref === 'function') pendingTimer.unref()
+      }
       let shownTail = ''
       // Every request gets a number, and every write has to quote it. Two keystrokes
       // and two answers used to be distinguishable only by draft text, which is the
@@ -1443,6 +1475,12 @@ const COVERED_DEBOUNCE_MS = 1200
           cancel()
           // The streaming scratch space outlives the snapshot: without this the next
           // result is composed onto the draft that was cleared ("old draft + new tail").
+          // The id is the join key: a showing that was cleared is worth reporting even
+          // when the draft it was written for is already gone (the Host empties the
+          // composer first, and the store has no draft to remember by then).
+          if (shownId !== '') {
+            armPendingTurn({ id: shownId, draft: shownDraft, at: Date.now() })
+          }
           acc = ''
           streamMode = 'full'
           streamBase = ''
@@ -1526,6 +1564,9 @@ const COVERED_DEBOUNCE_MS = 1200
          * an answer with no id (an older Host) must not keep crediting the last one.
          */
         noteSuggestionId: (id, draft, text) => {
+          // A restored suggestion can arrive for the empty draft right after a send;
+          // that is not a new showing, so it must not close the turn-started window.
+          if (typeof draft === 'string' && draft !== '') cancelPendingTurn()
           shownId = typeof id === 'string' ? id : ''
           shownDraft = typeof draft === 'string' ? draft : ''
           const full = typeof text === 'string' ? text : ''
@@ -1533,6 +1574,25 @@ const COVERED_DEBOUNCE_MS = 1200
           shownResolved = false
         },
         suggestionId: () => shownId,
+        /** The showing a clear just took off screen, once, if it is recent. */
+        takePendingTurn: (maxAgeMs = 1500) => {
+          const seen = pendingTurn
+          cancelPendingTurn()
+          if (seen === null || Date.now() - seen.at > maxAgeMs) return null
+          return seen
+        },
+        /**
+         * Called when a showing was taken off screen and nobody claimed it inside the
+         * window: that is a send, the one outcome the log could not see. Returns the
+         * unsubscribe, and accepting a suggestion drops the timer.
+         */
+        onTurnStarted: (listener) => {
+          turnStartedListener = typeof listener === 'function' ? listener : null
+          if (turnStartedListener === null) cancelPendingTurn()
+          return () => {
+            if (turnStartedListener === listener) turnStartedListener = null
+          }
+        },
         // True at most once per showing: the text moved off the draft the tail was
         // written for, so this suggestion was neither accepted nor dismissed — it was
         // typed over. Without this bucket it counts as silence, mixed in with closed
@@ -1540,6 +1600,9 @@ const COVERED_DEBOUNCE_MS = 1200
         typedOver: (text) => {
           if (shownResolved || shownDraft === '') return false
           const now = String(text ?? '')
+          // Emptying the box is the send path, not typing over: leave the showing for
+          // the turn-started window to explain.
+          if (now === '') return false
           // Still the draft, or a longer one that starts with it: the tail may still
           // apply, so nothing is resolved yet.
           if (now.startsWith(shownDraft)) return false
@@ -2803,8 +2866,13 @@ const COVERED_DEBOUNCE_MS = 1200
        * Paint one frame. `anchor: 'box'` puts the text at the editor's content
        * box, `'caret'` at the caret, otherwise nothing is painted.
        */
-      const render = ({ inlineText, anchor }) => {
+      const render = ({ inlineText, anchor, id }) => {
         const text = typeof inlineText === 'string' ? inlineText : ''
+        // The id of the showing this frame belongs to: the running branch and the
+        // send path both need to name it, and the DOM is where the client keeps it.
+        if (id !== undefined && textEl != null && typeof textEl.setAttribute === 'function') {
+          textEl.setAttribute('data-suggestion-id', typeof id === 'string' ? id : '')
+        }
         if (text === '') {
           clear()
           return
@@ -3269,17 +3337,17 @@ const COVERED_DEBOUNCE_MS = 1200
         const editorEmpty = editorText.trim() === ''
         if (data.nextActive && editorEmpty) {
           anchor = 'box'
-          ghostLayer.render({ inlineText: data.current, anchor: 'box' })
+          ghostLayer.render({ inlineText: data.current, anchor: 'box', id: ghost.suggestionId() })
         } else if (data.composeActive && data.proposalIsTail && caretAtEnd()) {
           // Trim at paint time against the text that is really in the editor.
           // Between a keystroke and the render that follows it this data is one
           // draft behind, and painting it would put the character the user just
           // typed on screen a second time.
           anchor = 'caret'
-          ghostLayer.render({ inlineText: followRemainder(data.fullText, editorText.replace(/\s+$/, '')), anchor: 'caret' })
+          ghostLayer.render({ inlineText: followRemainder(data.fullText, editorText.replace(/\s+$/, '')), anchor: 'caret', id: ghost.suggestionId() })
         } else if (data.historyActive && caretAtEnd()) {
           anchor = 'caret'
-          ghostLayer.render({ inlineText: data.proposal, anchor: 'caret' })
+          ghostLayer.render({ inlineText: data.proposal, anchor: 'caret', id: ghost.suggestionId() })
         } else {
           // A rewrite of existing text has no single insertion point: it is
           // previewed in the dock row and applied as a whole draft.
@@ -3913,16 +3981,14 @@ const COVERED_DEBOUNCE_MS = 1200
           }
           if (running) {
             const shown = learnedShown.current
+            // The emptied-draft order is handled by the store's own window (see
+            // `onTurnStarted`): the effect does not run on the commit that clears the
+            // draft, so a React-side deadline would never fire.
             if (shown !== null && shown.consumed !== true && Date.now() - shown.at < 120_000) {
+              // Mark it here, report it in one place only: the store's window owns the
+              // `ignored(turn-started)` row, so a send cannot be counted twice.
               shown.consumed = true
               recordOutcome(shown.features, false)
-              ghost.noteIgnored()
-              // `ignored` was the missing half of the measurement: an accepted row
-              // existed, but a suggestion that was shown and then walked away from
-              // left no trace, so the denominator was invisible.
-              if (latest.current.capture === true && typeof report === 'function') {
-                report('ignored', { sessionId: latest.current.sessionId, id: ghost.suggestionId(), reason: 'turn-started' })
-              }
             }
             // A turn started: stop any in-flight request and hide the ghost, but
             // keep the proposal. The row is hidden by `running` anyway, and keeping
@@ -4197,6 +4263,20 @@ const COVERED_DEBOUNCE_MS = 1200
         if (ghost.followed?.(draft) !== true) return
         report('followed', { sessionId: latest.current.sessionId ?? sessionId, id: ghost.suggestionId() })
       }, [draft])
+
+      /**
+       * The one outcome the log could not see: a showing that went away because the
+       * draft was emptied for a send. The store keeps the window, because the effect
+       * that watches `running` does not run on the commit that empties the draft.
+       */
+      React.useEffect(() => {
+        if (typeof ghost.onTurnStarted !== 'function') return undefined
+        return ghost.onTurnStarted((seen) => {
+          if (latest.current.capture !== true) return
+          if (typeof report !== 'function') return
+          report('ignored', { sessionId: latest.current.sessionId || undefined, id: seen.id, reason: 'turn-started' })
+        })
+      }, [ghost, report])
 
       /**
        * Stop the suggestion on screen and throw away whatever is in flight.

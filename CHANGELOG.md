@@ -1,3 +1,24 @@
+### 未发布
+
+#### 整句回声不再上屏
+
+模型偶尔把对话里的某一整条原样吐回来（包括带 `REWRITE:` 的命令形态）。这种回答既不是续写也不是
+改写，Tab 一按就会把别人的话搬进输入框。宿主现在在两条出字路径（`short` 与 `main`）上过一道闸
+`repeatsConversation()`：与任一条 `user/message` 或 `assistant/message` 去标点后完全相同、且不短于
+8 个字符，就只写 `echo-dropped`、`done(reason: 'echo')`，不发 `final`——不上屏，也不会被采纳。
+
+#### 发送时被清掉的建议终于记进账
+
+`turn-started` 在 0.33.21 的日志里一条都没有：按回车时草稿先变空、建议跟着被清，等 `running` 翻成
+true 时屏上已经没有建议可报，于是 29 条「展示后无下文」全被算成 `silent`，`ignored` 少算一半以上。
+现在窗口放在 store 里（`clear()` 记下 id，1.5 秒内没人认领就回调 `onTurnStarted`），因为清空草稿
+那次提交不会触发 `running` 的 effect。`ignored(turn-started)` 只由这一处上报，避免同一次发送被
+记两次。
+
+新场景 **S98** 钉住这条：把灰字打出来、记下它的 id、让夹具按生产顺序（先清空、再翻 `running`）
+发送，断言日志里正好一条 `ignored(turn-started)` 且 id 相同。变异反证：把 `clear()` 里的
+`armPendingTurn(...)` 去掉，S98 变红（`忽略上报=0`）。
+
 ### 0.33.21
 
 #### 灰字压在宿主浮层上面（#20）

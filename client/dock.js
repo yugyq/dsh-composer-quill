@@ -120,6 +120,20 @@
       }, [draft])
 
       /**
+       * The one outcome the log could not see: a showing that went away because the
+       * draft was emptied for a send. The store keeps the window, because the effect
+       * that watches `running` does not run on the commit that empties the draft.
+       */
+      React.useEffect(() => {
+        if (typeof ghost.onTurnStarted !== 'function') return undefined
+        return ghost.onTurnStarted((seen) => {
+          if (latest.current.capture !== true) return
+          if (typeof report !== 'function') return
+          report('ignored', { sessionId: latest.current.sessionId || undefined, id: seen.id, reason: 'turn-started' })
+        })
+      }, [ghost, report])
+
+      /**
        * Stop the suggestion on screen and throw away whatever is in flight.
        * `anySession` is for a Session switch: the request was made for the Session this
        * dock used to be, and its frames must not land on the new one.

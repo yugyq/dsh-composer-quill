@@ -7,6 +7,7 @@ composition, Esc, Tab, Enter) and records every UI state change at 50 ms.
 Each scenario prints PASS/FAIL with the evidence used.
 """
 
+import json
 import os
 import json
 import sys
@@ -2170,6 +2171,42 @@ def main() -> int:
 
         h("setComposeMode('ok')")
 
+        # ---- S98 发送时被清掉的建议，必须补记一条 ignored(turn-started)
+        # 线上 0.33.21 里 turn-started 一条都没有：按回车时草稿先变空、建议跟着被清，
+        # 等 running 翻成 true 时屏上已经没有建议可报。这条钉住「清空那一刻记下的身份，
+        # 在 1.5 秒窗口内没人认领就补报」（窗口在 store 里，不依赖 React 那次提交），
+        # 并且要求 id 与当初那条建议相同。
+        # capture is opt-in (default off) and the turn-started report sits behind it,
+        # so this scenario turns it on the same way a user would: a stored setting.
+        page.add_init_script(
+            "localStorage.setItem('dsh.composer-quill.config', JSON.stringify({ capture: true }))"
+        )
+        page.reload()
+        page.wait_for_selector("[data-composer-input]")
+        page.wait_for_timeout(1200)
+        h("setComposeMode('ok')")
+        calls_before = len(h("calls"))
+        h("setSession('s98-send')")
+        h("typeLive('把这段构建日志按时间顺序')")
+        page.wait_for_timeout(1500)
+        shown_id = h("ghostId()")
+        h("sendTurn()")
+        # The store's window is 1500 ms: wait past it, not to the end of it.
+        page.wait_for_timeout(1900)
+        later = h("calls")[calls_before:]
+        # The harness records the beacon body: the join key is the id the suggestion
+        # was painted with, and the reason is what the log calls the outcome.
+        ignores = [
+            c for c in later
+            if c.get("event") == "ignored" and c.get("reason") == "turn-started" and c.get("id") == shown_id
+        ]
+        reasons = " ".join(f"{c.get('reason')}:{c.get('id')}" for c in ignores)
+        record(
+            "S98 发送时被清掉的建议补记一条 ignored(turn-started)",
+            shown_id != "" and len(ignores) == 1,
+            f"建议 id={shown_id[:12]!r} 忽略上报={len(ignores)} 原因={reasons.strip()[:40] or '无'}",
+        )
+
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
         page.screenshot(path="daily-final.png")
 
@@ -2184,7 +2221,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 97
+EXPECTED_SCENARIOS = 98
 
 
 if __name__ == "__main__":

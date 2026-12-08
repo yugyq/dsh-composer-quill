@@ -833,6 +833,27 @@ function normalizeForCompare(text) {
   return String(text ?? '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
 }
 
+/**
+ * True when `text` merely repeats a line the conversation already contains.
+ * The model is shown the thread; without this, an echoed line comes back as a
+ * "suggestion", paints as an old message in the composer, and Tab inserts it as
+ * if it were new. Continuations never equal a whole existing message.
+ */
+function repeatsConversation(text, events, floor = 8) {
+  const wanted = normalizeForCompare(text)
+  if (Array.from(wanted).length < floor) return false
+  for (const event of Array.isArray(events) ? events : []) {
+    if (event === null || typeof event !== 'object') continue
+    if (event.type !== 'user/message' && event.type !== 'assistant/message') continue
+    const blocks = event.type === 'user/message'
+      ? (event.data?.content ?? event.data?.message?.content)
+      : (event.data?.message?.content ?? event.data?.content)
+    if (blocks === null || blocks === undefined) continue
+    if (normalizeForCompare(textOfBlocks(blocks)) === wanted) return true
+  }
+  return false
+}
+
 /** Rough token overlap: characters for CJK, words for Latin. */
 function overlapScore(left, right) {
   const tokensOf = (text) => {
@@ -3040,6 +3061,11 @@ async function composeShortDraft(ctx, session, events, options) {
       if (parsedShort !== null) {
         // A tail keeps the inline ghost; a rewrite replaces the whole draft.
         const mode = parsedShort.mode === 'append' ? 'append' : 'full'
+        if (repeatsConversation(parsedShort.text, events)) {
+          trace('echo-dropped', { sessionId, path: 'short', chars: Array.from(parsedShort.text).length })
+          send('done', { reason: 'echo' })
+          return true
+        }
         send('start', { mode })
         // composeShortDraft() has no cleanDraftForRow (that lives in composeStream):
         // minting the id from the wrong name threw, and the catch above turned every
@@ -3167,6 +3193,11 @@ async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, 
       // before the marker arrived): tell the browser before the authoritative text.
       if (parsed.mode !== streamed) send('start', { mode: parsed.mode })
       const suggestionId = nextSuggestionId(cleanDraft)
+      if (repeatsConversation(parsed.text, events)) {
+        trace('echo-dropped', { sessionId, path: 'main', chars: Array.from(parsed.text).length })
+        send('done', { reason: 'echo' })
+        return
+      }
       captureSuggestion(capture, { sessionId, path: 'main', mode: parsed.mode, draft: cleanDraft, text: parsed.text, verbs: assistantVerbs(events), progress, id: suggestionId })
       send('final', { text: parsed.text, mode: parsed.mode, id: suggestionId })
       remember(key, { kind: 'compose', text: parsed.text, mode: parsed.mode, model: first.route })
@@ -4103,7 +4134,7 @@ function cacheEntries() {
 export const __test = { COMPOSE_RULES, SHORT_RULES, SENTENCE_RULES, NEXT_RULES, SECRET_PATTERNS, META_PATTERNS, MAX_TOKENS_BY_MODE,
   EFFORT_BUDGET_FACTOR, REASONING_EFFORTS, CONTEXT_BUDGET, PRICE_TABLE, MAX_BUDGET_TOKENS,
   ASSISTANT_VERB_WORDS, ASSISTANT_VERB_SUFFIXES, ASSISTANT_VERB_DIRECTION, ASSISTANT_ENGLISH_VERBS,
-  handleModels, failureOutcome, resetModelsCache, produceCompose, composeStream, predict, cacheEntries, ledgerCandidates, stateDirectory, maxTokensFor, capFor, handleUsage, usageSnapshot, recentSessions, noteAdoption, trimSessions, SESSION_CAPACITY, SESSION_PAYLOAD_LIMIT, noteUsage, resetUsage, forgetLoadedLedger, pruneDays, dayKey, estimateCost, isPeak, emptyUsage, loadUsage, flushUsage, usageLedgerPath, cacheFile, loadCache, rotateLog, LOG_MAX_BYTES, PROBE_SESSION_PREFIX, isProbeSession, buildShortDraftPrompt, sentencePrompt, composePlan, resetEffortRefusals, eventsOf, resolveLanguage, wrongLanguage, latinShareOf, groundedness, MIN_GROUNDEDNESS, RANK_LENGTH_WEIGHT, RANK_OVERLAP_WEIGHT, styleProfile, rankCandidates, looksLikeMeta, GREETING_RE, isSkipWord, restatesDraft, repeatedRewrite, rewriteContent, similarityOf, changeKindOf, REWRITE_GUARD_MIN_DRAFT, REWRITE_GUARD_SIMILARITY, REWRITE_GUARD_SWAP_SPAN, REWRITE_GUARD_CLAUSE_ADDED, isPunctuationOnly, scriptOf, sessionDigest, size: () => cache.size, shorten, parseCandidates, parseComposed, parseComposeReply, trimEcho, tailOfDraft, clipForPrompt, clampSessionId, MAX_SESSION_ID_CHARS, MAX_DRAFT_CHARS, normalizeAttachments, attachmentStamp, attachmentContent, formatBytes, safeName, fenceFor, addLedgerData, readFileInsight, parseSentence, joinSentence, transcriptOf, rowAt, TRANSCRIPT_STRIDE, historyOf, maskSecrets, cleanLine, authorized, isLoopbackHost, lastAssistantText, assistantVerbs, PLUGIN_BUILD, captureSuggestion, nextSuggestionId, draftFingerprint, cacheKey, composePrompt, languageHint, FRAGMENT_MAX_CHARS, remember, cached, fresh, CACHE_TTL_MS, CACHE_CAPACITY, preflight }
+  handleModels, failureOutcome, resetModelsCache, produceCompose, composeStream, predict, cacheEntries, ledgerCandidates, stateDirectory, maxTokensFor, capFor, handleUsage, usageSnapshot, recentSessions, noteAdoption, trimSessions, SESSION_CAPACITY, SESSION_PAYLOAD_LIMIT, noteUsage, resetUsage, forgetLoadedLedger, pruneDays, dayKey, estimateCost, isPeak, emptyUsage, loadUsage, flushUsage, usageLedgerPath, cacheFile, loadCache, rotateLog, LOG_MAX_BYTES, PROBE_SESSION_PREFIX, isProbeSession, buildShortDraftPrompt, sentencePrompt, composePlan, resetEffortRefusals, eventsOf, resolveLanguage, wrongLanguage, latinShareOf, groundedness, MIN_GROUNDEDNESS, RANK_LENGTH_WEIGHT, RANK_OVERLAP_WEIGHT, styleProfile, rankCandidates, looksLikeMeta, repeatsConversation, GREETING_RE, isSkipWord, restatesDraft, repeatedRewrite, rewriteContent, similarityOf, changeKindOf, REWRITE_GUARD_MIN_DRAFT, REWRITE_GUARD_SIMILARITY, REWRITE_GUARD_SWAP_SPAN, REWRITE_GUARD_CLAUSE_ADDED, isPunctuationOnly, scriptOf, sessionDigest, size: () => cache.size, shorten, parseCandidates, parseComposed, parseComposeReply, trimEcho, tailOfDraft, clipForPrompt, clampSessionId, MAX_SESSION_ID_CHARS, MAX_DRAFT_CHARS, normalizeAttachments, attachmentStamp, attachmentContent, formatBytes, safeName, fenceFor, addLedgerData, readFileInsight, parseSentence, joinSentence, transcriptOf, rowAt, TRANSCRIPT_STRIDE, historyOf, maskSecrets, cleanLine, authorized, isLoopbackHost, lastAssistantText, assistantVerbs, PLUGIN_BUILD, captureSuggestion, nextSuggestionId, draftFingerprint, cacheKey, composePrompt, languageHint, FRAGMENT_MAX_CHARS, remember, cached, fresh, CACHE_TTL_MS, CACHE_CAPACITY, preflight }
 
 
 

@@ -25,6 +25,9 @@ let unauthorized = 0
 const HARNESS_TOKEN = 'harness-token'
 
 window.fetch = async (url, init) => {
+  let suggestionSeq = 0
+  const nextSuggestionId = () => `h${++suggestionSeq}`
+
   const body = init && init.body ? JSON.parse(init.body) : {}
   const headers = (init && init.headers) || {}
   if (/\/composer-quill\/(history|usage|models)/.test(String(url)) && headers['x-composer-quill-token'] !== HARNESS_TOKEN) {
@@ -34,7 +37,7 @@ window.fetch = async (url, init) => {
   // A cancelled request is exactly what the tuning is about. The client cancels by
   // dropping the response body, so the count lives on the stream (see `cancel()`);
   // an aborted signal is counted at the same place, once.
-  calls.push({ url: String(url), model: body.model ?? null, reasoning: body.reasoning ?? null, mode: body.mode ?? (String(url).includes('beacon') ? 'beacon' : String(url).includes('history') ? 'history' : 'next'), draft: body.draft ?? '', event: body.event ?? '', type: body.type ?? '', detail: body.detail ?? '', sessionId: body.sessionId ?? '' })
+  calls.push({ url: String(url), model: body.model ?? null, reasoning: body.reasoning ?? null, mode: body.mode ?? (String(url).includes('beacon') ? 'beacon' : String(url).includes('history') ? 'history' : 'next'), draft: body.draft ?? '', event: body.event ?? '', type: body.type ?? '', detail: body.detail ?? '', sessionId: body.sessionId ?? '', id: body.id ?? '', reason: body.reason ?? '', capture: body.capture === true })
   if (String(url).includes('/composer-quill/usage')) {
     const zero = { calls: 0, void: 0, input: 0, output: 0, cacheRead: 0, costMicro: 0, uncosted: 0 }
     const snapshot = {
@@ -151,7 +154,9 @@ window.fetch = async (url, init) => {
       const body3 = isRewrite ? reply.replace(/^REWRITE:\s*/, '') : reply
       const step = Math.max(1, Math.ceil(body3.length / 3))
       for (let i = 0; i < body3.length; i += step) pieces.push(frame('delta', { text: body3.slice(i, i + step) }))
-      pieces.push(frame('final', { text: isRewrite ? body3 : body3 }))
+      // The Host mints an id per showing (0.33.21+); the harness must too, or the
+      // client's suggestionId() is empty and every id-carrying path looks broken.
+      pieces.push(frame('final', { text: isRewrite ? body3 : body3, id: nextSuggestionId() }))
       pieces.push(frame('done', { mode: isRewrite ? 'full' : 'append' }))
     }
     let counted = false
@@ -335,14 +340,39 @@ async function main() {
     return layer === null ? null : Number(layer.getBoundingClientRect().top.toFixed(1))
   }
 
+  let currentSession = 's-harness'
+
+
   function unmountDock() {
     root.render(null)
     return document.querySelectorAll('[data-composer-quill="layer"]').length
   }
 
+  // The Host sends by clearing the draft and starting a turn in the same beat; the
+  // harness needs the same pairing or the send path cannot be reproduced.
+  let dockRunning = false
+  function sendTurn() {
+    // Production order: the composer empties (the client clears the ghost) and only a
+    // beat later does the turn start. Flipping `running` in the same commit makes the
+    // typing effect bail out early and the clear never happens.
+    dockRunning = false
+    if (editor !== null) {
+      editor.textContent = ''
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }))
+    }
+    render('', currentSession)
+    setTimeout(() => {
+      dockRunning = true
+      render('', currentSession)
+    }, 80)
+  }
+
+
   function render(draft, sessionId = 's-harness') {
+    currentSession = sessionId
+    window.__harnessLastProps = { draft, sessionId, running: dockRunning }
     root.render(React.createElement(dockEntry.component, {
-      session: { sessionId, running: false, blank: false },
+      session: { sessionId, running: dockRunning, blank: false },
       input: { draft, attachmentIds: attachmentItems.map((item) => item.id) },
       inputActions: {
         insertText: (text) => {
@@ -801,7 +831,11 @@ async function main() {
       return out
     },
     render,
+    /** The id of the suggestion the layer is showing ('' when none). */
+    ghostId: () => document.querySelector('[data-composer-quill="text"]')?.getAttribute('data-suggestion-id') ?? '',
     unmountDock,
+    sendTurn,
+    setRunning: (value) => { dockRunning = value === true },
     typeLive,
     key,
     press,

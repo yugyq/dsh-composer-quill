@@ -134,7 +134,7 @@ PROTOCOL 的退避阶梯、client 片段数，以及 `docs/*.md` 里的链接是
 node dev/harness/build.mjs        # esbuild JS API，产出 dev/harness/bundle.js
 ```
 
-97 条场景（编号 S1–S97，中间有已废弃的编号）覆盖：逐字输入、快速连打、Esc 抑制、失败重试、长草稿、切会话、超短草稿、空行锚点、历史补全、整条采纳、清空重弹、行常驻、覆盖区间零调用、流式增长、采纳反馈重排、切回会话复用，以及几条按真实使用节奏写的回归：
+98 条场景（编号 S1–S98，中间有已废弃的编号）覆盖：逐字输入、快速连打、Esc 抑制、失败重试、长草稿、切会话、超短草稿、空行锚点、历史补全、整条采纳、清空重弹、行常驻、覆盖区间零调用、流式增长、采纳反馈重排、切回会话复用，以及几条按真实使用节奏写的回归：
 
 - **S23 快速连打期间的取消上限** — 打字速度超过模型首字节时，取消次数不得超过「时长 ÷ 重触发间隔 + 2」
 - **S24 停手后灰字稳定** — 停手后必须出灰字，且 2.4 秒内既不消失也不再发请求
@@ -252,7 +252,8 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 | `cache-restored` | 启动时从磁盘恢复了多少条缓存 |
 | `cache-...` / `client-row` | 缓存与客户端包探测 |
 | `accepted`（客户端上报） | 用户按 Tab 采纳了一条建议，带建议 `id` |
-| `ignored`（客户端上报） | 建议被忽略，带 `id` 与 `reason`（`turn-started` / `dismissed` / `replaced` / `typed-over`） |
+| `ignored`（客户端上报） | 建议被忽略，带 `id` 与 `reason`（`turn-started` / `dismissed` / `replaced` / `typed-over`）；发送时被清掉的那条由 `turn-started` 补记 |
+| `echo-dropped`（宿主写入） | 模型把对话里某一整条原样吐回来，宿主丢弃、不发 `final`（`send('done', { reason: 'echo' })`），附 `path` 与字数 |
 | `apply-unsupported`（客户端上报） | 宿主没有提供插件要用的 slot 服务（版本不匹配），插件自报停用 |
 | `beacon-error` | 处理 `/beacon` 时抛错，带错误文本与路径 |
 | `budget-eaten-by-thinking` | 输出预算被思考吃光（`maxTokens` 用尽仍无正文） |

@@ -469,8 +469,13 @@
        * Paint one frame. `anchor: 'box'` puts the text at the editor's content
        * box, `'caret'` at the caret, otherwise nothing is painted.
        */
-      const render = ({ inlineText, anchor }) => {
+      const render = ({ inlineText, anchor, id }) => {
         const text = typeof inlineText === 'string' ? inlineText : ''
+        // The id of the showing this frame belongs to: the running branch and the
+        // send path both need to name it, and the DOM is where the client keeps it.
+        if (id !== undefined && textEl != null && typeof textEl.setAttribute === 'function') {
+          textEl.setAttribute('data-suggestion-id', typeof id === 'string' ? id : '')
+        }
         if (text === '') {
           clear()
           return

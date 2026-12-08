@@ -5329,6 +5329,12 @@ group('host: attachments')
   await checkAsync('a ledger read cannot erase the calls that finished while it read', async () => {
     const { forgetLoadedLedger, flushUsage, loadUsage, noteUsage, resetUsage, usageLedgerPath, usageSnapshot } = host.__test
     const call = { mode: 'compose', model: 'deepseek-flash', usage: { inputTokens: 10, outputTokens: 2 } }
+    // This check schedules a flush and then reads: the state directory is pinned so a
+    // late flush cannot land in another check's ledger (the retention check saw it).
+    const dir = mkdtempSync(join(tmpdir(), 'quill-race-'))
+    const savedDir = process.env.DSH_COMPOSER_QUILL_STATE_DIR
+    process.env.DSH_COMPOSER_QUILL_STATE_DIR = dir
+    forgetLoadedLedger()
     resetUsage()
     for (let i = 0; i < 5; i += 1) noteUsage({ ...call, sessionId: `s-race-${i}` })
     await flushUsage({ force: true })
@@ -5344,6 +5350,11 @@ group('host: attachments')
     // And the accumulation stops after the first read, so nothing is added twice.
     noteUsage({ ...call, sessionId: 's-race-after' })
     assert.equal(usageSnapshot({}).lifetime.calls, 7, 'a later call is counted once')
+    rmSync(dir, { recursive: true, force: true })
+    if (savedDir === undefined) delete process.env.DSH_COMPOSER_QUILL_STATE_DIR
+    else process.env.DSH_COMPOSER_QUILL_STATE_DIR = savedDir
+    forgetLoadedLedger()
+    resetUsage()
   })
 
   await checkAsync('a small file is handed over whole', async () => {
@@ -6367,18 +6378,25 @@ group('client: the id rides along, and an ignored suggestion is visible in the l
   check('an ignored suggestion is reported with that id', () => {
     const hooks = readFileSync(new URL('../client/hooks.js', import.meta.url), 'utf8')
     const dock = readFileSync(new URL('../client/dock.js', import.meta.url), 'utf8')
-    // Without this line the denominator of the acceptance rate is invisible: a
+    const store = readFileSync(new URL('../client/store.js', import.meta.url), 'utf8')
+    // Without this row the denominator of the acceptance rate is invisible: a
     // suggestion that was shown and walked away from left no trace at all.
-    for (const source of [hooks, dock]) {
-      const at = source.indexOf("report('ignored'")
-      assert.equal(at > 0, true)
-      const block = source.slice(Math.max(0, at - 260), at + 220)
-      assert.equal(block.includes('ghost.suggestionId()'), true, 'the report carries the id')
-      // `live` only exists inside accept(); the running effect and dismissAll read
-      // the component's `latest` ref instead, so accept either spelling of the gate.
-      const gated = block.includes('live.capture === true') || block.includes('latest.current.capture === true')
-      assert.equal(gated, true, 'and only when capture is on')
-    }
+    const at = dock.indexOf("reason: 'turn-started'")
+    assert.equal(at > 0, true, 'the dock reports the send case')
+    const block = dock.slice(Math.max(0, at - 400), at + 80)
+    assert.equal(block.includes('seen.id'), true, 'the report carries the id the showing had')
+    assert.equal(
+      block.includes('latest.current.capture === true') || block.includes('latest.current.capture !== true'),
+      true,
+      'and only when capture is on',
+    )
+    // Exactly one writer: the running effect used to report it too, which double
+    // counted every send that both cleared the draft and flipped `running`.
+    assert.equal(hooks.includes("reason: 'turn-started'"), false, 'the running effect does not report it')
+    // The window has to live where the clearing happens, not in an effect that never
+    // runs on that commit.
+    assert.equal(store.includes('onTurnStarted'), true, 'the store owns the window')
+    assert.equal(store.includes('armPendingTurn({ id: shownId'), true, 'and arms it with the id')
   })
 }
 
@@ -6986,20 +7004,36 @@ group('host: the per-session ledger')
     assert.equal(Object.keys(fresh).length, SESSION_CAPACITY, 'still capped')
 
     // Then the real path: a call per session must not leave the map growing on disk.
+    // The state directory is pinned here: another check may leave an override behind,
+    // and then this one would flush to a ledger it never wrote (6 rows instead of 120).
+    const dir = mkdtempSync(join(tmpdir(), 'quill-retention-'))
+    const savedDir = process.env.DSH_COMPOSER_QUILL_STATE_DIR
+    process.env.DSH_COMPOSER_QUILL_STATE_DIR = dir
+    // Any ledger the process already loaded belongs to the previous directory.
+    if (typeof host.__test.forgetLoadedLedger === 'function') host.__test.forgetLoadedLedger()
     const file = usageLedgerPath()
     rmSync(file, { force: true })
     resetUsage()
     for (let i = 0; i < SESSION_CAPACITY + 10; i += 1) {
-      noteUsage({ mode: 'compose', model: 'deepseek-flash', usage: { inputTokens: 1 }, sessionId: `sess-${i}`, at: 1_000_000 + i })
+      noteUsage({ mode: 'compose', model: 'deepseek-flash', usage: { inputTokens: 1 }, sessionId: `sess-${i}`, at: Date.now() - (SESSION_CAPACITY + 10 - i) * 1000 })
     }
     await flushUsage({ force: true })
     const onDisk = JSON.parse(readFileSync(file, 'utf8'))
     const keys = Object.keys(onDisk.sessions ?? {})
+    if (keys.length !== SESSION_CAPACITY) {
+      console.log('  [dbg] n=', keys.length, 'first=', keys.slice(0, 3).join(','), 'last=', keys.slice(-3).join(','))
+      const snap = host.__test.usageSnapshot()
+      console.log('  [dbg] in memory sessions=', Object.keys(snap.sessions ?? {}).length)
+      console.log('  [dbg] sample row=', JSON.stringify(onDisk.sessions?.[keys[0]]), 'days=', Object.keys(onDisk.days ?? {}).length)
+    }
     assert.equal(keys.length, SESSION_CAPACITY, `on disk: ${keys.length} sessions`)
     assert.equal(keys.includes('sess-0'), false, 'the oldest session is gone')
     assert.equal(keys.includes(`sess-${SESSION_CAPACITY + 9}`), true, 'the newest session is there')
     rmSync(file, { force: true })
     resetUsage()
+    rmSync(dir, { recursive: true, force: true })
+    if (savedDir === undefined) delete process.env.DSH_COMPOSER_QUILL_STATE_DIR
+    else process.env.DSH_COMPOSER_QUILL_STATE_DIR = savedDir
   })
 
   check('merging two ledgers adds sessions instead of replacing them', () => {
@@ -7469,6 +7503,57 @@ if (filterArg === undefined) {
     console.log(`readme tables: ${expectedChords.length} chords, ${keysInUse.size} settings, 0 drift`)
   }
 }
+
+// An echoed line is not a suggestion: the model is shown the thread, and without
+// this it can hand a whole existing message back. Painted, that reads as an old
+// message appearing in the composer, and Tab would insert it as new text.
+check('a suggestion that only repeats a line of the conversation is not shown', () => {
+  const { repeatsConversation } = host.__test
+  const events = [
+    { type: 'user/message', data: { content: [{ type: 'text', text: '你的建议太长了，请简短一点' }] } },
+    { type: 'assistant/message', data: { content: [{ type: 'text', text: '好。' }] } },
+  ]
+  assert.equal(repeatsConversation('你的建议太长了，请简短一点', events), true, 'verbatim copy must be dropped')
+  assert.equal(repeatsConversation('你的建议太长了，请简短一点。', events), true, 'punctuation must not matter')
+  assert.equal(repeatsConversation('，并标出第一次失败的那一行', events), false, 'a continuation is not an echo')
+  assert.equal(repeatsConversation('好', events), false, 'a short word may legitimately repeat')
+})
+
+checkAsync('the host closes an echoed reply instead of painting it', async () => {
+  const { produceCompose } = host.__test
+  const echoed = '你的建议太长了，请简短一点'
+  const events = [
+    { type: 'request/header', data: { header: { config: { provider: 'p', model: 'm' } } } },
+    { type: 'user/message', data: { content: [{ type: 'text', text: echoed }] } },
+    { type: 'assistant/message', data: { content: [{ type: 'text', text: '好。' }] } },
+  ]
+  const session = { id: 's-echo', requestHeader: () => ({ config: { provider: 'p', model: 'm' } }), snapshotEvents: () => events }
+  const ctx = {
+    get: () => undefined,
+    agents: { get: () => ({ session }) },
+    llm: {
+      async *stream() {
+        yield { type: 'text-delta', text: echoed }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    },
+  }
+  const sent = []
+  await produceCompose(ctx, {
+    sessionId: 's-echo',
+    session,
+    events,
+    draft: '帮我把这段日志按时间顺序排一下',
+    key: 'echo-1',
+    send: (event, data) => sent.push({ event, data }),
+    locale: 'zh-CN',
+    forced: '',
+    signal: new AbortController().signal,
+  })
+  assert.equal(sent.some((item) => item.event === 'final'), false, `an echo must not be sent, saw ${JSON.stringify(sent)}`)
+  const done = sent.find((item) => item.event === 'done')
+  assert.ok(done && done.data.reason === 'echo', `the stream must end with reason echo, saw ${JSON.stringify(done?.data)}`)
+})
 
 const summary = [
   '',
