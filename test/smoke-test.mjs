@@ -6376,6 +6376,25 @@ group('client: the id rides along, and an ignored suggestion is visible in the l
     assert.equal(ghost.followed('好，你先跑安装器'), true)
   })
 
+  check('a tail counts as followed even after the ghost repainted past it', () => {
+    const ghost = api.createGhostStore()
+    // Typing and painting run at the same time: by the time the user finishes the
+    // tail of one proposal, the store has already been handed a proposal for the
+    // longer draft. Comparing only against the newest tail made this unreachable —
+    // 86 real showings produced 0 `followed` rows.
+    ghost.noteSuggestionId('n.race-1', '把这段', '把这段日志按时间顺序排一下')
+    ghost.noteSuggestionId('n.race-1', '把这段日志', '把这段日志按时间顺序排一下，再标出失败的那一行')
+    assert.equal(ghost.followed('把这段日志按时间顺序排一下'), true)
+    // Still one resolution per showing.
+    assert.equal(ghost.followed('把这段日志按时间顺序排一下，再标出失败的那一行'), false)
+
+    // A repaint for a different draft does not make an unrelated draft count.
+    const other = api.createGhostStore()
+    other.noteSuggestionId('n.race-2', '好', '好，你先跑安装器')
+    other.noteSuggestionId('n.race-2', '好，你', '好，你先把日志贴出来')
+    assert.equal(other.followed('好，我先跑一遍'), false)
+  })
+
   check('an ignored suggestion is reported with that id', () => {
     const hooks = readFileSync(new URL('../client/hooks.js', import.meta.url), 'utf8')
     const dock = readFileSync(new URL('../client/dock.js', import.meta.url), 'utf8')

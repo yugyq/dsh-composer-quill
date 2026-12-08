@@ -1238,7 +1238,11 @@ const COVERED_DEBOUNCE_MS = 1200
         }, pendingWindowMs)
         if (typeof pendingTimer?.unref === 'function') pendingTimer.unref()
       }
-      let shownTail = ''
+      // Every tail this showing has proposed, with the draft it was proposed for.
+      // Typing runs concurrently with painting: the ghost repaints while the user is
+      // still typing the previous tail, so comparing only against the newest tail
+      // never matches — 86 showings and zero `followed` rows on a real machine.
+      let shownPaints = []
       // Every request gets a number, and every write has to quote it. Two keystrokes
       // and two answers used to be distinguishable only by draft text, which is the
       // same string in all the interesting races.
@@ -1497,7 +1501,7 @@ const COVERED_DEBOUNCE_MS = 1200
           shownId = ''
           shownDraft = ''
           shownResolved = false
-          shownTail = ''
+          shownPaints = []
           commit(null, { phase: 'idle', kind: 'next', items: [], index: 0, error: null, itemsRequest: null })
         },
         /**
@@ -1578,10 +1582,19 @@ const COVERED_DEBOUNCE_MS = 1200
           // that is not a new showing, so it must not close the turn-started window.
           if (typeof draft === 'string' && draft !== '') cancelPendingTurn()
           if (typeof draft === 'string' && draft !== '') outcomeTaken = false
-          shownId = typeof id === 'string' ? id : ''
+          const nextId = typeof id === 'string' ? id : ''
+          if (nextId !== shownId) shownPaints = []
+          shownId = nextId
           shownDraft = typeof draft === 'string' ? draft : ''
           const full = typeof text === 'string' ? text : ''
-          shownTail = shownDraft !== '' && full.startsWith(shownDraft) ? full.slice(shownDraft.length) : full
+          const tail = shownDraft !== '' && full.startsWith(shownDraft) ? full.slice(shownDraft.length) : full
+          if (tail.trimEnd() !== '') {
+            const key = `${shownDraft}\u0000${tail}`
+            if (!shownPaints.some((paint) => paint.key === key)) {
+              shownPaints.push({ key, draft: shownDraft, tail })
+              if (shownPaints.length > 8) shownPaints.shift()
+            }
+          }
           shownResolved = false
         },
         suggestionId: () => shownId,
@@ -1623,10 +1636,15 @@ const COVERED_DEBOUNCE_MS = 1200
         // True at most once per showing: the draft now ends with the tail that was
         // suggested, and the user got there without Tab.
         followed: (text) => {
-          if (shownResolved || shownTail.trimEnd() === '') return false
+          if (shownResolved || shownPaints.length === 0) return false
           const now = String(text ?? '').trimEnd()
-          if (now.length <= shownDraft.trimEnd().length) return false
-          const hit = now.endsWith(shownTail.trimEnd())
+          // A follow is "the draft grew into what we proposed", not "it still ends
+          // with the newest tail": by the time a tail is finished the ghost has
+          // usually been replaced by a proposal for the longer draft.
+          const hit = shownPaints.some((paint) => {
+            const target = `${paint.draft}${paint.tail}`.trimEnd()
+            return target !== '' && now.length > paint.draft.trimEnd().length && now.startsWith(target)
+          })
           if (hit) shownResolved = true
           return hit
         },
