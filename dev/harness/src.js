@@ -316,7 +316,8 @@ async function main() {
   const face = dockEntry.options.inject ? dockEntry.options.inject() : {}
 
   const editor = document.querySelector('[data-composer-input]')
-  const root = createRoot(document.getElementById('dock'))
+  const dockHost = document.getElementById('dock')
+  let root = createRoot(dockHost)
 
   // The settings row is registered on its own slot: mount it on demand.
   function showSettings() {
@@ -846,7 +847,15 @@ async function main() {
     store: () => (face && face.ghost ? face.ghost.getSnapshot() : null),
     suppress: () => (face && face.ghost && face.ghost.suppressState ? face.ghost.suppressState() : null),
     setSession(id) {
-      render(editor.textContent ?? '', id)
+      // The real host builds a new dock per Session, so a switch is a remount:
+      // modelling it as a prop change let a branch look alive that production
+      // never reaches (three `dock` beacons, three ids, no `module` in between).
+      const text = editor.textContent ?? ''
+      // A real switch replaces the component: unmount the root and build a new one,
+      // otherwise React batches both renders and the component never remounts.
+      root.unmount()
+      root = createRoot(dockHost)
+      render(text, id)
     },
     /** Seed the acceptance-learning counters (plugin key) for a scenario. */
     setLearning(map) {

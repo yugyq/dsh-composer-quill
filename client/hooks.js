@@ -900,47 +900,11 @@
             if (!running && sessionId !== null && nextEnabled && draftEmpty && settings.mode !== 'manual') request('next', '', true)
             return
           }
-          if (prior.sessionId !== sessionId) {
-            ghost.resetStreak()
-            composing.current = false
-            sendDock({ type: 'undismissed' })
-            hydratedFor.current = ''
-            // Claims belong to the previous Session: with them in place the first
-            // draft here would be skipped as "already requested".
-            lastRequested.current = null
-            lastCall.current = { key: '', at: 0 }
-            // A fresh Session gets a fresh retry budget: a backoff from the previous
-            // Session must not silence this one.
-            retriedFor.current = null
-            notLive.current = { until: 0, attempts: 0, timer: notLive.current.timer }
-            sendDock({ type: 'cleared' })
-            // The composer still carries the previous Session's draft until the
-            // host swaps it: never ask for a proposal on someone else's text.
-            sendDock({ type: 'switch-started', draft: latest.current.draft })
-            // Hydrate first, while the store is untouched: coming back to a Session
-            // whose conversation has not moved is not a new question, and asking the
-            // model again would show "补写中…" for something already known.
-            const wantNext = !running && sessionId !== null && nextEnabled && draftEmpty && settings.mode !== 'manual'
-            const hydrated = wantNext ? hydrateStored('next', '') : false
-            report('dock-decision', { sessionId, detail: `switch want=${wantNext} hydrated=${hydrated}` })
-            if (wantNext && hydrated) {
-              // A stored suggestion answers this Session, but the previous Session's
-              // request and debounce timer must still stop: their results would otherwise
-              // land on the composer that now shows a different conversation.
-              stopTimer()
-              ghost.cancel()
-              ghostLayer.clear()
-              return
-            }
-            dismissAll({ anySession: true })
-            if (!running && sessionId !== null && nextEnabled && draftEmpty && settings.mode !== 'manual') {
-              // Nothing stored: this Session genuinely has no answer yet.
-              const shown = ghost.getSnapshot()
-              const alreadyShown = shown.sessionId === sessionId && shown.items.length > 0
-              if (!alreadyShown) request('next', '', true)
-            }
-            return
-          }
+          // No Session-switch branch lives here: this host builds a new dock for every
+          // Session (three `dock` beacons, three ids, no `module` in between), so a
+          // switch is a fresh instance and never reaches this code. The cleanups that
+          // used to sit here are either per-instance refs (gone with the instance) or
+          // covered by the mount path above and the session-scoped clears.
           if (prior.running && !running) {
             bumpEpoch(sessionId)
             // A finished turn adds messages this Session's history did not have.
