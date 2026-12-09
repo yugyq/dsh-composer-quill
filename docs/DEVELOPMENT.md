@@ -1,6 +1,6 @@
 # 开发与验证
 
-> 适用版本：0.33.27 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
+> 适用版本：0.33.28 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
 
 
 ## 1. 目录结构
@@ -330,7 +330,7 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 从 npm 升级并重启的实机验证使用临时 DSH 配置。先安装旧版，再安装新版并检查空白新会话、补写、Tab 采纳和撤销。
 
 ```powershell
-python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.33.26 --to 0.33.27
+python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.33.27 --to 0.33.28
 ```
 
 默认给补写使用可重复的流式响应。用 `--live-model` 走 DSH 实际配置的模型。验证待发布的本地包时，可通过 `--package` 指定 `npm pack` 生成的归档。

@@ -1,4 +1,4 @@
-# 待发布
+# 续笔 0.33.28
 
 - 采纳、撤销和重试的鼠标点击区域限于右侧操作提示，快捷键照常可用。采纳日志区分快捷键、鼠标点击和按钮直接激活。[MDN pointer-events](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/pointer-events)
 - 失败、重试和无待改项的结果在输入框上沿原位显示。
