@@ -55,6 +55,8 @@ jobs:
         run: npm run check:version
       - name: The built client matches its sources
         run: npm run check:client
+      - name: Documentation and marketplace images are packaged
+        run: npm run check:assets
       - name: Types
         run: npm run check:types
       # Two style rules that used to live in review comments: a block comment inside

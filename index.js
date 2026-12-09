@@ -4095,6 +4095,10 @@ async function handleBeacon(token, req, res) {
       // The half that pairs with the capture row: `(id)` alone is enough, and it
       // survives the draft changing between the offer and the answer.
       id: typeof body?.id === 'string' ? body.id.slice(0, 48) : null,
+      ...(body?.event === 'accepted' || body?.event === 'adopted' ? {
+        via: ['shortcut', 'pointer', 'button'].includes(body.via) ? body.via : null,
+        path: ['insert', 'setDraft'].includes(body.path) ? body.path : null,
+      } : {}),
       build: typeof body?.build === 'string' ? body.build.slice(0, 40) : null,
       // Why a shown suggestion was passed over: `turn-started` (the user sent
       // something), `dismissed` (they closed it), `replaced` (a newer one arrived).

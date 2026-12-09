@@ -270,6 +270,10 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 | `retrigger`（客户端上报） | 同一次停顿里又触发了一次请求 |
 | `retrigger-skipped`（客户端上报） | 重新触发被条件挡下 |
 | `stream-late` | 短路径的回包晚于请求收尾，标成 `late` 不计入等待 |
+| `cache-hit` / `cache-miss` | 判断本次建议是否复用缓存 |
+| `model-override` / `reasoning-setting` | 记录插件设置指定的模型与思考档位，实际路由见 `route-effective` |
+| `empty-reply` | 模型返回空内容，带输出预算与结束原因 |
+| `next-ungrounded` / `next-empty` | 下一句候选因与会话关联不足被过滤，或最终未得到候选 |
 | `usage-call` | 一次模型调用的用量、成本与峰值/空闲档 |
 | `usage-restored` | 启动时从磁盘恢复账本，带条数 |
 | `usage-route` | 用量路由被调用（带方法），用于区分读取与重置 |
@@ -304,7 +308,7 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 
 | 症状 | 先看什么 |
 | --- | --- |
-| 行里只有快捷键提示 | `dock-state`：`items` 是否为 0、`running` 是否为 true、`draftEmpty` 是否符合预期 |
+| 输入框上沿空白 | `dock-state`：检查 `items`、`running`、`draftEmpty`、`pendingCompose` 和 `pendingNext` 是否符合当前状态 |
 | 一直「补写中…」 | `phase` 是否卡在 `loading`；有没有 `error`；`pendingNext` 是否在 manual 模式 |
 | 有请求但没结果 | `request` 之后有没有 `first-delta`；`error` 的状态码（409 = 会话没加载） |
 | 灰字不增长 | 确认 `paint` 事件是否随 delta 出现（painter 是否订阅了 store） |
@@ -320,6 +324,16 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 | `DSH_COMPOSER_QUILL_STATE_DIR` | 把日志/账本/缓存钉到一个目录（优先级最高）。单测默认指向临时目录 |
 
 ## 5. 发布清单
+
+更新界面截图时，在装有目标版本的 DSH 中使用测试草稿取景。两份 README 共用 `docs/assets/` 的现行截图，完整图集在 [界面预览](DETAIL.md#界面预览)，插件市场从 `screenshots.json` 读取图片路径。CI 用 `npm run check:assets` 检查图片和市场详情是否随 npm 包发布。
+
+从 npm 升级并重启的实机验证使用临时 DSH 配置。先安装旧版，再安装新版并检查空白新会话、补写、Tab 采纳和撤销。
+
+```powershell
+python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.33.26 --to 0.33.27
+```
+
+默认给补写使用可重复的流式响应。用 `--live-model` 走 DSH 实际配置的模型。验证待发布的本地包时，可通过 `--package` 指定 `npm pack` 生成的归档。
 
 1. 改 `client/prelude.js` 的 `BUILD` 与 `package.json` 的 `version`（必须同步，`build` 是排障时的版本凭证），再 `npm run build:client`。
 2. `npm test` 全绿（或 `node test/smoke-test.mjs`）。

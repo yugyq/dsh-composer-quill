@@ -42,7 +42,7 @@
 | `capture` | 可选布尔，默认 `false`。开启后宿主为每条建议写一行 `capture` 日志：`build`（规则版本，即 `package.json` 的 `version`）、`path`（`short`/`main`/`sentence`/`cache`/`json`）、`mode`、`verbs`（上一条助手消息里的动词短语，最多 5 条：只取词表里的动词加「一下/完/成」这类补语，中文按含「你」的句子扫、英文按 `you should …` 或句首祈使句，`你看到 / 试过 / 你的配置` 不算；仅供「尾巴是否复述了助手派活」这一判据）、`draftChars`、`draftHash`（FNV-1a 32 位，形如 `n.1hr1wqf`）、`tailChars` 与 `tail`（建议尾巴前 60 字，若建议以草稿开头则先裁掉草稿）。**不写草稿原文**，随 `composer-quill.log` 一起 8 MB 轮转；关着时不写任何东西 |
 | `capture` 的负样本 | 同一次请求若没有产出可展示的建议，宿主写一行 `no-suggestion`：`build`、`path`、`status`（`silent`/`error`/`cancelled`/`reason`）、`verbs`、`draftChars`、`draftHash`。没有它，采纳率只有分子没有分母 |
 | `capture` 的展示记录 | 浏览器在建议灰字或提示按钮可见后发 `shown`，按建议 ID 去重。该记录以 ID 和构建版本关联建议，不带草稿或建议正文。流结束前采纳可能只有展示、采纳记录，没有最终产出行 |
-| `capture` 的采纳半边 | 开启后，用户按 Tab 采纳时浏览器发一条 `event: "accepted"` 的 beacon，带 `sessionId`、`id` 与 `draftHash`；宿主把它记在 `beacon` 行的同名字段上 |
+| `capture` 的采纳半边 | 开启后，采纳时浏览器发一条 `event: "accepted"` 的 beacon，带 `sessionId`、`id` 与 `draftHash`；宿主把它记在 `beacon` 行的同名字段上 |
 | `capture` 的忽略半边 | 同一次请求被忽略时浏览器发 `event: "ignored"`，带 `id` 与 `reason`（`turn-started` / `dismissed` / `replaced` / `typed-over`）。`typed-over` 是「用户把草稿改成了不再延续这条建议的样子」（删字、在前面插话；单纯往后打不算，那种情况归 `followed`），且一次展示只裁定一次——先到的 `followed` 或 `typed-over` 生效，漏斗对同一 id 的第二种阶段只记 `conflicting rows`——没有它，这一类会混进 `silent`，和窗口关掉、页面重载分不开。没有它，采纳率只有分子没有分母：被展示又被走开的建议一条记录都不留 |
 | 建议 id | 每次展示使用独立 id。宿主生成 `<draftHash>-<启动标识><序号>`，启动标识区分重启前后的展示，随 `final` 帧（SSE）或响应体（JSON）一起下发，也写进 `capture` 行。缓存里不存 id——同一个草稿问两次是两次展示，各自一个 id。浏览器从本地缓存恢复的建议没走过宿主，由客户端自己铸 `restored-<draftHash>-<序号>`（前缀 `restored-` 与宿主的命名空间不重叠，永不碰撞）。`(sessionId, draftHash)` 不够用：重触发、强制提问、切换候选都会写出同一个键，而采纳行记的是按下 Tab 那一刻的草稿 |
 | `attachments` | 可选，最多 8 条（第 9 条起不描述，但用 `attachmentTotal` 报出总数，好让模型知道自己少看了几个）。只有描述，没有字节：`kind`（`image`/`file`）、`name`（≤120 字符）、`bytes`、`receiptId`（浏览器上传后宿主给出的回执，≤200 字符）、`status`（`ready`/`uploading`/`error`/`missing`，说明回执为什么没有——上传中被等一等，被拒则要让用户重新添加）。宿主用回执换成 `ImageBlock` 或文件摘录；回执无效时模型会被告知「看不到」。`attachments` 参与缓存键：同一句话配不同图片是两个不同的问题 |
@@ -165,6 +165,8 @@ SSE 路径的状态码在 `flushHeaders()` 之前确定：会话不活会在发�
 ```json
 { "event": "dock-state", "sessionId": "session-…", "build": "0.31.19", "detail": "{…}" }
 ```
+
+`accepted` 和 `adopted` 的本地日志记录 `via`，可取 `shortcut`（默认 Tab）、`pointer`（点击右侧操作）或 `button`（直接激活按钮）。`path` 单独记录写入草稿的方式（`insert` 或 `setDraft`）。旧客户端仍能上报，缺失字段为 `null`。
 
 成功返回 `{ "ok": true }`；读取超时 30 s，405 时会带 `allow: POST`。
 

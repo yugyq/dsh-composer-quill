@@ -144,10 +144,19 @@ def main() -> int:
             page.wait_for_function(alignment)
         card.evaluate("card => { card.style.width = ''; card.style.marginInline = ''; card.style.marginTop = ''; }")
         frame = page.locator('[data-composer-quill="dock-frame"]').element_handle()
+        preview_box = page.locator('[data-composer-quill="proposal-preview"]').bounding_box()
+        page.mouse.click(preview_box["x"] + preview_box["width"] / 2, preview_box["y"] + preview_box["height"] / 2)
+        blank_click_safe = not page.locator('[data-composer-quill="dock-undo"]').is_visible()
+        blank_click_safe = blank_click_safe and not h("calls.some(call => call.event === 'adopted')")
+        page.locator("[data-composer-input]").evaluate("""editor => {
+            editor.focus();
+            getSelection().collapse(editor, editor.childNodes.length);
+        }""")
         h("accept()")
         page.wait_for_timeout(150)
         inserted = page.evaluate("() => window.__harnessInserted || null")
-        record("S1 Tab 采纳", bool(inserted), f"inserted={inserted!r}")
+        shortcut = h("calls.some(call => call.event === 'adopted' && call.via === 'shortcut')")
+        record("S1 Tab 采纳", bool(inserted) and blank_click_safe and shortcut, f"inserted={inserted!r} 空白区不采纳={blank_click_safe} 快捷键来源={shortcut}")
         joined = card.evaluate("""card => card.hasAttribute('data-composer-quill-joined')
             && getComputedStyle(card).borderTopLeftRadius === '0px'""")
         undo_visible = page.locator('[data-composer-quill="dock-undo"]').is_visible()
@@ -1371,17 +1380,21 @@ def main() -> int:
         h("typeLive('这段日志', {delay: 30})")
         page.wait_for_timeout(1400)
         before_accept = h("draft()")
-        h("press({key: 'Tab'})")
+        page.locator('[data-composer-quill="proposal-action"]').click()
         page.wait_for_timeout(300)
         after_accept = h("draft()")
         undo_chip = page.evaluate(
             """() => { const n = document.querySelector('[data-composer-quill="dock-undo"]'); return n ? n.textContent : null }"""
         )
-        page.evaluate("""() => { const n = document.querySelector('[data-composer-quill="dock-undo"]'); if (n) n.click() }""")
+        pointer = h("calls.some(call => call.event === 'adopted' && call.via === 'pointer')")
+        undo_box = page.locator('[data-composer-quill="dock-undo"]').bounding_box()
+        page.mouse.click(undo_box["x"] + undo_box["width"] / 2, undo_box["y"] + undo_box["height"] / 2)
+        blank_click_safe = h("draft()") == after_accept
+        page.locator('[data-composer-quill="undo-action"]').click()
         page.wait_for_timeout(400)
         record(
             "S38 采纳后可撤销",
-            after_accept != before_accept and bool(undo_chip) and h("draft()") == before_accept,
+            after_accept != before_accept and bool(undo_chip) and pointer and blank_click_safe and h("draft()") == before_accept,
             f"采纳前={before_accept!r} 采纳后={after_accept[:16]!r} 按钮={undo_chip!r} 撤销后={h('draft()')!r}",
         )
 
@@ -1420,12 +1433,14 @@ def main() -> int:
             if error_chip:
                 break
         before_retry = len([c for c in h("calls") if c.get("mode") == "compose"])
-        page.evaluate("""() => { const n = document.querySelector('[data-composer-quill="dock-error"]'); if (n) n.click() }""")
+        retry_frame = page.locator('[data-composer-quill="dock-frame"]:visible').element_handle(timeout=2500)
+        page.locator('[data-composer-quill="retry-action"]').click()
         page.wait_for_timeout(700)
         after_retry = len([c for c in h("calls") if c.get("mode") == "compose"])
         record(
             "S40 失败行可点击重试",
-            bool(error_chip) and error_chip["tag"] == "BUTTON" and after_retry > before_retry,
+            bool(error_chip) and error_chip["tag"] == "BUTTON" and after_retry > before_retry
+            and retry_frame.evaluate("el => el.isConnected"),
             f"按钮={error_chip} compose {before_retry}->{after_retry}",
         )
 
@@ -1466,6 +1481,7 @@ def main() -> int:
             )
             if empty_chip:
                 break
+        empty_joined = page.locator("[data-composer-card]").evaluate("el => el.hasAttribute('data-composer-quill-joined')")
         page.wait_for_timeout(2700)
         after_ttl = page.evaluate(
             """() => {
@@ -1525,7 +1541,7 @@ def main() -> int:
         new_page.close()
         record(
             "S42 草稿无待改项才显示补写完成",
-            bool(empty_chip) and after_ttl["empty"] is None and after_ttl["idle"] and blank_session and compose_works,
+            bool(empty_chip) and empty_joined and after_ttl["empty"] is None and after_ttl["idle"] and blank_session and compose_works,
             f"草稿显示 {empty_chip!r}，2.7s 后恢复空闲={after_ttl['idle']}；新会话无闪现={blank_session}，打字后仍能补写={compose_works}",
         )
         h("setComposeMode('ok')")

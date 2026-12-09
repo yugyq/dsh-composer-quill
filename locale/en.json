@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Quill for DSH",
-    "description": "Suggestions inside the DSH composer. Complete a draft inline, preview a rewrite, suggest the next message, or reuse text from your own history. Press Tab to add the suggestion to your draft.",
-    "detail": "docs/DETAIL.md"
+    "description": "Inline completion, whole-draft rewrites, next-message suggestions, and history completion in DSH. Press Tab to accept or use Undo in the composer header to restore your draft.",
+    "detail": "README.en.md"
   }
 }

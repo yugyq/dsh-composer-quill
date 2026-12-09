@@ -352,7 +352,7 @@
        * draft for a rewrite. Tab and a chip click behave the same.
        */
 
-      const accept = React.useCallback(() => {
+      const accept = React.useCallback((via) => {
         const live = latest.current
         // Accept inserts what the editor shows, trimmed at the moment of the keypress.
         // A keystroke reaches the editor one frame before React sees it, so trimming
@@ -382,13 +382,13 @@
             // back. Only when capture is on — otherwise it is a log line nobody asked
             // for.
             if (!claimed && live.capture === true && typeof report === 'function' && typeof live.sessionId === 'string' && live.sessionId !== '') {
-              report('accepted', { sessionId: live.sessionId, id: ghost.suggestionId(), draftHash: draftHash(live.draft), path })
+              report('accepted', { sessionId: live.sessionId, id: ghost.suggestionId(), draftHash: draftHash(live.draft), path, via })
             }
             // Acceptance is a product metric, not a capture record: it is reported on
             // every accept, capture or not, because a rate you can only see with capture
             // switched on is a rate nobody measures (issue #18 follow-up).
             if (typeof report === 'function' && typeof live.sessionId === 'string' && live.sessionId !== '') {
-              report('adopted', { sessionId: live.sessionId, id: ghost.suggestionId(), path })
+              report('adopted', { sessionId: live.sessionId, id: ghost.suggestionId(), path, via })
             }
           }
           sendDock({ type: 'undismissed' })
@@ -467,11 +467,10 @@
           && liveText.replace(/\u200b/g, '').replace(/\s+$/, '') === draftBase
           ? state.request
           : null
-        const [emptyNotice, setEmptyNotice] = React.useState(null)
+        const [expiredEmptyRequest, setExpiredEmptyRequest] = React.useState(null)
         React.useEffect(() => {
-          setEmptyNotice(emptyRequest)
           if (emptyRequest === null) return undefined
-          const timer = setTimeout(() => setEmptyNotice(null), 2500)
+          const timer = setTimeout(() => setExpiredEmptyRequest(emptyRequest), 2500)
           return () => clearTimeout(timer)
         }, [emptyRequest])
 
@@ -626,10 +625,10 @@
       })
 
       const kind = statusChipKind({
-        pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyNotice === emptyRequest,
+        pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyRequest !== expiredEmptyRequest,
         undo: !running && undoOffer !== null, suggestion: statusText,
       })
-      const showFrame = kind === 'pending' || kind === 'suggestion' || kind === 'undo'
+      const showFrame = kind !== 'idle'
       useDockAlignment(dockRef, sessionId, enabled, showFrame)
       if (!enabled) return null
       const position = nextActive && items.length > 1
@@ -672,7 +671,7 @@
             position: 'absolute', top: 0, zIndex: 1, display: 'none', pointerEvents: 'none',
             boxSizing: 'border-box', border: '1px solid transparent',
           },
-        }) : null, renderStatusChip({ kind, t, hintKey, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: () => acceptRef.current(true), onUndo: () => undo(), onRetry: () => retry() })),
+        }) : null, renderStatusChip({ kind, t, hintKey, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: acceptRef.current, onUndo: () => undo(), onRetry: () => retry() })),
         showFrame ? h('style', null, dockFrameStyles) : null,
         h('span', {
           role: 'status',

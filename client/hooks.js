@@ -139,9 +139,12 @@
         const actionStyle = {
           flexShrink: 0, maxWidth: '45%', color: 'color-mix(in srgb, var(--dsw-alias-link, #3653d7) 85%, var(--dsw-alias-label-primary, #202739))',
           fontSize: '11px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          pointerEvents: 'auto', cursor: 'pointer',
         }
         const previewStyle = { flex: '1 1 0%', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
-        const buttonStyle = { ...chipStyle, display: 'flex', width: '100%', gap: '8px', textAlign: 'start', cursor: 'pointer' }
+        // Keep the preview in the accessible button label, but only the action
+        // on the right is a pointer target. Keyboard activation still uses the button.
+        const buttonStyle = { ...chipStyle, display: 'flex', width: '100%', gap: '8px', textAlign: 'start', pointerEvents: 'none' }
         const headerStyle = { position: 'relative', top: 'var(--quill-dock-header-top, 0px)', zIndex: 2 }
         if (kind === 'pending') {
           return h('span', {
@@ -152,7 +155,7 @@
         if (kind === 'empty') {
           return h('span', {
             'data-composer-quill': 'dock-empty',
-            style: { ...chipStyle, borderStyle: 'none', opacity: 0.8 },
+            style: { ...chipStyle, ...headerStyle, borderStyle: 'none', opacity: 0.8 },
           }, t('hint.empty'))
         }
         if (kind === 'error' || kind === 'undo') {
@@ -166,8 +169,11 @@
             'aria-label': `${label}${t('glue.dot')}${action}`,
             title: failed ? failureText : action,
             onClick: failed ? input.onRetry : input.onUndo,
-            style: failed ? buttonStyle : { ...buttonStyle, ...headerStyle },
-          }, h('span', { style: previewStyle }, label), h('span', { style: actionStyle }, action))
+            style: { ...buttonStyle, ...headerStyle },
+          }, h('span', { style: previewStyle }, label), h('span', {
+            'data-composer-quill': failed ? 'retry-action' : 'undo-action',
+            style: actionStyle,
+          }, action))
         }
         if (kind === 'suggestion') {
           const action = hintFor(hintKey)
@@ -177,7 +183,7 @@
             'data-suggestion-id': input.suggestionId,
             ref: input.suggestionRef,
             title: labelLine(t, action, statusText),
-            onClick: () => input.onAccept(),
+            onClick: (event) => input.onAccept(event.detail > 0 ? 'pointer' : 'button'),
             style: {
               ...buttonStyle,
               ...headerStyle,
@@ -629,7 +635,7 @@
             report('tab-empty', { sessionId: latest.current.sessionId ?? undefined, phase: ghost.snapshot?.()?.phase ?? null })
             return
           }
-          const took = acceptRef.current(true)
+          const took = acceptRef.current('shortcut')
           if (took) {
             event.preventDefault()
             event.stopPropagation()

@@ -3224,9 +3224,12 @@ const COVERED_DEBOUNCE_MS = 1200
         const actionStyle = {
           flexShrink: 0, maxWidth: '45%', color: 'color-mix(in srgb, var(--dsw-alias-link, #3653d7) 85%, var(--dsw-alias-label-primary, #202739))',
           fontSize: '11px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          pointerEvents: 'auto', cursor: 'pointer',
         }
         const previewStyle = { flex: '1 1 0%', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
-        const buttonStyle = { ...chipStyle, display: 'flex', width: '100%', gap: '8px', textAlign: 'start', cursor: 'pointer' }
+        // Keep the preview in the accessible button label, but only the action
+        // on the right is a pointer target. Keyboard activation still uses the button.
+        const buttonStyle = { ...chipStyle, display: 'flex', width: '100%', gap: '8px', textAlign: 'start', pointerEvents: 'none' }
         const headerStyle = { position: 'relative', top: 'var(--quill-dock-header-top, 0px)', zIndex: 2 }
         if (kind === 'pending') {
           return h('span', {
@@ -3237,7 +3240,7 @@ const COVERED_DEBOUNCE_MS = 1200
         if (kind === 'empty') {
           return h('span', {
             'data-composer-quill': 'dock-empty',
-            style: { ...chipStyle, borderStyle: 'none', opacity: 0.8 },
+            style: { ...chipStyle, ...headerStyle, borderStyle: 'none', opacity: 0.8 },
           }, t('hint.empty'))
         }
         if (kind === 'error' || kind === 'undo') {
@@ -3251,8 +3254,11 @@ const COVERED_DEBOUNCE_MS = 1200
             'aria-label': `${label}${t('glue.dot')}${action}`,
             title: failed ? failureText : action,
             onClick: failed ? input.onRetry : input.onUndo,
-            style: failed ? buttonStyle : { ...buttonStyle, ...headerStyle },
-          }, h('span', { style: previewStyle }, label), h('span', { style: actionStyle }, action))
+            style: { ...buttonStyle, ...headerStyle },
+          }, h('span', { style: previewStyle }, label), h('span', {
+            'data-composer-quill': failed ? 'retry-action' : 'undo-action',
+            style: actionStyle,
+          }, action))
         }
         if (kind === 'suggestion') {
           const action = hintFor(hintKey)
@@ -3262,7 +3268,7 @@ const COVERED_DEBOUNCE_MS = 1200
             'data-suggestion-id': input.suggestionId,
             ref: input.suggestionRef,
             title: labelLine(t, action, statusText),
-            onClick: () => input.onAccept(),
+            onClick: (event) => input.onAccept(event.detail > 0 ? 'pointer' : 'button'),
             style: {
               ...buttonStyle,
               ...headerStyle,
@@ -3714,7 +3720,7 @@ const COVERED_DEBOUNCE_MS = 1200
             report('tab-empty', { sessionId: latest.current.sessionId ?? undefined, phase: ghost.snapshot?.()?.phase ?? null })
             return
           }
-          const took = acceptRef.current(true)
+          const took = acceptRef.current('shortcut')
           if (took) {
             event.preventDefault()
             event.stopPropagation()
@@ -4643,7 +4649,7 @@ const COVERED_DEBOUNCE_MS = 1200
        * draft for a rewrite. Tab and a chip click behave the same.
        */
 
-      const accept = React.useCallback(() => {
+      const accept = React.useCallback((via) => {
         const live = latest.current
         // Accept inserts what the editor shows, trimmed at the moment of the keypress.
         // A keystroke reaches the editor one frame before React sees it, so trimming
@@ -4673,13 +4679,13 @@ const COVERED_DEBOUNCE_MS = 1200
             // back. Only when capture is on — otherwise it is a log line nobody asked
             // for.
             if (!claimed && live.capture === true && typeof report === 'function' && typeof live.sessionId === 'string' && live.sessionId !== '') {
-              report('accepted', { sessionId: live.sessionId, id: ghost.suggestionId(), draftHash: draftHash(live.draft), path })
+              report('accepted', { sessionId: live.sessionId, id: ghost.suggestionId(), draftHash: draftHash(live.draft), path, via })
             }
             // Acceptance is a product metric, not a capture record: it is reported on
             // every accept, capture or not, because a rate you can only see with capture
             // switched on is a rate nobody measures (issue #18 follow-up).
             if (typeof report === 'function' && typeof live.sessionId === 'string' && live.sessionId !== '') {
-              report('adopted', { sessionId: live.sessionId, id: ghost.suggestionId(), path })
+              report('adopted', { sessionId: live.sessionId, id: ghost.suggestionId(), path, via })
             }
           }
           sendDock({ type: 'undismissed' })
@@ -4758,11 +4764,10 @@ const COVERED_DEBOUNCE_MS = 1200
           && liveText.replace(/\u200b/g, '').replace(/\s+$/, '') === draftBase
           ? state.request
           : null
-        const [emptyNotice, setEmptyNotice] = React.useState(null)
+        const [expiredEmptyRequest, setExpiredEmptyRequest] = React.useState(null)
         React.useEffect(() => {
-          setEmptyNotice(emptyRequest)
           if (emptyRequest === null) return undefined
-          const timer = setTimeout(() => setEmptyNotice(null), 2500)
+          const timer = setTimeout(() => setExpiredEmptyRequest(emptyRequest), 2500)
           return () => clearTimeout(timer)
         }, [emptyRequest])
 
@@ -4917,10 +4922,10 @@ const COVERED_DEBOUNCE_MS = 1200
       })
 
       const kind = statusChipKind({
-        pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyNotice === emptyRequest,
+        pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyRequest !== expiredEmptyRequest,
         undo: !running && undoOffer !== null, suggestion: statusText,
       })
-      const showFrame = kind === 'pending' || kind === 'suggestion' || kind === 'undo'
+      const showFrame = kind !== 'idle'
       useDockAlignment(dockRef, sessionId, enabled, showFrame)
       if (!enabled) return null
       const position = nextActive && items.length > 1
@@ -4963,7 +4968,7 @@ const COVERED_DEBOUNCE_MS = 1200
             position: 'absolute', top: 0, zIndex: 1, display: 'none', pointerEvents: 'none',
             boxSizing: 'border-box', border: '1px solid transparent',
           },
-        }) : null, renderStatusChip({ kind, t, hintKey, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: () => acceptRef.current(true), onUndo: () => undo(), onRetry: () => retry() })),
+        }) : null, renderStatusChip({ kind, t, hintKey, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: acceptRef.current, onUndo: () => undo(), onRetry: () => retry() })),
         showFrame ? h('style', null, dockFrameStyles) : null,
         h('span', {
           role: 'status',
