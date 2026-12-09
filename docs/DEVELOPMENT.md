@@ -309,6 +309,7 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 | 症状 | 先看什么 |
 | --- | --- |
 | 输入框上沿空白 | `dock-state`：检查 `items`、`running`、`draftEmpty`、`pendingCompose` 和 `pendingNext` 是否符合当前状态 |
+| 插件已安装但没挂载 | 检查宿主启动日志里的 `skipping profile bundle` 或加载错误，以及插件的 `module`、`apply` 和 `dock` 日志。DSH 可用 `/plugins/??…` 合并请求加载模块，固定的单文件地址可能返回 404。 |
 | 一直「补写中…」 | `phase` 是否卡在 `loading`；有没有 `error`；`pendingNext` 是否在 manual 模式 |
 | 有请求但没结果 | `request` 之后有没有 `first-delta`；`error` 的状态码（409 = 会话没加载） |
 | 灰字不增长 | 确认 `paint` 事件是否随 delta 出现（painter 是否订阅了 store） |

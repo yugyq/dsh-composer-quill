@@ -1,53 +1,27 @@
-## 一句话
+# 续笔 0.33.23
 
-`engines.dsh` 以前把 0.2.x 的**预发布版**（`0.2.2-rc.5`、`0.2.3-alpha.4` 这类）全部拒掉，宿主于是静默不加载插件；现在它们会被收下。
+本版在 `engines.dsh` 中显式列出 `0.2.2` 到 `0.2.9` 的预发布范围。这会影响按 semver 默认规则检查清单的工具。
 
-## 症状
+## 兼容性更正
 
-在预发布宿主上，插件「装了、但没跑」：
+已核对 `@deepseek-ai/dsh-app-boot` 的 `0.2.1-rc.2`、`0.2.2-rc.5`、`0.2.3-alpha.4` 三个 npm 发布包。三版都以 `{ includePrerelease: true }` 检查 `engines.dsh`。下表按这个宿主口径求值，旧范围为 `>=0.2.1-rc.2 <0.3.0-0`。[issue #21](https://github.com/yugyq/dsh-composer-quill/issues/21)
 
-- profile 的 `package.json` 依赖里有它，`dsh.profile.bundles` 里也列着；
-- 页面里 `[data-composer-quill]` **0 个节点**，`__DSH_COMPOSER_QUILL_TOKEN__` 是 `undefined`；
-- 插件的状态日志一行都不写；
-- `/composer-quill/models`、`/plugins/dsh-composer-quill/client.js` 都是 **404**。
-
-## 原因
-
-宿主用 `@deepseek-ai/dsh-app-boot` 里的 `satisfies(runtimeVersion, range)` 判定（`lib/index.js` 里那一行），**没有** `includePrerelease`。而 semver 对预发布版的规则是：range 里必须有一支比较器，和它处于**同一个 `major.minor.patch` 元组**并且带预发布标记。
-
-原来的写法 `>=0.2.1-rc.2 <0.3.0-0` 只有 `0.2.1` 这一个元组带预发布，于是：
-
-| 版本 | 旧 range | 新 range |
+| DSH 版本 | 旧范围 | 0.33.23 范围 |
 | --- | --- | --- |
-| `0.2.1-rc.2` | ✅ | ✅ |
-| `0.2.2` | ✅ | ✅ |
-| `0.2.2-rc.5` | ❌ | ✅ |
-| `0.2.3-alpha.4` | ❌ | ✅ |
-| `0.3.0-0` / `0.3.0-rc.1` / `0.3.0` | ❌ | ❌ |
-| `0.4.0-alpha.1` | ❌ | ❌ |
+| `0.2.1-rc.1` | 拒绝 | 拒绝 |
+| `0.2.1-rc.2` | 允许 | 允许 |
+| `0.2.2-rc.5` | 允许 | 允许 |
+| `0.2.3-alpha.4` | 允许 | 允许 |
+| `0.2.9-beta.1` | 允许 | 允许 |
+| `0.2.10-beta.1` | 允许 | 允许 |
+| `0.3.0-0`、`0.3.0-rc.1`、`0.3.0` | 拒绝 | 拒绝 |
 
-## 改法
+## 当时观察到的挂载失败
 
-按元组枚举到 0.2.9：
+隔离实例的 profile 列出了插件，但页面没有挂载点，插件状态日志为空，`/composer-quill/models` 和 `/plugins/dsh-composer-quill/client.js` 都返回 404。调整兼容范围后仍可看到这组症状。现有记录不足以区分 profile 跳过与 bundle 加载失败，根因待核实。
 
-```
->=0.2.1-rc.2 <0.3.0-0
-|| >=0.2.2-0 <0.3.0-0
-|| >=0.2.3-0 <0.3.0-0
-… || >=0.2.9-0 <0.3.0-0
-```
+## 在隔离配置中复测
 
-## 证据
+用 npm 发布的 DSH `0.2.3-alpha.4` 启动 Web 宿主。在两个独立的临时 profile 里分别安装续笔 `0.33.21` 和 `0.33.23`。两个版本都挂载了输入框上沿，日志都有 `module`、`apply` 和 `dock`。浏览器实际加载的 `/plugins/??…` 合并请求及页面内带令牌的 `POST /composer-quill/models` 均返回 200。
 
-- `test/smoke-test.mjs` 的 `the manifest admits the runtimes we test and refuses 0.3 prereleases` 从「比对字面量」改成用 `semver.satisfies()` 逐版本真跑，六个「必须收」+ 五个「必须拒」。
-- 把 range 改回旧的那一条，这条检查立刻红：`0.2.2-rc.5 must be admitted`。
-- 330 单测 / 97 浏览器场景 / `tsc` / `check:client` / `check:comments` / `check:version` 全绿。
-
-## 还没证到的部分
-
-这台机器上的隔离实例（`0.2.3-alpha.4`）在改完 range 之后**仍然**没有挂载插件——宿主连
-`/plugins/dsh-composer-quill/client.js` 都返回 404，说明它在更早的步骤就没把 bundle 注册进去，
-不只是 engines 一道门。这条留作 issue #21 的后续，不在本版声称已修好「alpha 上可用」。
-
-想在日常环境里拿到真实数据，最短路径仍是：重启一次桌面 DSH（它的 `node_modules` 已软链到本仓库），
-然后随便打几个字、把灰字尾巴自己敲完，`funnel` 里就会多一条 `stage=followed`。
+两次复测中，直接访问 `/plugins/dsh-composer-quill/client.js` 都返回 404，直接 `GET /composer-quill/models` 都返回 405。排查时以浏览器实际加载的模块请求、挂载节点和插件日志为准。最初记录的未挂载现象在这次 Web 对照中没有复现。

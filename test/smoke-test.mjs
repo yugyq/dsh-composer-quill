@@ -7136,17 +7136,14 @@ check('the manifest admits the runtimes we test and refuses 0.3 prereleases', ()
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const range = manifest.engines?.dsh ?? ''
   const { satisfies } = createRequire(import.meta.url)('semver')
-  // The Host evaluates engines.dsh with plain `satisfies()` (@deepseek-ai/dsh-app-boot,
-  // `satisfies(runtimeVersion, range)`), and a prerelease only matches when one
-  // comparator carries a prerelease on the same major.minor.patch tuple. A single
-  // `>=0.2.1-rc.2 <0.3.0-0` therefore refused every 0.2.2+/0.2.3 prerelease:
-  // measured on 0.2.3-alpha.4 the plugin was installed, listed as a bundle, and
-  // silently never activated (0 mount points, 0 log rows).
-  for (const version of ['0.2.1-rc.2', '0.2.2', '0.2.2-rc.5', '0.2.3-alpha.4', '0.2.9-beta.1']) {
-    assert.equal(satisfies(version, range), true, `${version} must be admitted`)
+  // dsh-app-boot uses includePrerelease in 0.2.1-rc.2, 0.2.2-rc.5 and 0.2.3-alpha.4.
+  // See https://github.com/yugyq/dsh-composer-quill/issues/21.
+  const hostOptions = { includePrerelease: true }
+  for (const version of ['0.2.1-rc.2', '0.2.2', '0.2.2-rc.5', '0.2.3-alpha.4', '0.2.9-beta.1', '0.2.10-beta.1']) {
+    assert.equal(satisfies(version, range, hostOptions), true, `${version} must be admitted`)
   }
-  for (const version of ['0.1.9', '0.3.0-0', '0.3.0-rc.1', '0.3.0', '0.4.0-alpha.1']) {
-    assert.equal(satisfies(version, range), false, `${version} must be refused`)
+  for (const version of ['0.1.9', '0.2.1-rc.1', '0.3.0-0', '0.3.0-rc.1', '0.3.0', '0.4.0-alpha.1']) {
+    assert.equal(satisfies(version, range, hostOptions), false, `${version} must be refused`)
   }
 })
 

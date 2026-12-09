@@ -3932,7 +3932,7 @@ const resetModelsCache = () => { modelsCache = { at: 0, value: null } }
 const MODELS_TTL_MS = 60_000
 
 /**
- * Serve `GET /composer-quill/models`.
+ * Serve `POST /composer-quill/models`.
  * Ask the Host which providers and models this installation can reach, so the
  * setting offers real choices instead of a free-text box. A provider that throws
  * is reported empty rather than failing the whole list.

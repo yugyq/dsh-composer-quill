@@ -36,21 +36,11 @@
 
 ### 0.33.23
 
-#### `engines.dsh` 不再把 0.2.x 的预发布版拒在门外（issue #21）
+#### 调整 `engines.dsh` 的范围写法
 
-`package.json` 里写的是 `>=0.2.1-rc.2 <0.3.0-0`，看着像「0.2.1-rc.2 以上的 0.2.x 都收」，实际不是：
-semver 判定预发布版时，要求 range 里有一支比较器**与它同一个 major.minor.patch 元组**带预发布标记。
-这一条只有 `0.2.1` 那个元组，于是 `0.2.2-rc.5`、`0.2.3-alpha.4` 全部被判不满足：宿主按
-`satisfies(runtimeVersion, range)` 求值为 false，插件被静默跳过——装好了、列在 profile 的
-bundles 里，页面里却一个挂载点都没有（复现记录见 issue #21）。
+`package.json` 改为显式列出 `0.2.2` 到 `0.2.9` 的预发布版本范围。这会影响按 semver 默认规则检查清单的工具。
 
-改成按元组枚举：`>=0.2.1-rc.2 <0.3.0-0 || >=0.2.2-0 <0.3.0-0 || … || >=0.2.9-0 <0.3.0-0`。
-现在 `0.2.2-rc.5` / `0.2.3-alpha.4` / `0.2.9-beta.1` 收，`0.1.9` / `0.3.0-0` / `0.3.0-rc.1` /
-`0.4.0-alpha.1` 仍然拒。
-
-`test/smoke-test.mjs` 里那条检查原来只比对字符串字面量，现在改成用 `semver.satisfies()` 真跑
-两组版本（必须收 / 必须拒）；把 range 改回旧的那一条，它会以
-`0.2.2-rc.5 must be admitted` 变红。
+**更正。** 已核对的三版 DSH 宿主都传入 `includePrerelease: true`，旧范围已经允许 `0.2.2-rc.5` 和 `0.2.3-alpha.4`。当时的双 404 在调整范围后仍出现，具体原因当时未能确认。[issue #21](https://github.com/yugyq/dsh-composer-quill/issues/21)
 
 ### 0.33.22
 
