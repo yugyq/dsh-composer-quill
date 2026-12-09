@@ -77,8 +77,13 @@ try {
   const windowDraft = '请核对以下日志。'.repeat(1000).slice(-6000)
   const firstDraft = '前缀甲😀' + windowDraft
   const secondDraft = '前缀乙😀' + windowDraft
-  const live = (await stream(firstDraft)).find(f => f.event === 'final')
-  const replay = (await stream(secondDraft)).find(f => f.event === 'final')
+  const liveFrames = await stream(firstDraft)
+  const replayFrames = await stream(secondDraft)
+  const live = liveFrames.find(f => f.event === 'final')
+  const replay = replayFrames.find(f => f.event === 'final')
+  assert.ok(live.id && replay.id)
+  assert.equal(liveFrames.find(f => f.event === 'start').id, live.id)
+  assert.equal(replayFrames.find(f => f.event === 'start').id, replay.id)
   assert.equal(live.text, host.joinSentence(firstDraft, tail))
   assert.equal(replay.text, host.joinSentence(secondDraft, tail))
   assert.equal(replay.cached, true)
@@ -102,7 +107,7 @@ try {
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   assert.deepEqual(captures.map(row => row.id).sort(), [live.id, replay.id, json.id, rewritten.find(f => f.event === 'final').id].sort())
-  const recent = { at: new Date().toISOString(), event: 'capture', id: 'recent' }
+  const recent = { at: new Date().toISOString(), event: 'capture', id: 'recent', build: '0.33.24' }
   const old = { ...recent, at: new Date(Date.now() - 10 * 86400000).toISOString(), id: 'old' }
   const fixture = join(dir, 'funnel.log')
   writeFileSync(fixture, [old, recent].map(row => JSON.stringify(row)).join('\n'))
@@ -112,6 +117,18 @@ try {
   })
   assert.equal(result.status, 0)
   assert.match(result.stdout, /1 rows, 1 produced/)
+  const mixedBuilds = [
+    recent,
+    { ...recent, id: 'earlier-build', build: '0.33.23' },
+    { ...recent, event: 'beacon', stage: 'followed' },
+  ]
+  writeFileSync(fixture, mixedBuilds.map(row => JSON.stringify(row)).join('\n'))
+  const scoped = spawnSync(process.execPath, [script, '--days=1', '--build=0.33.24'], {
+    encoding: 'utf8', env: { ...process.env, DSH_COMPOSER_QUILL_LOG: fixture },
+  })
+  assert.equal(scoped.status, 0)
+  assert.match(scoped.stdout, /rows read: 2/)
+  assert.match(scoped.stdout, /followed\s+1\s+\(100.0% of produced\)/)
   console.log('Transport regression checks passed')
 } finally {
   rmSync(dir, { recursive: true, force: true })

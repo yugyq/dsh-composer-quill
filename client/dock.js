@@ -396,7 +396,8 @@
           return false
         }
         if (!proposalIsTail) {
-          // A rewrite replaces the whole draft.
+          // The DOM can be ahead of the Host's draft when Tab arrives.
+          if (editorNow.replace(/\u200b/g, '').trimEnd() !== forDraft.trimEnd()) return false
           const done = typeof inputActions?.setDraft === 'function' && inputActions.setDraft(proposal) !== false
           return done ? afterInsert(proposal, 'setDraft') : false
         }
@@ -413,7 +414,7 @@
           return inputActions.setDraft(whole) !== false ? afterInsert(whole, 'setDraft') : false
         }
         return insert(chunk) ? afterInsert(editorBase + chunk, 'insert') : false
-      }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, inputActions, ghost, ghostLayer])
+      }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer])
 
         const [undoOffer, setUndoOffer] = React.useState(null)
 

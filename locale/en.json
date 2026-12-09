@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Quill — composer completion",
-    "description": "Predicts your next message after each reply and shows it as ghost text inside the composer; Tab inserts it as an editable draft, and typing that matches the suggestion keeps the rest as a completion.",
+    "title": "Quill for DSH",
+    "description": "Suggestions inside the DSH composer. Complete a draft inline, preview a rewrite, suggest the next message, or reuse text from your own history. Press Tab to add the suggestion to your draft.",
     "detail": "docs/DETAIL.md"
   }
 }

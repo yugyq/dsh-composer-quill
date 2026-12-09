@@ -9,6 +9,7 @@ declare const ROUTE: string
 declare function report(stage: string, data?: Record<string, unknown>): void
 declare const NEXT_DEBOUNCE_MS: number
 declare const COMPOSE_DEBOUNCE_MS: number
+declare function requestDelay(mode: string, draft: string, debounceMs: number, override?: number | null, explicit?: boolean): number
 declare const COVERED_DEBOUNCE_MS: number
 declare const DEDUPE_MS: number
 declare const SERVED_TTL_MS: number

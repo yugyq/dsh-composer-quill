@@ -150,13 +150,14 @@ window.fetch = async (url, init) => {
       pieces.push(frame('done', { reason: 'unchanged' }))
     } else {
       const isRewrite = reply.startsWith('REWRITE:')
-      pieces.push(frame('start', { mode: isRewrite ? 'full' : 'append' }))
+      const id = nextSuggestionId()
+      pieces.push(frame('start', { mode: isRewrite ? 'full' : 'append', id }))
       const body3 = isRewrite ? reply.replace(/^REWRITE:\s*/, '') : reply
       const step = Math.max(1, Math.ceil(body3.length / 3))
       for (let i = 0; i < body3.length; i += step) pieces.push(frame('delta', { text: body3.slice(i, i + step) }))
       // The Host mints an id per showing (0.33.21+); the harness must too, or the
       // client's suggestionId() is empty and every id-carrying path looks broken.
-      pieces.push(frame('final', { text: isRewrite ? body3 : draft.trimEnd() + body3, mode: isRewrite ? 'full' : 'append', id: nextSuggestionId() }))
+      pieces.push(frame('final', { text: isRewrite ? body3 : draft.trimEnd() + body3, mode: isRewrite ? 'full' : 'append', id }))
       pieces.push(frame('done', { mode: isRewrite ? 'full' : 'append' }))
     }
     let counted = false

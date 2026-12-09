@@ -620,7 +620,7 @@
             start: (data) => {
               bump()
               // Keep whatever is on screen: the first delta replaces it.
-              ghost.streamModeSet?.(data?.mode)
+              ghost.streamModeSet?.(data?.mode, data?.id, request)
             },
             retract: (data) => {
               bump()
@@ -635,8 +635,7 @@
               bump()
               flush()
               if (ghost.getSnapshot().request !== request) return
-              if (typeof data?.id !== 'undefined') ghost.noteSuggestionId(data.id, live.draft, data?.text)
-              if (typeof data?.text === 'string') ghost.streamFinal(data.text, data?.mode, request)
+              if (typeof data?.text === 'string') ghost.streamFinal(data.text, data?.mode, request, data?.id)
               if (ghost.takeSuppressed?.() === true) report('suppressed', { sessionId: live.sessionId, detail: 'rewrite' })
             },
             done: (data) => {
@@ -696,7 +695,7 @@
         }, live.timeoutMs || CLIENT_TIMEOUT_MS)
         active.signal.addEventListener('abort', () => clearTimeout(deadline), { once: true })
         Promise.resolve()
-          .then(() => callRoute(ROUTE, { sessionId: live.sessionId, draft: draftNow, mode, attachments: live.attachments ?? [], attachmentTotal: live.attachmentTotal ?? 0, capture: live.capture === true, beacons: beaconTally() }, active.signal))
+          .then(() => callRoute(ROUTE, { sessionId: live.sessionId, draft: draftNow, mode, epoch: syncEpoch(live.sessionId), attachments: live.attachments ?? [], attachmentTotal: live.attachmentTotal ?? 0, capture: live.capture === true, beacons: beaconTally() }, active.signal))
           .then((body) => {
             if (active.signal.aborted) return
             markLive()
@@ -737,7 +736,7 @@
         // Claim the draft now, not when the call actually starts: the safety net polls
         // on its own clock and must see the pending request even before it fires.
         const claimDraft = mode === 'next' ? '' : (forDraft || latest.current.draft)
-        const claimDelay = delayOverride ?? (mode === 'next' ? NEXT_DEBOUNCE_MS : latest.current.debounceMs)
+        const claimDelay = requestDelay(mode, claimDraft, latest.current.debounceMs, delayOverride, explicit)
         claim.current = { key: `${mode}|${claimDraft}`, until: Date.now() + claimDelay + 400 }
         timer.current = setTimeout(() => {
           timer.current = null
@@ -802,7 +801,7 @@
           }
   
           nextJson(live, draftNow, mode, kind)
-        }, delayOverride ?? (mode === 'next' ? NEXT_DEBOUNCE_MS : latest.current.debounceMs))
+        }, claimDelay)
       }, [stopTimer, ghost, composeStream, nextJson])
       requestRef.current = request
   

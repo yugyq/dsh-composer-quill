@@ -2814,6 +2814,7 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
     attachmentsSeen: null,
     attachmentsUnseen: null,
   }
+  const suggestionId = nextSuggestionId(draft)
   const send = (event, payload) => {
     // The short branch never streams: it answers with one `final` frame. Counting
     // only deltas labelled every one of those suggestions as "silent" — 28 out of
@@ -2830,14 +2831,14 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
       if (!progress.painted) progress.paintedChars += Array.from(payload.text).length
     }
     if (event === 'start' || event === 'retract') streamMode = payload.mode
+    if (event === 'start') payload = { ...payload, id: suggestionId }
     // A partial rewrite describes only the model window. Wait for the final
     // text before offering a whole-draft replacement for a clipped request.
     if (untouchedPrefix && event === 'delta' && streamMode === 'full') return
     if (event === 'final') {
       if (payload.cached) {
-        const id = nextSuggestionId(draft)
-        payload = { ...payload, id }
-        captureSuggestion(capture, { sessionId, path: 'cache', mode: payload.mode, draft: cleanDraftForRow, text: payload.text, verbs: assistantVerbs(seenEvents), progress, id })
+        payload = { ...payload, id: suggestionId }
+        captureSuggestion(capture, { sessionId, path: 'cache', mode: payload.mode, draft: cleanDraftForRow, text: payload.text, verbs: assistantVerbs(seenEvents), progress, id: suggestionId })
       }
       payload = { ...payload, text: untouchedPrefix + payload.text }
     }
@@ -2956,7 +2957,7 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
     }
     const workTimer = setTimeout(() => entry.controller.abort(cancelled()), REQUEST_TIMEOUT_MS)
     workTimer.unref?.()
-    entry.work = produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, session, send, locale, forced, route: override, receivedAt, signal: entry.controller.signal, progress, attachments: attached, attachmentTotal: attachmentCount, capture })
+    entry.work = produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, session, send, locale, forced, route: override, receivedAt, signal: entry.controller.signal, progress, attachments: attached, attachmentTotal: attachmentCount, capture, suggestionId })
     // A producer can still reject if writing its own frame throws (a socket that closed
     // under it). Nobody may be waiting by then, and an unhandled rejection takes the
     // whole Host process down in Electron: settle and mark it handled here, while the
@@ -3075,7 +3076,7 @@ function leaveInFlight(key, entry) {
  * and how short a tail may be, so the JSON route makes the same call.
  */
 async function composeShortDraft(ctx, session, events, options) {
-  const { cleanDraft, plan, locale, forced, key, send, signal, route: override, progress = null, receivedAt, lead = [], capture = false } = options
+  const { cleanDraft, plan, locale, forced, key, send, signal, route: override, progress = null, receivedAt, lead = [], capture = false, suggestionId } = options
   // The trace needs to say which session it belongs to; the file is shared.
   const sessionId = session?.id ?? session?.sessionId ?? null
       const shortContext = transcriptOf(events, { ...plan.context, focus: cleanDraft }) || '[]'
@@ -3135,10 +3136,6 @@ async function composeShortDraft(ctx, session, events, options) {
           return true
         }
         send('start', { mode })
-        // composeShortDraft() has no cleanDraftForRow (that lives in composeStream):
-        // minting the id from the wrong name threw, and the catch above turned every
-        // short suggestion into "prediction failed".
-        const suggestionId = nextSuggestionId(cleanDraft)
         captureSuggestion(capture, { sessionId, path: 'short', mode, draft: cleanDraft, text: parsedShort.text, verbs: assistantVerbs(events), progress, id: suggestionId })
         send('final', { text: parsedShort.text, mode, id: suggestionId })
         remember(key, { kind: 'compose', text: parsedShort.text, mode, model: short.route })
@@ -3151,7 +3148,7 @@ async function composeShortDraft(ctx, session, events, options) {
       return true
 }
 
-async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, session, send, locale, forced, signal, receivedAt, route: override, progress = null, attachments = [], attachmentTotal = 0, capture = false }) {
+async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, session, send, locale, forced, signal, receivedAt, route: override, progress = null, attachments = [], attachmentTotal = 0, capture = false, suggestionId = nextSuggestionId(cleanDraft) }) {
   try {
     // Two or three characters can only take a guess: the short-draft prompt gives one
     // or stays silent. Anything longer goes to the main compose, which can rewrite as
@@ -3169,7 +3166,7 @@ async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, 
     const plan = composePlan(cleanDraft)
     if (plan.short) {
       if (progress !== null) progress.path = 'short'
-      await composeShortDraft(ctx, session, events, { cleanDraft, plan, locale, forced, key, send, signal, route: override, progress, receivedAt, lead, capture })
+      await composeShortDraft(ctx, session, events, { cleanDraft, plan, locale, forced, key, send, signal, route: override, progress, receivedAt, lead, capture, suggestionId })
       return
     }
     const context = transcriptOf(events, { ...plan.context, focus: cleanDraft }) || '[]'
@@ -3260,7 +3257,6 @@ async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, 
       // The streamed mode and the parsed mode can disagree (the head was settled
       // before the marker arrived): tell the browser before the authoritative text.
       if (parsed.mode !== streamed) send('start', { mode: parsed.mode })
-      const suggestionId = nextSuggestionId(cleanDraft)
       if (repeatsConversation(parsed.tail ?? parsed.text, events)) {
         trace('echo-dropped', { sessionId, path: 'main', chars: Array.from(parsed.text).length })
         send('done', { reason: 'echo' })
@@ -3327,7 +3323,6 @@ async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, 
       fallback: 'sentence',
       model: second.route,
     }, NEGATIVE_TTL_MS)
-    const suggestionId = nextSuggestionId(cleanDraft)
     captureSuggestion(capture, { sessionId, path: 'sentence', mode: 'append', draft: cleanDraft, text: joinSentence(cleanDraft, sentence), verbs: assistantVerbs(events), progress, id: suggestionId })
     send('final', { text: joinSentence(cleanDraft, sentence), mode: 'append', id: suggestionId })
     send('done', { fallback: 'sentence' })

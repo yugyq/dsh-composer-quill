@@ -5,6 +5,7 @@
  *
  *   node dev/probes/funnel.mjs                       # three weeks (the rotation keeps them)
  *   node dev/probes/funnel.mjs --days=1              # last 24 hours
+ *   node dev/probes/funnel.mjs --build=0.33.24       # one plugin version
  *   DSH_COMPOSER_QUILL_LOG=/path/to.log node dev/probes/funnel.mjs
  *
  * Join key: the suggestion `id` (`<draftHash>-<run><seq>`). Rows without it — anything
@@ -21,6 +22,7 @@ const arg = (name, fallback = null) => {
 }
 // Read up to three weeks from the current log and its rotated copy.
 const days = Number(arg('days', '21'))
+const buildFilter = arg('build')
 // `--check` prints only what a gate needs: the conflicts, and the reason for the exit
 // status. The full report stays the default, because a person reading it wants the
 // buckets, not one line.
@@ -45,7 +47,9 @@ for (const file of files) {
     if (text === '' || text[0] !== '{') continue
     try {
       const row = JSON.parse(text)
-      if (Date.parse(row.at) >= cutoff) rows.push(row)
+      const at = Date.parse(row.at)
+      if (!Number.isFinite(at) || at < cutoff) continue
+      if (buildFilter === null || row.build === buildFilter) rows.push(row)
     } catch {
       // A half-written line at a rotation boundary: skip it, never crash the reader.
     }
@@ -58,7 +62,7 @@ if (rows.length === 0) {
   const present = files.filter((file) => existsSync(file))
   const why = present.length === 0
     ? `no log file at ${base}`
-    : `no rows in the last ${days} days in ${present.join(', ')}`
+    : `no rows in the last ${days} days in ${present.join(', ')}${buildFilter === null ? '' : ` for build ${buildFilter}`}`
   // Synchronous write: process.exit() drops buffered pipe output.
   if (ALLOW_EMPTY) {
     writeSync(1, `funnel: nothing was measured — ${why} (allowed by --allow-empty)\nexit 0\n`)

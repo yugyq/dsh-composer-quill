@@ -1224,7 +1224,7 @@ const reply = (url, body) => {
 
 globalThis.fetch = async (url, init) => {
   const body = JSON.parse(init.body)
-  calls.push({ url, mode: body.mode ?? 'beacon', draft: body.draft ?? '', sessionId: body.sessionId ?? null, attachments: body.attachments })
+  calls.push({ url, mode: body.mode ?? 'beacon', draft: body.draft ?? '', sessionId: body.sessionId ?? null, attachments: body.attachments, epoch: body.epoch })
   return { ok: true, status: 200, json: async () => reply(url, body) }
 }
 
@@ -1535,11 +1535,14 @@ await checkAsync('mount posts the diagnostic beacon first', async () => {
 await checkAsync('an idle Session requests exactly one next-message prediction', async () => {
   calls.length = 0
   effectQueue = []
+  const epoch = moduleExports.__test.bumpEpoch('s-next')
   renderDock(props({ session: { sessionId: 's-next', running: false } }))
   for (const run of effectQueue) run()
   await wait(500)
   const prediction = calls.filter((call) => call.mode === 'next' && call.sessionId === 's-next')
   assert.equal(prediction.length, 1, `next calls: ${JSON.stringify(calls)}`)
+  assert.ok(epoch > 0)
+  assert.equal(prediction[0].epoch, epoch)
 })
 
 await checkAsync('an answer of nothing outranks a stored opening line', async () => {
@@ -7151,6 +7154,45 @@ check('the manifest admits the runtimes we test and refuses 0.3 prereleases', ()
 // registered and before the summary prints, because it must not itself be a
 // `check()`: it would change the number it verifies.
 // A filtered run cannot speak for the whole suite: only part of it ran.
+check('a painted stream switches from the retained proposal to its own id', () => {
+  const { createGhostStore } = moduleExports.__test
+  const ghost = createGhostStore()
+  const old = ghost.newRequest('s', '甲', '')
+  ghost.streamStart(old, 'compose')
+  ghost.streamFinal('甲乙', 'append', old)
+  ghost.noteSuggestionId('old-id', '甲', '甲乙')
+  ghost.streamDone({ mode: 'append' }, old)
+
+  const current = ghost.newRequest('s', '甲新', '')
+  ghost.streamStart(current, 'compose')
+  ghost.streamModeSet('append', 'new-id', current)
+  assert.equal(ghost.suggestionId(), 'old-id', 'waiting still shows the old text')
+  ghost.streamDelta('丙', current)
+  assert.equal(ghost.getSnapshot().items[0], '甲新丙')
+  assert.equal(ghost.suggestionId(), 'new-id', 'the first visible delta owns its id')
+  ghost.streamFinal('甲新丙丁', 'append', current, 'new-id')
+  assert.equal(ghost.suggestionId(), 'new-id', 'the final keeps the same id')
+
+  const legacy = ghost.newRequest('s', '甲更新', '')
+  ghost.streamStart(legacy, 'compose')
+  ghost.streamModeSet('append', undefined, legacy)
+  ghost.streamDelta('戊', legacy)
+  assert.equal(ghost.suggestionId(), '', 'an older Host must not borrow the old id')
+})
+
+check('short automatic drafts wait for a real typing pause', () => {
+  const { requestDelay } = moduleExports.__test
+  for (const text of ['好', ' 你好 ', '😀ab']) {
+    assert.equal(requestDelay('compose', text, 120), 450)
+  }
+  assert.equal(requestDelay('compose', '你好世界', 120), 120)
+  assert.equal(requestDelay('compose', '好', 650), 650, 'honour a slower user setting')
+  assert.equal(requestDelay('compose', '好', 120, 1200), 1200, 'preserve the covered delay')
+  assert.equal(requestDelay('compose', '好', 120, 0), 0, 'preserve the undo follow-up')
+  assert.equal(requestDelay('compose', '好', 120, null, true), 120, 'manual requests keep their configured delay')
+  assert.equal(requestDelay('next', '', 120), 320)
+})
+
 await checkAsync('long-draft transports and funnel date regressions', async () => {
   execFileSync(process.execPath, [fileURLToPath(new URL('./transport-regression.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'] })
 })

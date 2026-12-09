@@ -2,7 +2,7 @@
 
 > **状态：已实施（0.31.33）。** `request()` 先问 `gateFor()`，再按返回的 `effects` 执行；顺序写法的闸门链已删除。
 >
-> 适用版本：0.33.24 ｜ `gateFor()` 与 `request()` 相邻（`client/hooks.js`）
+> 适用版本：0.33.25 ｜ `gateFor()` 与 `request()` 相邻（`client/hooks.js`）
 >
 > **行号说明**：下表「现状行」是 0.31.65 单文件 `client.js` 的行号。0.32.0 起 `client.js` 由 `client/` 九个源文件拼接生成（开头多 9 行分隔注释），行号整体后移；按函数名（`gateFor` / `request`）在 `client/hooks.js` 里查找更稳。
 
@@ -26,7 +26,7 @@ request(mode, forDraft, force = false, delayOverride = null, explicit = false)
 | `delayOverride` | 覆盖排期延迟 | 打字防抖（被覆盖时传 1200）；手动传 0 |
 | `explicit` | 手动优先：跳过「存储刚答过」与「已按 Esc」 | 只有手动 |
 
-统一延迟：`delayOverride ?? (mode === 'next' ? NEXT_DEBOUNCE_MS(320) : debounceMs(默认 120))`。**每次调用先 `stopTimer()`**，即后到的排期取消先到的。
+统一延迟由 `requestDelay()` 计算。调用方显式传入的延迟优先。下一句等待 320 ms。自动补全 1–3 字草稿时，等待设置值与 450 ms 中较大者。其他补全使用设置值（默认 120 ms）。**每次调用先 `stopTimer()`**，即后到的排期取消先到的。
 
 ## 3. 闸门表（顺序即优先级）
 

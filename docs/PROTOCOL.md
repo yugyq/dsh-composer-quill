@@ -1,6 +1,6 @@
 # 接口与流式协议
 
-> 适用版本：0.33.24 ｜ 五条路由、两种响应形态（JSON / SSE）
+> 适用版本：0.33.25 ｜ 五条路由、两种响应形态（JSON / SSE）
 
 ## 1. 鉴权
 
@@ -37,6 +37,7 @@
 | `sessionId` | 必填，DSH 会话 id |
 | `mode` | `compose` 且 `draft` 非空 → 补写；否则按 `next` 处理（兼容旧客户端传入 `normalize`/`continuation`） |
 | `draft` | 草稿，模型读取末尾 6000 个 Unicode 字符，服务端在返回结果时接回原始前缀；`compose` 且为空返回 400 |
+| `epoch` | 浏览器记录的会话轮次。JSON 与 SSE 请求均携带此值，宿主用它区分对话快照暂未更新时的新旧答案 |
 | `attachmentTotal` | 可选，整数。输入框里一共有几个附件——超过 8 条时，多出来的不描述，但这个数字进缓存键：删掉第 9 张图和删掉不存在的图不是同一个问题 |
 | `capture` | 可选布尔，默认 `false`。开启后宿主为每条建议写一行 `capture` 日志：`build`（规则版本，即 `package.json` 的 `version`）、`path`（`short`/`main`/`sentence`/`cache`/`json`）、`mode`、`verbs`（上一条助手消息里的动词短语，最多 5 条：只取词表里的动词加「一下/完/成」这类补语，中文按含「你」的句子扫、英文按 `you should …` 或句首祈使句，`你看到 / 试过 / 你的配置` 不算；仅供「尾巴是否复述了助手派活」这一判据）、`draftChars`、`draftHash`（FNV-1a 32 位，形如 `n.1hr1wqf`）、`tailChars` 与 `tail`（建议尾巴前 60 字，若建议以草稿开头则先裁掉草稿）。**不写草稿原文**，随 `composer-quill.log` 一起 8 MB 轮转；关着时不写任何东西 |
 | `capture` 的负样本 | 同一次请求若没有产出可展示的建议，宿主写一行 `no-suggestion`：`build`、`path`、`status`（`silent`/`error`/`cancelled`/`reason`）、`verbs`、`draftChars`、`draftHash`。没有它，采纳率只有分子没有分母 |
@@ -67,7 +68,7 @@
 
 ```
 event: start
-data: {"mode":"append"}
+data: {"mode":"append","id":"…"}
 
 event: delta
 data: {"text":"整理成表格，"}
@@ -83,7 +84,7 @@ data: {"mode":"append"}
 
 | 帧 | 载荷 | 语义 |
 | --- | --- | --- |
-| `start` | `{mode:'append'\|'full'}` | 后续 `delta` 是「追加到草稿」还是「整段替换」；可在 `final` 前**再次出现**以纠正模式 |
+| `start` | `{mode:'append'\|'full', id}` | 后续 `delta` 是「追加到草稿」还是「整段替换」。`id` 在首个增量显示时生效，与 `final` 相同；可在 `final` 前**再次出现**以纠正模式 |
 | `delta` | `{text}` | 增量文本；客户端可逐帧渲染 |
 | `retract` | `{mode}` | 之前流出的增量作废（切到句子兜底、或兜底失败时） |
 | `final` | `{text, mode, id}` | **权威整条建议**；覆盖此前所有增量 |

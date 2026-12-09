@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.33.24'
+    const BUILD = '0.33.25'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -1189,6 +1189,7 @@ const COVERED_DEBOUNCE_MS = 1200
       // The draft this stream was requested for. A retained proposal may belong
       // to an older draft, so the base must come from the request, not the store.
       let streamBase = ''
+      let streamSuggestionId = ''
       // The Host's id for the suggestion on screen (#18 follow-up). It is what a
       // capture row and an accept/ignore line share; the draft hash alone collides
       // on retriggers and changes when the user types while a request is in flight.
@@ -1304,6 +1305,29 @@ const COVERED_DEBOUNCE_MS = 1200
         const current = store.getSnapshot()
         if (current.phase === 'loading' && current.request === cancelled) commit(null, { phase: 'idle' })
       }
+      const noteSuggestionId = (id, draft, text) => {
+        // A restored suggestion can arrive for the empty draft right after a send;
+        // that is not a new showing, so it must not close the turn-started window.
+        if (typeof draft === 'string' && draft !== '') cancelPendingTurn()
+        const nextId = typeof id === 'string' ? id : ''
+        if (nextId !== shownId) {
+          shownPaints = shownPaints.filter((paint) => typeof draft === 'string' && draft !== '' && draft.startsWith(paint.draft))
+          outcomeTaken = false
+          shownResolved = false
+        }
+        shownId = nextId
+        shownDraft = typeof draft === 'string' ? draft : ''
+        const full = typeof text === 'string' ? text : ''
+        const tail = shownDraft !== '' && full.startsWith(shownDraft) ? full.slice(shownDraft.length) : full
+        if (tail.trimEnd() !== '') {
+          const key = `${nextId}\u0000${shownDraft}\u0000${tail}`
+          if (!shownPaints.some((paint) => paint.key === key)) {
+            shownPaints.push({ id: nextId, key, draft: shownDraft, tail })
+            if (shownPaints.length > 8) shownPaints.shift()
+          }
+        }
+      }
+
       const proposalOf = () => (streamMode === 'append' ? `${streamBase.replace(/\s+$/, '')}${acc}` : acc)
       return {
         getSnapshot: store.getSnapshot,
@@ -1373,6 +1397,7 @@ const COVERED_DEBOUNCE_MS = 1200
           acc = ''
           streamMode = 'full'
           streamBase = request.draft
+          streamSuggestionId = ''
           lastSuppressed = false
           // A compose answer may still turn out to be a rewrite, so nothing is
           // painted until the `start` frame says which case it is.
@@ -1395,7 +1420,9 @@ const COVERED_DEBOUNCE_MS = 1200
           return controller
         },
         /** Switch proposal mode without clearing what is already on screen. */
-        streamModeSet: (mode) => {
+        streamModeSet: (mode, id, request = store.getSnapshot().request) => {
+          if (store.getSnapshot().request !== request) return
+          if (typeof id === 'string') streamSuggestionId = id
           streamMode = mode === 'append' ? 'append' : 'full'
           // A tail is welcome even while suppressed: release the hold so the deltas
           // that follow paint as usual.
@@ -1422,9 +1449,10 @@ const COVERED_DEBOUNCE_MS = 1200
           if (holding) return
           // The store may still carry the proposal of an older draft (retention):
           // this result belongs to the draft the stream was requested for.
+          if (store.getSnapshot().itemsRequest !== request) noteSuggestionId(streamSuggestionId, request.draft, '')
           frame(request, { phase: 'ready', items: [proposalOf()], itemsRequest: request })
         },
-        streamFinal: (text, mode, request) => {
+        streamFinal: (text, mode, request, id = streamSuggestionId) => {
           if (store.getSnapshot().request !== request) {
             frame(request, {})
             return
@@ -1449,7 +1477,9 @@ const COVERED_DEBOUNCE_MS = 1200
               ? text.slice(base.length)
               : text
           }
-          frame(request, { phase: 'ready', items: [proposalOf()], itemsRequest: request })
+          const proposal = proposalOf()
+          noteSuggestionId(id, request.draft, proposal)
+          frame(request, { phase: 'ready', items: [proposal], itemsRequest: request })
         },
         streamDone: (meta, request) => {
           if (store.getSnapshot().request !== request) {
@@ -1580,28 +1610,7 @@ const COVERED_DEBOUNCE_MS = 1200
          * Remember which suggestion the Host just handed us. Empty is a valid value:
          * an answer with no id (an older Host) must not keep crediting the last one.
          */
-        noteSuggestionId: (id, draft, text) => {
-          // A restored suggestion can arrive for the empty draft right after a send;
-          // that is not a new showing, so it must not close the turn-started window.
-          if (typeof draft === 'string' && draft !== '') cancelPendingTurn()
-          const nextId = typeof id === 'string' ? id : ''
-          if (nextId !== shownId) {
-            shownPaints = shownPaints.filter((paint) => typeof draft === 'string' && draft !== '' && draft.startsWith(paint.draft))
-            outcomeTaken = false
-            shownResolved = false
-          }
-          shownId = nextId
-          shownDraft = typeof draft === 'string' ? draft : ''
-          const full = typeof text === 'string' ? text : ''
-          const tail = shownDraft !== '' && full.startsWith(shownDraft) ? full.slice(shownDraft.length) : full
-          if (tail.trimEnd() !== '') {
-            const key = `${nextId}\u0000${shownDraft}\u0000${tail}`
-            if (!shownPaints.some((paint) => paint.key === key)) {
-              shownPaints.push({ id: nextId, key, draft: shownDraft, tail })
-              if (shownPaints.length > 8) shownPaints.shift()
-            }
-          }
-        },
+        noteSuggestionId,
         followedSuggestionId: () => followedId,
         outcomeClaimed: () => shownResolved || outcomeTaken,
         suggestionId: () => shownId,
@@ -1661,6 +1670,17 @@ const COVERED_DEBOUNCE_MS = 1200
           return true
         },
       }
+    }
+
+    /**
+     * Short drafts use the Host's one-shot rewrite path. Give the writer a little
+     * longer to continue typing before starting that call.
+     */
+    function requestDelay(mode, draft, debounceMs, override = null, explicit = false) {
+      if (override !== null && override !== undefined) return override
+      if (mode === 'next') return NEXT_DEBOUNCE_MS
+      if (!explicit && Array.from(draft.trim()).length < 4) return Math.max(450, debounceMs)
+      return debounceMs
     }
 // --- config.js — concatenated into client.js by dev/tools/build-client.mjs ---
     const CONFIG_KEY = 'dsh.composer-quill.config'
@@ -2910,11 +2930,6 @@ const COVERED_DEBOUNCE_MS = 1200
        */
       const render = ({ inlineText, anchor, id }) => {
         const text = typeof inlineText === 'string' ? inlineText : ''
-        // The id of the showing this frame belongs to: the running branch and the
-        // send path both need to name it, and the DOM is where the client keeps it.
-        if (id !== undefined && textEl != null && typeof textEl.setAttribute === 'function') {
-          textEl.setAttribute('data-suggestion-id', typeof id === 'string' ? id : '')
-        }
         if (text === '') {
           clear()
           return
@@ -2940,6 +2955,11 @@ const COVERED_DEBOUNCE_MS = 1200
         if ((mine !== null && mine.isConnected ? mine : editorEl()) !== target) {
           clear()
           if (!mount()) return
+        }
+        // The id of the showing this frame belongs to: the running branch and the
+        // send path both need to name it, and the DOM is where the client keeps it.
+        if (id !== undefined && textEl != null && typeof textEl.setAttribute === 'function') {
+          textEl.setAttribute('data-suggestion-id', typeof id === 'string' ? id : '')
         }
         const changed = text !== fullText
         fullText = text
@@ -3692,7 +3712,7 @@ const COVERED_DEBOUNCE_MS = 1200
             start: (data) => {
               bump()
               // Keep whatever is on screen: the first delta replaces it.
-              ghost.streamModeSet?.(data?.mode)
+              ghost.streamModeSet?.(data?.mode, data?.id, request)
             },
             retract: (data) => {
               bump()
@@ -3707,8 +3727,7 @@ const COVERED_DEBOUNCE_MS = 1200
               bump()
               flush()
               if (ghost.getSnapshot().request !== request) return
-              if (typeof data?.id !== 'undefined') ghost.noteSuggestionId(data.id, live.draft, data?.text)
-              if (typeof data?.text === 'string') ghost.streamFinal(data.text, data?.mode, request)
+              if (typeof data?.text === 'string') ghost.streamFinal(data.text, data?.mode, request, data?.id)
               if (ghost.takeSuppressed?.() === true) report('suppressed', { sessionId: live.sessionId, detail: 'rewrite' })
             },
             done: (data) => {
@@ -3768,7 +3787,7 @@ const COVERED_DEBOUNCE_MS = 1200
         }, live.timeoutMs || CLIENT_TIMEOUT_MS)
         active.signal.addEventListener('abort', () => clearTimeout(deadline), { once: true })
         Promise.resolve()
-          .then(() => callRoute(ROUTE, { sessionId: live.sessionId, draft: draftNow, mode, attachments: live.attachments ?? [], attachmentTotal: live.attachmentTotal ?? 0, capture: live.capture === true, beacons: beaconTally() }, active.signal))
+          .then(() => callRoute(ROUTE, { sessionId: live.sessionId, draft: draftNow, mode, epoch: syncEpoch(live.sessionId), attachments: live.attachments ?? [], attachmentTotal: live.attachmentTotal ?? 0, capture: live.capture === true, beacons: beaconTally() }, active.signal))
           .then((body) => {
             if (active.signal.aborted) return
             markLive()
@@ -3809,7 +3828,7 @@ const COVERED_DEBOUNCE_MS = 1200
         // Claim the draft now, not when the call actually starts: the safety net polls
         // on its own clock and must see the pending request even before it fires.
         const claimDraft = mode === 'next' ? '' : (forDraft || latest.current.draft)
-        const claimDelay = delayOverride ?? (mode === 'next' ? NEXT_DEBOUNCE_MS : latest.current.debounceMs)
+        const claimDelay = requestDelay(mode, claimDraft, latest.current.debounceMs, delayOverride, explicit)
         claim.current = { key: `${mode}|${claimDraft}`, until: Date.now() + claimDelay + 400 }
         timer.current = setTimeout(() => {
           timer.current = null
@@ -3874,7 +3893,7 @@ const COVERED_DEBOUNCE_MS = 1200
           }
   
           nextJson(live, draftNow, mode, kind)
-        }, delayOverride ?? (mode === 'next' ? NEXT_DEBOUNCE_MS : latest.current.debounceMs))
+        }, claimDelay)
       }, [stopTimer, ghost, composeStream, nextJson])
       requestRef.current = request
   
@@ -4552,7 +4571,8 @@ const COVERED_DEBOUNCE_MS = 1200
           return false
         }
         if (!proposalIsTail) {
-          // A rewrite replaces the whole draft.
+          // The DOM can be ahead of the Host's draft when Tab arrives.
+          if (editorNow.replace(/\u200b/g, '').trimEnd() !== forDraft.trimEnd()) return false
           const done = typeof inputActions?.setDraft === 'function' && inputActions.setDraft(proposal) !== false
           return done ? afterInsert(proposal, 'setDraft') : false
         }
@@ -4569,7 +4589,7 @@ const COVERED_DEBOUNCE_MS = 1200
           return inputActions.setDraft(whole) !== false ? afterInsert(whole, 'setDraft') : false
         }
         return insert(chunk) ? afterInsert(editorBase + chunk, 'insert') : false
-      }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, inputActions, ghost, ghostLayer])
+      }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer])
 
         const [undoOffer, setUndoOffer] = React.useState(null)
 
@@ -5520,6 +5540,6 @@ const COVERED_DEBOUNCE_MS = 1200
     }
 
     report('module', { detail: String((window.location && window.location.pathname) || '') })
-    return { inject, apply, __test: { zh, en, labelLine, attachmentPort, requestSignature, signatureAttachmentKey, nextAskForAttachments, nextVisible, ownsCompose, composeVisible, composerForDock, token, report, beaconTally, closeOnEscape, undoStillValid, boundedNumber, historyRetryDelay, learningMatches, layerStats, pickEditor, formatTokens, formatCost, isAcceptKey, restoredSuggestionId, claimBlocksRetrigger, statusChipKind, gateFor, createGhostStore, createGhostLayer, dockReducer, createDockBooking, describeAnnouncement, usableItems, followRemainder, bestHistoryMatch, normalizeConfig, saveSuggestion, loadSuggestion, readSuggestions, clearSessionSuggestions, markNoSuggestion, saidNothing, streamRoute, featuresOf, rankByLearning, recordOutcome, learningSummary, proposalIsStale, inFlightCovers, transcriptVersion, epochOf, bumpEpoch, syncEpoch, DEFAULT_KEYS, DEFAULT_CONFIG, normalizeKeys, normalizeHotkey, parseHotkey, hotkeyFromEvent, eventMatchesHotkey, isSafeHotkey, manualAsk } }
+    return { inject, apply, __test: { zh, en, labelLine, requestDelay, attachmentPort, requestSignature, signatureAttachmentKey, nextAskForAttachments, nextVisible, ownsCompose, composeVisible, composerForDock, token, report, beaconTally, closeOnEscape, undoStillValid, boundedNumber, historyRetryDelay, learningMatches, layerStats, pickEditor, formatTokens, formatCost, isAcceptKey, restoredSuggestionId, claimBlocksRetrigger, statusChipKind, gateFor, createGhostStore, createGhostLayer, dockReducer, createDockBooking, describeAnnouncement, usableItems, followRemainder, bestHistoryMatch, normalizeConfig, saveSuggestion, loadSuggestion, readSuggestions, clearSessionSuggestions, markNoSuggestion, saidNothing, streamRoute, featuresOf, rankByLearning, recordOutcome, learningSummary, proposalIsStale, inFlightCovers, transcriptVersion, epochOf, bumpEpoch, syncEpoch, DEFAULT_KEYS, DEFAULT_CONFIG, normalizeKeys, normalizeHotkey, parseHotkey, hotkeyFromEvent, eventMatchesHotkey, isSafeHotkey, manualAsk } }
   },
 })

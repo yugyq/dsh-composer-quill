@@ -386,6 +386,7 @@
       // The draft this stream was requested for. A retained proposal may belong
       // to an older draft, so the base must come from the request, not the store.
       let streamBase = ''
+      let streamSuggestionId = ''
       // The Host's id for the suggestion on screen (#18 follow-up). It is what a
       // capture row and an accept/ignore line share; the draft hash alone collides
       // on retriggers and changes when the user types while a request is in flight.
@@ -501,6 +502,29 @@
         const current = store.getSnapshot()
         if (current.phase === 'loading' && current.request === cancelled) commit(null, { phase: 'idle' })
       }
+      const noteSuggestionId = (id, draft, text) => {
+        // A restored suggestion can arrive for the empty draft right after a send;
+        // that is not a new showing, so it must not close the turn-started window.
+        if (typeof draft === 'string' && draft !== '') cancelPendingTurn()
+        const nextId = typeof id === 'string' ? id : ''
+        if (nextId !== shownId) {
+          shownPaints = shownPaints.filter((paint) => typeof draft === 'string' && draft !== '' && draft.startsWith(paint.draft))
+          outcomeTaken = false
+          shownResolved = false
+        }
+        shownId = nextId
+        shownDraft = typeof draft === 'string' ? draft : ''
+        const full = typeof text === 'string' ? text : ''
+        const tail = shownDraft !== '' && full.startsWith(shownDraft) ? full.slice(shownDraft.length) : full
+        if (tail.trimEnd() !== '') {
+          const key = `${nextId}\u0000${shownDraft}\u0000${tail}`
+          if (!shownPaints.some((paint) => paint.key === key)) {
+            shownPaints.push({ id: nextId, key, draft: shownDraft, tail })
+            if (shownPaints.length > 8) shownPaints.shift()
+          }
+        }
+      }
+
       const proposalOf = () => (streamMode === 'append' ? `${streamBase.replace(/\s+$/, '')}${acc}` : acc)
       return {
         getSnapshot: store.getSnapshot,
@@ -570,6 +594,7 @@
           acc = ''
           streamMode = 'full'
           streamBase = request.draft
+          streamSuggestionId = ''
           lastSuppressed = false
           // A compose answer may still turn out to be a rewrite, so nothing is
           // painted until the `start` frame says which case it is.
@@ -592,7 +617,9 @@
           return controller
         },
         /** Switch proposal mode without clearing what is already on screen. */
-        streamModeSet: (mode) => {
+        streamModeSet: (mode, id, request = store.getSnapshot().request) => {
+          if (store.getSnapshot().request !== request) return
+          if (typeof id === 'string') streamSuggestionId = id
           streamMode = mode === 'append' ? 'append' : 'full'
           // A tail is welcome even while suppressed: release the hold so the deltas
           // that follow paint as usual.
@@ -619,9 +646,10 @@
           if (holding) return
           // The store may still carry the proposal of an older draft (retention):
           // this result belongs to the draft the stream was requested for.
+          if (store.getSnapshot().itemsRequest !== request) noteSuggestionId(streamSuggestionId, request.draft, '')
           frame(request, { phase: 'ready', items: [proposalOf()], itemsRequest: request })
         },
-        streamFinal: (text, mode, request) => {
+        streamFinal: (text, mode, request, id = streamSuggestionId) => {
           if (store.getSnapshot().request !== request) {
             frame(request, {})
             return
@@ -646,7 +674,9 @@
               ? text.slice(base.length)
               : text
           }
-          frame(request, { phase: 'ready', items: [proposalOf()], itemsRequest: request })
+          const proposal = proposalOf()
+          noteSuggestionId(id, request.draft, proposal)
+          frame(request, { phase: 'ready', items: [proposal], itemsRequest: request })
         },
         streamDone: (meta, request) => {
           if (store.getSnapshot().request !== request) {
@@ -777,28 +807,7 @@
          * Remember which suggestion the Host just handed us. Empty is a valid value:
          * an answer with no id (an older Host) must not keep crediting the last one.
          */
-        noteSuggestionId: (id, draft, text) => {
-          // A restored suggestion can arrive for the empty draft right after a send;
-          // that is not a new showing, so it must not close the turn-started window.
-          if (typeof draft === 'string' && draft !== '') cancelPendingTurn()
-          const nextId = typeof id === 'string' ? id : ''
-          if (nextId !== shownId) {
-            shownPaints = shownPaints.filter((paint) => typeof draft === 'string' && draft !== '' && draft.startsWith(paint.draft))
-            outcomeTaken = false
-            shownResolved = false
-          }
-          shownId = nextId
-          shownDraft = typeof draft === 'string' ? draft : ''
-          const full = typeof text === 'string' ? text : ''
-          const tail = shownDraft !== '' && full.startsWith(shownDraft) ? full.slice(shownDraft.length) : full
-          if (tail.trimEnd() !== '') {
-            const key = `${nextId}\u0000${shownDraft}\u0000${tail}`
-            if (!shownPaints.some((paint) => paint.key === key)) {
-              shownPaints.push({ id: nextId, key, draft: shownDraft, tail })
-              if (shownPaints.length > 8) shownPaints.shift()
-            }
-          }
-        },
+        noteSuggestionId,
         followedSuggestionId: () => followedId,
         outcomeClaimed: () => shownResolved || outcomeTaken,
         suggestionId: () => shownId,
@@ -858,4 +867,15 @@
           return true
         },
       }
+    }
+
+    /**
+     * Short drafts use the Host's one-shot rewrite path. Give the writer a little
+     * longer to continue typing before starting that call.
+     */
+    function requestDelay(mode, draft, debounceMs, override = null, explicit = false) {
+      if (override !== null && override !== undefined) return override
+      if (mode === 'next') return NEXT_DEBOUNCE_MS
+      if (!explicit && Array.from(draft.trim()).length < 4) return Math.max(450, debounceMs)
+      return debounceMs
     }

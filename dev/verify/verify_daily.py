@@ -174,6 +174,19 @@ def main() -> int:
         ok = "采用改写" in chip and applied is not None and "日志" in applied
         record("S4 错字走整段改写", ok, f"chip={chip[:24]!r} setDraft={str(applied)[:24]!r}")
 
+        # ---- S4b 编辑器有宿主尚未收到的新字时，不覆盖整段
+        reset("")
+        h("typeLive('帮我把这份曰志', {delay: 60})")
+        page.wait_for_timeout(1600)
+        rewrite_chip = proposal_of(h("snapshot()"))
+        ahead = "帮我把这份曰志先留着"
+        observed = h(f"typeSilentAccept({json.dumps(ahead)})")
+        record(
+            "S4b 旧改写不会覆盖编辑器里的新字",
+            "采用改写" in rewrite_chip and observed == ahead,
+            f"改写已显示={'采用改写' in rewrite_chip} 编辑器保留新字={observed == ahead}",
+        )
+
         # ---- S5 Esc 忽略：同一草稿不再自动弹出
         reset("")
         h("typeLive('帮我把这段日志', {delay: 60})")
@@ -512,17 +525,19 @@ def main() -> int:
         chip = proposal_of(snap)
         record("S10 长草稿仍给建议", "按 Tab" in chip, f"len={len(long_draft)} chip={chip[:26]!r}")
 
-        # ---- S11 单字草稿也会请求（0.9.0 取消了 3 字下限）
+        # ---- S11 单字草稿等到停顿后仍会请求
         reset("")
         before = compose_calls()
         h("typeLive('好', {delay: 60})")
-        page.wait_for_timeout(1500)
+        page.wait_for_timeout(200)
+        early = compose_calls()
+        page.wait_for_timeout(1300)
         after = compose_calls()
         snap = h("snapshot()")
         record(
             "S11 单字草稿也给建议",
-            after > before and bool(proposal_of(snap) or (snap["text"]["text"] if snap["text"] else "")),
-            f"compose calls {before}->{after} chip={proposal_of(snap)[:20]!r}",
+            early == before and after > early and bool(proposal_of(snap) or (snap["text"]["text"] if snap["text"] else "")),
+            f"compose calls {before}->{early}->{after} chip={proposal_of(snap)[:20]!r}",
         )
 
         # ---- S12 切会话不串建议
@@ -2200,6 +2215,45 @@ def main() -> int:
             f"建议 id={shown_id[:12]!r} 忽略上报={len(ignores)} 同一 id 的行数={len(claimed)} 原因={reasons.strip()[:40] or '无'}",
         )
 
+        # ---- S99 第一段灰字出现时按 Tab，归到当前流的 id
+        page.reload()
+        page.wait_for_function("() => window.__harnessReady === true")
+        h("setComposeTiming({first: 0, step: 20})")
+        h("typeLive('请检查这些编译日志', {delay: 40})")
+        complete_tail = "，找出报错的那几行。"
+        page.wait_for_function(
+            "tail => document.querySelector('[data-composer-quill=text]')?.textContent === tail",
+            arg=complete_tail, timeout=6000,
+        )
+        page.wait_for_timeout(200)
+        previous_id = h("ghostId()")
+
+        h("setComposeTiming({first: 0, step: 900})")
+        current_draft = "请核对这段模拟输出"
+        call_start = len(h("calls"))
+        h(f"type({json.dumps(current_draft)})")
+        page.wait_for_function(
+            "() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)", timeout=6000
+        )
+        page.wait_for_timeout(120)
+        preview = (h("snapshot()")["text"] or {}).get("text", "")
+        current_id = h("ghostId()")
+        h("accept()")
+        page.wait_for_timeout(200)
+        accepted_ids = [
+            c["id"] for c in h("calls")[call_start:]
+            if c.get("event") == "accepted"
+        ]
+        record(
+            "S99 提前采纳归到当前流的建议",
+            bool(previous_id and current_id and preview)
+            and previous_id != current_id
+            and len(preview) < len(complete_tail)
+            and h("draft()") == current_draft + preview
+            and accepted_ids == [current_id],
+            f"上一条={previous_id!r} 当前={current_id!r} 灰字长度={len(preview)} 采纳={accepted_ids!r}",
+        )
+
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
         page.screenshot(path="daily-final.png")
 
@@ -2214,7 +2268,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 97
+EXPECTED_SCENARIOS = 99
 
 
 if __name__ == "__main__":

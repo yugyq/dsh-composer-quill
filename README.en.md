@@ -1,46 +1,25 @@
-# 续笔 · dsh-composer-quill
+# Quill for DeepSeek Harness
 
-Ghost-text completion for the DSH composer: a few "next sentences" when a turn ends, the rest of your sentence as you pause. By default `Tab` accepts and `Esc` dismisses; sending stays your call. [中文](README.md)
+Quill adds suggestions to the DeepSeek Harness (DSH) composer. **Pause while typing to get a continuation, or review a rewrite of your draft.** When a turn ends, Quill can also suggest what to ask next. [中文](README.md)
 
-![Demo: an empty composer offers the next sentence; typing draws the tail in grey; Tab accepts](docs/assets/demo.gif)
+Suggestions appear inline or in the row below the composer. Press `Tab` to put the suggestion in your editable draft or `Esc` to dismiss it. You send the message yourself.
 
-- **Stuck at the start**: a few next sentences after every turn, `←` `→` to cycle
-- **Half-formed sentences**: type a start, the tail is filled in; a messy sentence gets a cleaned-up rewrite
-- **Show it what you mean**: screenshots go to the model itself, anything you already typed is reused from history — no extra calls
-
-```bash
-dsh plugin --profile desktop add dsh-composer-quill
-```
-
-> If it helps you, give it a [Star](https://github.com/yugyq/dsh-composer-quill).
-
-Press `Ctrl+R` once to reload the client; only a version that changed the host `index.js` needs a DSH restart.
-
-Requests go through the model route you already configured: no third-party server, nothing reported. "Local" only means no extra hop — the last two turns and your draft are sent to your model provider, and masking is best effort over nine shapes.
+![Quill demo showing next-message suggestions, inline completion, and Tab to accept](docs/assets/demo.gif)
 
 ## Four kinds of suggestion
 
-Three cost a model call, usually one: completion asks again when the first answer does not parse, and next-message tops up when it gets a single candidate. History costs none.
+- **Next message.** An empty composer can suggest what to say after a turn ends or when you return to a session. Use `←` and `→` to cycle through multiple suggestions.
+- **Completion.** Pause mid-draft to see a continuation in grey. As you type characters that match the suggestion, Quill shows only the remaining text.
+- **Rewrite.** Preview a revised draft with clearer wording, punctuation, or sentence breaks. Accepting it replaces the whole draft.
+- **History completion.** Start typing something you've sent before to fill in the rest from your own messages, without a model call.
 
-**Next message**: several when a turn ends, `←` `→` to cycle. Also offered when you return to a Session you have talked in before.
+![Completion example with the draft in dark text and the suggestion in grey](docs/assets/real-tail.png)
 
-**Completion**: appears when you pause; keep typing and it narrows until only the last few characters remain.
+![Rewrite preview in the suggestion row](docs/assets/real-rewrite.png)
 
-![Completion: what you typed in dark, the continuation in light](docs/assets/real-tail.png)
+![History completion filling in the rest of an earlier message](docs/assets/real-history.png)
 
-**Rewrite**: typos, broken punctuation, several requests crammed into one line — you get one tidied sentence, and taking it replaces the whole draft.
-
-![Rewrite: typos and broken clauses tidied into one sentence, with the result shown on the chip](docs/assets/real-rewrite.png)
-
-**History**: something you said before, taken straight from your own past messages with no model call, in milliseconds.
-
-![History: mid-typing, the rest of a sentence you wrote earlier](docs/assets/real-history.png)
-
-None of it interrupts you:
-
-- after `Esc`, the same draft does not bring the suggestion back automatically; press the manual shortcut to reopen it
-- a request in flight does not blank the screen; the previous suggestion stays, marked `· writing…`
-- IME composition is never interrupted, and is not treated as a draft
+After dismissing a suggestion, use the manual shortcut to ask again for the same draft. Quill waits for your input method to finish composing before processing the text.
 
 ## Keys
 
@@ -57,14 +36,14 @@ All three can be re-recorded in **Settings → Quill → Keyboard**. While a sug
 
 ## Install
 
-Requires DSH `>=0.2.1-rc.2 <0.3.0` (a mismatched Host is refused at install time) and a model already configured in DSH. The plugin ships no model of its own; with nothing configured there are no suggestions.
+Requires DSH `>=0.2.1-rc.2 <0.3.0`. Next-message suggestions, completion, and rewrites use the model configured in DSH. History completion makes no model call.
 
 ```bash
 dsh plugin --profile desktop add dsh-composer-quill                # from npm
 dsh plugin --profile desktop add github:yugyq/dsh-composer-quill   # or from the repository
 ```
 
-In the UI: **Settings → Plugins → Add plugin**, then `dsh-composer-quill`.
+You can also enter `dsh-composer-quill` in **Settings → Plugins → Add plugin**. After installing or updating, quit DSH completely and reopen it so both the host and client load the plugin.
 
 For running from source, checking which build is live, and making edits take effect, see [Development](docs/DEVELOPMENT.md). This is a third-party plugin with no affiliation with DeepSeek; if something breaks, open an [issue](https://github.com/yugyq/dsh-composer-quill/issues) with the relevant log lines.
 
@@ -79,9 +58,9 @@ For running from source, checking which build is live, and making edits take eff
 | Completion | on | Completes the draft and tidies it while you type |
 | Mode | automatic | In manual mode, requests only happen on the manual shortcut |
 | Ignore limit | 1 ignore | After that many ignored suggestions in a row, whole-draft rewrites pause and only tail completion remains; one acceptance restores them. Off / 1 / 2 |
-| Capture suggestion tails | Off | When on, each suggestion writes one local log line: the first 60 characters of its tail, the draft length and hash, the rules build, and the short verb phrases (`跑一下`, `check`) taken from the previous assistant message. A request that offers nothing writes a `no-suggestion` row, an accepted suggestion writes a marker carrying the draft hash, and the three join on session + draft hash. **The draft itself is never written**, no assistant text is quoted beyond those short phrases, nothing leaves the machine, and the log rotates at 8 MB |
+| Capture suggestion tails | Off | Logs up to 60 characters of each suggestion tail locally, along with the session, build, and suggestion ID. Acceptance, follow-through, and dismissal can be matched by ID. The log rotates at 8 MB and keeps one backup. |
 | Language | follow system | Once set, it is enforced; a draft in another language is rewritten wholesale |
-| Pause | 120 ms | How long typing stops before a request, 80–2000 |
+| Pause | 120 ms | Typing pause before a request, 80–2000 ms. Automatic completion for drafts of 1–3 characters waits at least 450 ms. |
 | Timeout | 20000 ms | Per-request ceiling, 3000–60000 |
 | Model used by the plugin | follow the session | Which model writes the suggestions; the list comes from the routes DSH already has, and picking one does not change the session |
 | Thinking | off | Higher thinking may be more accurate, and is also slower and dearer; **raising it is not recommended** |
@@ -89,6 +68,8 @@ For running from source, checking which build is live, and making edits take eff
 Next message and completion are independent switches; turn one off to keep only the other.
 
 **Why not raise thinking**: completion is a short-text, low-latency job. Deep thinking buys little there while making every suggestion slower and dearer; only a genuinely tangled whole-draft rewrite might benefit.
+
+If the editor has changed, an earlier rewrite leaves the draft intact and lets Tab pass through.
 
 For drafts over 6,000 characters, the model reads the last 6,000 characters. Accepting a suggestion preserves the preceding text. In a split view, each composer runs its own completion requests.
 
@@ -100,11 +81,8 @@ Settings live in the browser's `localStorage`; nothing is sent anywhere.
 
 ## Privacy
 
-- **No third-party relay**: completion requests use the model route configured in DSH. There is no server of this plugin's own and nothing is reported.
-- **But content does leave your machine**: the last two turns, a style summary and your draft go to the model service you configured — usually a cloud one. This plugin does not control how that service stores or uses them.
-- **Masking is best-effort**: before context leaves, nine credential shapes become `[redacted …]` — private key blocks, AWS `AKIA…`, GitHub `ghp_` / `github_pat_`, OpenAI `sk-…`, Stripe, Slack `xox…`, JWTs, `Bearer …`. Secrets outside those shapes are not recognized.
-- **The draft is masked too**: a secret-shaped string in the draft becomes `[redacted …]` as well, and a rewrite carrying that marker is discarded — this run gives no suggestion rather than sending the secret out.
-- **Attachments travel as descriptions**: an image or file in the composer is sent to this machine's Host as kind, name, size, and the upload receipt — the bytes never pass through this plugin and are never written by it. The Host decodes the image for a model that accepts images; a text file up to 8 KB is quoted whole, and a larger one contributes only its first three lines with the rest marked unknown.
+Model requests use the route configured in DSH. Your draft, relevant messages, and supported attachment content may be sent to that provider. Quill masks common credential patterns on a best-effort basis. See the [security notes](SECURITY.md) for details.
+
 - **Three local files**: diagnostics `composer-quill.log`, the usage ledger `composer-quill-usage.json` (counts and amounts only), and the suggestion cache `composer-quill-cache.json` (suggestion text, in plain text; delete it to clear). All three live in one state directory: `$DSH_PROFILE_DIR` when a profile is set, else `$DSH_HOME`, else `~/.dsh`. Tests and diagnostics can pin it with `DSH_COMPOSER_QUILL_STATE_DIR`.
 - **Routes are authenticated**: the Host side requires this launch cycle's token or a same-origin browser request; the history route accepts the token only.
 
@@ -121,17 +99,17 @@ Details in [Architecture](docs/ARCHITECTURE.md) and [Protocol](docs/PROTOCOL.md)
 
 ## Tests
 
-334 unit checks and 97 browser scenarios, both in CI. The scenarios cover the real rhythms: fast typing, pausing for a suggestion, cancelling, switching Sessions, long-text layout.
+336 unit checks and 99 browser scenarios, both in CI. The scenarios cover the real rhythms: fast typing, pausing for a suggestion, cancelling, switching Sessions, long-text layout.
 ```bash
-npm test                          # 334 offline unit checks (including client.js freshness)
-npm run test:ui                   # 97 browser scenarios (bundled simulator)
+npm test                          # 336 offline unit checks (including client.js freshness)
+npm run test:ui                   # 99 browser scenarios (bundled simulator)
 npm test -- --filter=transcript   # run one behaviour
 npm test -- --list                # list every case
 ```
 
 The live-machine scripts, audit probes and the simulator live in `dev/`; see [Development](docs/DEVELOPMENT.md).
 
-## Not there yet
+## Limitations
 
 - **A Session the Host has not loaded**: no context, so next-message and history have nothing to work from; completion still works.
 - **One- or two-character drafts**: mostly guesswork, and usually a whole short sentence.

@@ -471,11 +471,6 @@
        */
       const render = ({ inlineText, anchor, id }) => {
         const text = typeof inlineText === 'string' ? inlineText : ''
-        // The id of the showing this frame belongs to: the running branch and the
-        // send path both need to name it, and the DOM is where the client keeps it.
-        if (id !== undefined && textEl != null && typeof textEl.setAttribute === 'function') {
-          textEl.setAttribute('data-suggestion-id', typeof id === 'string' ? id : '')
-        }
         if (text === '') {
           clear()
           return
@@ -501,6 +496,11 @@
         if ((mine !== null && mine.isConnected ? mine : editorEl()) !== target) {
           clear()
           if (!mount()) return
+        }
+        // The id of the showing this frame belongs to: the running branch and the
+        // send path both need to name it, and the DOM is where the client keeps it.
+        if (id !== undefined && textEl != null && typeof textEl.setAttribute === 'function') {
+          textEl.setAttribute('data-suggestion-id', typeof id === 'string' ? id : '')
         }
         const changed = text !== fullText
         fullText = text
