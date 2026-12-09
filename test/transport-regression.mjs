@@ -129,6 +129,27 @@ try {
   assert.equal(scoped.status, 0)
   assert.match(scoped.stdout, /rows read: 2/)
   assert.match(scoped.stdout, /followed\s+1\s+\(100.0% of produced\)/)
+  const shown = id => ({ ...recent, id, event: 'beacon', stage: 'shown' })
+  const displayRows = [
+    recent,
+    { ...recent, id: 'suppressed' },
+    { ...recent, id: 'legacy-capture', build: '0.33.23' },
+    shown('recent'), shown('recent'),
+    { ...recent, event: 'beacon', stage: 'followed' },
+    shown('preview-only'),
+    { ...recent, id: 'preview-only', event: 'beacon', stage: 'accepted' },
+  ]
+  writeFileSync(fixture, displayRows.map(row => JSON.stringify(row)).join('\n'))
+  const displayReport = spawnSync(process.execPath, [script, '--days=1'], {
+    encoding: 'utf8', env: { ...process.env, DSH_COMPOSER_QUILL_LOG: fixture },
+  })
+  assert.equal(displayReport.status, 0)
+  assert.match(displayReport.stdout, /^produced\s+3$/m)
+  assert.match(displayReport.stdout, /^shown\s+2$/m)
+  assert.match(displayReport.stdout, /show rate\s+50.0%/)
+  assert.match(displayReport.stdout, /accepted\s+1\s+\(50.0% of shown\)/)
+  assert.match(displayReport.stdout, /followed\s+1\s+\(50.0% of shown\)/)
+  assert.match(displayReport.stdout, /acceptance \+ followed\s+100.0%/)
   console.log('Transport regression checks passed')
 } finally {
   rmSync(dir, { recursive: true, force: true })

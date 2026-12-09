@@ -66,6 +66,8 @@
           return h('button', {
             type: 'button',
             'data-composer-quill': 'dock-suggestion',
+            'data-suggestion-id': input.suggestionId,
+            ref: input.suggestionRef,
             title: hintFor(hintKey),
             onClick: () => input.onAccept(),
             style: { ...chipStyle, cursor: 'pointer' },
@@ -224,7 +226,7 @@
      * resizes, caret moves, and dialogs that cover it.
      */
     function useGhostPaint(input) {
-      const { visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId } = input
+      const { visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId, reportShown } = input
     // Paint the inline ghost while something is visible.
     // Painting belongs to one Session: a switch must not leave the previous ghost on
     // screen while the new composer is being filled in.
@@ -317,12 +319,13 @@
           ghostLayer.render({ inlineText: followRemainder(data.fullText, editorText.replace(/\s+$/, '')), anchor: 'caret', id: ghost.suggestionId() })
         } else if (data.historyActive && caretAtEnd()) {
           anchor = 'caret'
-          ghostLayer.render({ inlineText: data.proposal, anchor: 'caret', id: ghost.suggestionId() })
+          ghostLayer.render({ inlineText: data.proposal, anchor: 'caret', id: '' })
         } else {
           // A rewrite of existing text has no single insertion point: it is
           // previewed in the dock row and applied as a whole draft.
           ghostLayer.render({ inlineText: '' })
         }
+        reportShown()
         // Structural only: the proposal text changes on every streamed delta.
         // Keying on the text meant one POST and one log line per frame.
         const paintKey = `${data.kind}|${data.forDraft}|${anchor}`

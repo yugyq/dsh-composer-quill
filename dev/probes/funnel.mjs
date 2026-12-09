@@ -76,9 +76,10 @@ if (rows.length === 0) {
 const byId = new Map()
 let captureWithoutId = 0
 let restoredTaken = 0
+const buildsWithShows = new Set()
 const slot = (id) => {
   if (!byId.has(id)) {
-    byId.set(id, { produced: 0, accepted: 0, followed: 0, ignored: 0, reasons: {}, path: null, resolved: '', build: '' })
+    byId.set(id, { produced: 0, captureBuild: null, shown: false, accepted: 0, followed: 0, ignored: 0, reasons: {}, path: null, resolved: '', build: '' })
   }
   return byId.get(id)
 }
@@ -86,7 +87,6 @@ let orphanAccepted = 0
 let orphanIgnored = 0
 const sameBuild = new Set()
 const acrossBuilds = new Map()
-const conflictedIds = new Set()
 let noSuggestion = 0
 
 for (const row of rows) {
@@ -99,6 +99,7 @@ for (const row of rows) {
   if (row.event === 'capture' && typeof row.id === 'string') {
     const entry = slot(row.id)
     entry.produced += 1
+    entry.captureBuild = row.build ?? null
     if (typeof row.path === 'string') entry.path = row.path
     continue
   }
@@ -112,6 +113,13 @@ for (const row of rows) {
     // came from the local cache and never had one, and lumping those under '' would make
     // one phantom entry pretend to be every such dismissal.
     const id = typeof row.id === 'string' && row.id !== '' ? row.id : null
+    if (stage === 'shown') {
+      if (id !== null && !id.startsWith('restored-')) {
+        slot(id).shown = true
+        buildsWithShows.add(row.build ?? null)
+      }
+      continue
+    }
     if (stage !== 'accepted' && stage !== 'followed' && stage !== 'ignored') continue
     // A suggestion restored from the client cache never reached the host, so it can
     // never have a capture row: counting it as unpaired would blame capture for
@@ -156,21 +164,25 @@ for (const row of rows) {
   }
 }
 
-// Only ids with a `capture` row belong in the funnel: an `accepted` row whose capture row
-// has already rotated away cannot say how many suggestions were shown, and counting it
-// would make `silent` negative and the path table claim a path it never came from.
-const matched = [...byId.values()].filter((entry) => entry.produced > 0)
-const orphans = [...byId.values()].filter((entry) => entry.produced === 0)
+const entries = [...byId.values()]
+const matched = entries.filter((entry) => entry.produced > 0)
+const displayed = entries.filter((entry) => entry.shown)
+const displayedProduced = matched.filter((entry) => entry.shown).length
+const comparableProduced = matched.filter((entry) => buildsWithShows.has(entry.captureBuild))
+const orphans = entries.filter((entry) => entry.produced === 0 && !entry.shown)
+// Older logs contain outcomes and captures only. Their rates are per produced
+// suggestion. Once show records are available, use actual observed impressions.
+const hasShown = displayed.length > 0
+const measured = hasShown ? displayed : matched
+const denominatorLabel = hasShown ? 'shown' : 'produced'
+const denominator = hasShown ? displayed.length : matched.length
 const sum = (list, field) => list.reduce((total, entry) => total + entry[field], 0)
-const produced = sum(matched, 'produced')
-const accepted = sum(matched, 'accepted')
-const followed = sum(matched, 'followed')
-const ignored = sum(matched, 'ignored')
-const shown = produced
+const produced = matched.length
+const accepted = sum(measured, 'accepted')
+const followed = sum(measured, 'followed')
+const ignored = sum(measured, 'ignored')
 const taken = accepted + followed
-const silent = matched.reduce((total, entry) => {
-  return total + Math.max(0, entry.produced - entry.accepted - entry.followed - entry.ignored)
-}, 0)
+const silent = measured.filter((entry) => entry.resolved === '').length
 const orphanTaken = sum(orphans, 'accepted') + sum(orphans, 'followed')
 const pct = (part, whole) => (whole === 0 ? '—' : `${((part / whole) * 100).toFixed(1)}%`)
 
@@ -184,23 +196,33 @@ console.log(`log: ${files.filter((file) => existsSync(file)).join(', ') || '(non
 console.log(`rows read: ${rows.length}`)
 console.log('')
 console.log(`produced        ${produced}`)
-console.log(`  accepted      ${accepted}   (${pct(accepted, shown)} of produced)`)
-console.log(`  followed      ${followed}   (${pct(followed, shown)} of produced)`)
-console.log(`  ignored       ${ignored}   (${pct(ignored, shown)} of produced)`)
-console.log(`  silent        ${silent}   (shown, then no event at all: closed, reloaded, or the beacon never left)`)
+console.log(`shown           ${displayed.length}`)
+if (hasShown) {
+  const comparableShown = comparableProduced.filter((entry) => entry.shown).length
+  console.log(`  show rate     ${pct(comparableShown, comparableProduced.length)} (${comparableShown}/${comparableProduced.length} produced ids in builds with show records)`)
+  console.log(`  without capture ${displayed.length - displayedProduced} (shown before completion, or no capture row in range)`)
+  const outcomesWithoutShow = entries.filter((entry) => !entry.shown && entry.resolved !== '').length
+  if (outcomesWithoutShow > 0) console.log(`  outcomes without a show record: ${outcomesWithoutShow}`)
+} else {
+  console.log('No show records in range. Historical outcome rates below use produced suggestions.')
+}
+console.log(`  accepted      ${accepted}   (${pct(accepted, denominator)} of ${denominatorLabel})`)
+console.log(`  followed      ${followed}   (${pct(followed, denominator)} of ${denominatorLabel})`)
+console.log(`  ignored       ${ignored}   (${pct(ignored, denominator)} of ${denominatorLabel})`)
+console.log(`  silent        ${silent}   (${denominatorLabel} ids with no recorded outcome)`)
 console.log(`no-suggestion   ${noSuggestion}   (asked, nothing worth showing)`)
 console.log('')
-console.log(`acceptance (Tab)        ${pct(accepted, shown)}`)
-console.log(`acceptance + followed   ${pct(taken, shown)}`)
+console.log(`acceptance (Tab)        ${pct(accepted, denominator)}`)
+console.log(`acceptance + followed   ${pct(taken, denominator)}`)
 
 // Per path: the three code paths ask the model different questions, so their rates are
 // only comparable inside one row.
 const paths = new Map()
-for (const entry of matched) {
+for (const entry of measured) {
   const key = entry.path ?? '(unknown)'
-  if (!paths.has(key)) paths.set(key, { produced: 0, accepted: 0, followed: 0, ignored: 0 })
+  if (!paths.has(key)) paths.set(key, { count: 0, accepted: 0, followed: 0, ignored: 0 })
   const row = paths.get(key)
-  row.produced += entry.produced
+  row.count += 1
   row.accepted += entry.accepted
   row.followed += entry.followed
   row.ignored += entry.ignored
@@ -208,10 +230,10 @@ for (const entry of matched) {
 if (paths.size > 0) {
   console.log('')
   console.log('by path:')
-  console.log(`  ${'path'.padEnd(10)} ${'produced'.padStart(9)} ${'accepted'.padStart(9)} ${'followed'.padStart(9)} ${'ignored'.padStart(8)}  taken`)
-  for (const [key, row] of [...paths.entries()].sort((a, b) => b[1].produced - a[1].produced)) {
+  console.log(`  ${'path'.padEnd(10)} ${denominatorLabel.padStart(9)} ${'accepted'.padStart(9)} ${'followed'.padStart(9)} ${'ignored'.padStart(8)}  taken`)
+  for (const [key, row] of [...paths.entries()].sort((a, b) => b[1].count - a[1].count)) {
     const took = row.accepted + row.followed
-    console.log(`  ${key.padEnd(10)} ${String(row.produced).padStart(9)} ${String(row.accepted).padStart(9)} ${String(row.followed).padStart(9)} ${String(row.ignored).padStart(8)}  ${pct(took, row.produced)}`)
+    console.log(`  ${key.padEnd(10)} ${String(row.count).padStart(9)} ${String(row.accepted).padStart(9)} ${String(row.followed).padStart(9)} ${String(row.ignored).padStart(8)}  ${pct(took, row.count)}`)
   }
 }
 }

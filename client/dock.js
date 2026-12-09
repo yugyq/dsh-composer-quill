@@ -87,7 +87,37 @@
       return typeof field.value === 'string' ? field.value : String(field.textContent ?? '')
     }
 
-    const ghostLayer = layer.current
+      const ghostLayer = layer.current
+      const suggestionRef = React.useRef(null)
+      const shownIds = React.useRef(new Set())
+      const reportShown = React.useCallback(() => {
+        const live = latest.current
+        if (live.capture !== true || document.visibilityState === 'hidden') return
+        const id = ghost.suggestionId()
+        if (id === '' || shownIds.current.has(id)) return
+        const visible = [suggestionRef.current, ghostLayer.suggestionElement()].some((element) => {
+          if (element?.isConnected !== true || element.getAttribute('data-suggestion-id') !== id) return false
+          if (element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return false
+          const bounds = element.getBoundingClientRect()
+          return bounds.width > 0 && bounds.height > 0 && bounds.left < window.innerWidth
+            && bounds.top < window.innerHeight && bounds.right > 0 && bounds.bottom > 0
+        })
+        if (!visible) return
+        if (shownIds.current.size >= 512) shownIds.current.delete(shownIds.current.values().next().value)
+        shownIds.current.add(id)
+        report('shown', { id })
+      }, [ghost, ghostLayer, report])
+      React.useEffect(() => {
+        if (settings.capture !== true) return undefined
+        document.addEventListener('visibilitychange', reportShown)
+        window.addEventListener('scroll', reportShown, true)
+        window.addEventListener('resize', reportShown)
+        return () => {
+          document.removeEventListener('visibilitychange', reportShown)
+          window.removeEventListener('scroll', reportShown, true)
+          window.removeEventListener('resize', reportShown)
+        }
+      }, [settings.capture, reportShown])
       const { history, historyRef, bumpHistoryEpoch } = useComposerHistory(sessionId)
       // The ignore limit is a preference; the streak is the store's own count.
       const ignoreLimit = settings.ignoreLimit ?? 1
@@ -325,6 +355,7 @@
           return typeof editor.value === 'string' ? editor.value : (editor.textContent ?? '')
         })()
         const editorBase = editorNow === '' ? live.draft : editorNow.replace(/\s+$/, '')
+        reportShown()
         const insert = (text) => typeof inputActions?.insertText === 'function'
           && inputActions.insertText(text, inputActions.captureInsertion?.()) !== false
         const afterInsert = (applied, path) => {
@@ -414,7 +445,7 @@
           return inputActions.setDraft(whole) !== false ? afterInsert(whole, 'setDraft') : false
         }
         return insert(chunk) ? afterInsert(editorBase + chunk, 'insert') : false
-      }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer])
+      }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer, reportShown])
 
         const [undoOffer, setUndoOffer] = React.useState(null)
 
@@ -518,7 +549,7 @@
         sessionId,
       }
 
-      useGhostPaint({ visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId })
+      useGhostPaint({ visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId, reportShown })
 
       useComposerKeys({
         visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef,
@@ -529,6 +560,8 @@
       // A permanently visible row: a proposal, a pending note, or the key hints.
       // It keeps a fixed height so the composer never jumps as states change.
       const statusText = nextActive ? current : (composeActive || historyActive) ? proposal : ''
+      const suggestionId = nextActive || composeActive ? ghost.suggestionId() : ''
+      React.useEffect(() => { reportShown() }, [reportShown, suggestionId, statusText])
       // A failure used to be invisible: the store recorded it and nothing rendered it.
       const failureText = state.phase === 'error' && typeof state.error === 'string' && state.error !== ''
         && (forDraft === draftBase || forDraft === draft)
@@ -627,7 +660,7 @@
             padding: '0 2px 4px',
             minHeight: '22px',
           },
-        }, renderStatusChip({ t, hintKey, statusText, failureText, position, running, chipStyle, pendingAny, acceptKey: activeKeys.accept, keysHint, onAccept: () => acceptRef.current(true), onUndo: () => undo(), onRetry: () => retry(), undoReady: undoOffer !== null, emptyReady: showEmpty })),
+        }, renderStatusChip({ t, hintKey, statusText, suggestionId, suggestionRef, failureText, position, running, chipStyle, pendingAny, acceptKey: activeKeys.accept, keysHint, onAccept: () => acceptRef.current(true), onUndo: () => undo(), onRetry: () => retry(), undoReady: undoOffer !== null, emptyReady: showEmpty })),
         h('span', {
           role: 'status',
           'aria-live': 'polite',

@@ -617,6 +617,7 @@
 
       return {
         render,
+        suggestionElement: () => textEl,
         clear,
         sweep,
         sweepOwn,

@@ -2227,6 +2227,7 @@ def main() -> int:
         )
         page.wait_for_timeout(200)
         previous_id = h("ghostId()")
+        previous_shows = [c for c in h("calls") if c.get("event") == "shown" and c.get("id") == previous_id]
 
         h("setComposeTiming({first: 0, step: 900})")
         current_draft = "请核对这段模拟输出"
@@ -2240,9 +2241,9 @@ def main() -> int:
         current_id = h("ghostId()")
         h("accept()")
         page.wait_for_timeout(200)
-        accepted_ids = [
-            c["id"] for c in h("calls")[call_start:]
-            if c.get("event") == "accepted"
+        current_outcomes = [
+            c["event"] for c in h("calls")[call_start:]
+            if c.get("id") == current_id and c.get("event") in ("shown", "accepted")
         ]
         record(
             "S99 提前采纳归到当前流的建议",
@@ -2250,8 +2251,36 @@ def main() -> int:
             and previous_id != current_id
             and len(preview) < len(complete_tail)
             and h("draft()") == current_draft + preview
-            and accepted_ids == [current_id],
-            f"上一条={previous_id!r} 当前={current_id!r} 灰字长度={len(preview)} 采纳={accepted_ids!r}",
+            and len(previous_shows) == 1
+            and current_outcomes == ["shown", "accepted"],
+            f"上一条={previous_id!r} 展示={len(previous_shows)} 当前={current_id!r} 灰字长度={len(preview)} 事件={current_outcomes!r}",
+        )
+
+        # ---- S100 收到候选时两个显示位置都不可见，漏斗不能记作展示
+        page.reload()
+        page.wait_for_function("() => window.__harnessReady === true")
+        hidden = page.add_style_tag(content='''
+            [data-composer-quill="dock-suggestion"], [data-composer-quill="text"] {
+                visibility: hidden !important;
+            }
+        ''')
+        hidden_start = len(h("calls"))
+        h("setComposeTiming({first: 0, step: 20})")
+        h("typeLive('把这组候选按名称排一下', {delay: 40})")
+        page.wait_for_function(
+            "tail => document.querySelector('[data-composer-quill=text]')?.textContent === tail",
+            arg=complete_tail, timeout=6000,
+        )
+        hidden_id = h("ghostId()")
+        before_reveal = [c for c in h("calls")[hidden_start:] if c.get("event") == "shown" and c.get("id") == hidden_id]
+        hidden.evaluate("e => e.remove()")
+        page.evaluate("window.dispatchEvent(new Event('resize'))")
+        page.wait_for_timeout(200)
+        after_reveal = [c for c in h("calls")[hidden_start:] if c.get("event") == "shown" and c.get("id") == hidden_id]
+        record(
+            "S100 已生成的建议只有可见后才记展示",
+            bool(hidden_id) and len(before_reveal) == 0 and len(after_reveal) == 1 and after_reveal[0]['sessionId'] == '',
+            f"建议={hidden_id!r} 隐藏期展示={len(before_reveal)} 恢复后展示={len(after_reveal)}",
         )
 
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
@@ -2268,7 +2297,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 99
+EXPECTED_SCENARIOS = 100
 
 
 if __name__ == "__main__":

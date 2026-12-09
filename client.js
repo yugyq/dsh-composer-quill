@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.33.25'
+    const BUILD = '0.33.26'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -3076,6 +3076,7 @@ const COVERED_DEBOUNCE_MS = 1200
 
       return {
         render,
+        suggestionElement: () => textEl,
         clear,
         sweep,
         sweepOwn,
@@ -3158,6 +3159,8 @@ const COVERED_DEBOUNCE_MS = 1200
           return h('button', {
             type: 'button',
             'data-composer-quill': 'dock-suggestion',
+            'data-suggestion-id': input.suggestionId,
+            ref: input.suggestionRef,
             title: hintFor(hintKey),
             onClick: () => input.onAccept(),
             style: { ...chipStyle, cursor: 'pointer' },
@@ -3316,7 +3319,7 @@ const COVERED_DEBOUNCE_MS = 1200
      * resizes, caret moves, and dialogs that cover it.
      */
     function useGhostPaint(input) {
-      const { visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId } = input
+      const { visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId, reportShown } = input
     // Paint the inline ghost while something is visible.
     // Painting belongs to one Session: a switch must not leave the previous ghost on
     // screen while the new composer is being filled in.
@@ -3409,12 +3412,13 @@ const COVERED_DEBOUNCE_MS = 1200
           ghostLayer.render({ inlineText: followRemainder(data.fullText, editorText.replace(/\s+$/, '')), anchor: 'caret', id: ghost.suggestionId() })
         } else if (data.historyActive && caretAtEnd()) {
           anchor = 'caret'
-          ghostLayer.render({ inlineText: data.proposal, anchor: 'caret', id: ghost.suggestionId() })
+          ghostLayer.render({ inlineText: data.proposal, anchor: 'caret', id: '' })
         } else {
           // A rewrite of existing text has no single insertion point: it is
           // previewed in the dock row and applied as a whole draft.
           ghostLayer.render({ inlineText: '' })
         }
+        reportShown()
         // Structural only: the proposal text changes on every streamed delta.
         // Keying on the text meant one POST and one log line per frame.
         const paintKey = `${data.kind}|${data.forDraft}|${anchor}`
@@ -4262,7 +4266,37 @@ const COVERED_DEBOUNCE_MS = 1200
       return typeof field.value === 'string' ? field.value : String(field.textContent ?? '')
     }
 
-    const ghostLayer = layer.current
+      const ghostLayer = layer.current
+      const suggestionRef = React.useRef(null)
+      const shownIds = React.useRef(new Set())
+      const reportShown = React.useCallback(() => {
+        const live = latest.current
+        if (live.capture !== true || document.visibilityState === 'hidden') return
+        const id = ghost.suggestionId()
+        if (id === '' || shownIds.current.has(id)) return
+        const visible = [suggestionRef.current, ghostLayer.suggestionElement()].some((element) => {
+          if (element?.isConnected !== true || element.getAttribute('data-suggestion-id') !== id) return false
+          if (element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return false
+          const bounds = element.getBoundingClientRect()
+          return bounds.width > 0 && bounds.height > 0 && bounds.left < window.innerWidth
+            && bounds.top < window.innerHeight && bounds.right > 0 && bounds.bottom > 0
+        })
+        if (!visible) return
+        if (shownIds.current.size >= 512) shownIds.current.delete(shownIds.current.values().next().value)
+        shownIds.current.add(id)
+        report('shown', { id })
+      }, [ghost, ghostLayer, report])
+      React.useEffect(() => {
+        if (settings.capture !== true) return undefined
+        document.addEventListener('visibilitychange', reportShown)
+        window.addEventListener('scroll', reportShown, true)
+        window.addEventListener('resize', reportShown)
+        return () => {
+          document.removeEventListener('visibilitychange', reportShown)
+          window.removeEventListener('scroll', reportShown, true)
+          window.removeEventListener('resize', reportShown)
+        }
+      }, [settings.capture, reportShown])
       const { history, historyRef, bumpHistoryEpoch } = useComposerHistory(sessionId)
       // The ignore limit is a preference; the streak is the store's own count.
       const ignoreLimit = settings.ignoreLimit ?? 1
@@ -4500,6 +4534,7 @@ const COVERED_DEBOUNCE_MS = 1200
           return typeof editor.value === 'string' ? editor.value : (editor.textContent ?? '')
         })()
         const editorBase = editorNow === '' ? live.draft : editorNow.replace(/\s+$/, '')
+        reportShown()
         const insert = (text) => typeof inputActions?.insertText === 'function'
           && inputActions.insertText(text, inputActions.captureInsertion?.()) !== false
         const afterInsert = (applied, path) => {
@@ -4589,7 +4624,7 @@ const COVERED_DEBOUNCE_MS = 1200
           return inputActions.setDraft(whole) !== false ? afterInsert(whole, 'setDraft') : false
         }
         return insert(chunk) ? afterInsert(editorBase + chunk, 'insert') : false
-      }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer])
+      }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer, reportShown])
 
         const [undoOffer, setUndoOffer] = React.useState(null)
 
@@ -4693,7 +4728,7 @@ const COVERED_DEBOUNCE_MS = 1200
         sessionId,
       }
 
-      useGhostPaint({ visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId })
+      useGhostPaint({ visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId, reportShown })
 
       useComposerKeys({
         visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef,
@@ -4704,6 +4739,8 @@ const COVERED_DEBOUNCE_MS = 1200
       // A permanently visible row: a proposal, a pending note, or the key hints.
       // It keeps a fixed height so the composer never jumps as states change.
       const statusText = nextActive ? current : (composeActive || historyActive) ? proposal : ''
+      const suggestionId = nextActive || composeActive ? ghost.suggestionId() : ''
+      React.useEffect(() => { reportShown() }, [reportShown, suggestionId, statusText])
       // A failure used to be invisible: the store recorded it and nothing rendered it.
       const failureText = state.phase === 'error' && typeof state.error === 'string' && state.error !== ''
         && (forDraft === draftBase || forDraft === draft)
@@ -4802,7 +4839,7 @@ const COVERED_DEBOUNCE_MS = 1200
             padding: '0 2px 4px',
             minHeight: '22px',
           },
-        }, renderStatusChip({ t, hintKey, statusText, failureText, position, running, chipStyle, pendingAny, acceptKey: activeKeys.accept, keysHint, onAccept: () => acceptRef.current(true), onUndo: () => undo(), onRetry: () => retry(), undoReady: undoOffer !== null, emptyReady: showEmpty })),
+        }, renderStatusChip({ t, hintKey, statusText, suggestionId, suggestionRef, failureText, position, running, chipStyle, pendingAny, acceptKey: activeKeys.accept, keysHint, onAccept: () => acceptRef.current(true), onUndo: () => undo(), onRetry: () => retry(), undoReady: undoOffer !== null, emptyReady: showEmpty })),
         h('span', {
           role: 'status',
           'aria-live': 'polite',
