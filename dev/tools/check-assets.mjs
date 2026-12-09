@@ -12,14 +12,29 @@ const pack = JSON.parse(packOutput)
 const packed = new Set((Array.isArray(pack) ? pack[0] : pack['dsh-composer-quill']).files.map(({ path }) => path))
 const gallery = new Set()
 const problems = []
+const pages = new Set(['README.md', 'README.en.md'])
+const rawRepo = 'https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/'
 
-for (const page of ['README.md', 'README.en.md', 'docs/DETAIL.md']) {
-  for (const [, reference] of read(page).matchAll(/!\[[^\]]*\]\(([^\s)]+)\)/g)) {
-    if (/^[a-z]+:/i.test(reference)) continue
-    const image = posix.normalize(posix.join(posix.dirname(page), decodeURI(reference)))
-    gallery.add(image)
-    if (!existsSync(new URL(image, root))) problems.push(`${page}: missing image ${image}`)
-    if (!packed.has(image)) problems.push(`${page}: image missing from npm package: ${image}`)
+for (const language of ['zh', 'en']) {
+  const { meta } = JSON.parse(read(`locale/${language}.json`))
+  if (!packed.has(meta.detail)) {
+    problems.push(`locale/${language}.json: detail not packaged: ${meta.detail}`)
+  } else {
+    pages.add(meta.detail)
+  }
+}
+
+for (const page of pages) {
+  for (const [, image, reference] of read(page).matchAll(/(!?)\[[^\]]*\]\(([^\s)]+)\)/g)) {
+    const pathname = reference.split(/[?#]/, 1)[0]
+    if (!pathname || pathname.startsWith('//')) continue
+    const raw = pathname.startsWith(rawRepo)
+    if (!raw && /^[a-z][a-z0-9+.-]*:/i.test(pathname)) continue
+    const target = raw
+      ? decodeURIComponent(pathname.slice(rawRepo.length))
+      : posix.normalize(posix.join(posix.dirname(page), decodeURIComponent(pathname)))
+    if (image) gallery.add(target)
+    if (!packed.has(target)) problems.push(`${page}: ${image ? 'image' : 'link target'} missing from npm package: ${target}`)
   }
 }
 
@@ -33,9 +48,9 @@ if (!Array.isArray(market) || market.length === 0 || new Set(market).size !== ma
   }
 }
 
-for (const language of ['zh', 'en']) {
-  const { meta } = JSON.parse(read(`locale/${language}.json`))
-  if (!packed.has(meta.detail)) problems.push(`locale/${language}.json: detail not packaged: ${meta.detail}`)
+// Published READMEs and marketplace manifests still use these repository URLs.
+for (const path of ['demo.gif', 'real-history.png', 'real-next.png', 'real-rewrite.png', 'real-tail.png']) {
+  if (!existsSync(new URL(`docs/assets/${path}`, root))) problems.push(`Published image missing from the repository: ${path}`)
 }
 
 if (!packed.has('docs/assets/social-preview.png')) problems.push('The social preview is missing from the npm package')
@@ -44,5 +59,5 @@ if (problems.length > 0) {
   for (const problem of problems) console.error(problem)
   process.exitCode = 1
 } else {
-  console.log(`assets: ${gallery.size} gallery images and ${market.length} market screenshots are packaged`)
+  console.log(`assets: documentation links, ${gallery.size} gallery images, ${market.length} market screenshots, and published image paths verified`)
 }

@@ -325,7 +325,7 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 
 ## 5. 发布清单
 
-更新界面截图时，在装有目标版本的 DSH 中使用测试草稿取景。两份 README 共用 `docs/assets/` 的现行截图，完整图集在 [界面预览](DETAIL.md#界面预览)，插件市场从 `screenshots.json` 读取图片路径。CI 用 `npm run check:assets` 检查图片和市场详情是否随 npm 包发布。
+更新界面截图时，在装有目标版本的 DSH 中使用测试草稿取景。两份 README 使用 `docs/assets/` 现行截图的 GitHub 原图地址，供 GitHub 和 npm 页面显示。完整图集在 [界面预览](DETAIL.md#界面预览)，插件市场从 `screenshots.json` 读取图片路径。CI 用 `npm run check:assets` 检查 README 和市场详情引用的文件是否随 npm 包发布，也检查旧版本引用的图片路径是否仍可用。
 
 从 npm 升级并重启的实机验证使用临时 DSH 配置。先安装旧版，再安装新版并检查空白新会话、补写、Tab 采纳和撤销。
 

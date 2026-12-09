@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness（DSH）里停顿片刻，续笔会接着写草稿。它也能整理整段草稿，或在一轮对话结束后给出下一句建议。[English](README.en.md)
 
-![DSH 实机截图，输入框上沿显示补写建议，灰字接在草稿后面](docs/assets/composer-completion.png)
+![DSH 实机截图，输入框上沿显示补写建议，灰字接在草稿后面](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/composer-completion.png)
 
 ## 安装
 
@@ -38,7 +38,7 @@ dsh plugin --profile desktop add dsh-composer-quill
 
 打开 **设置 → 续笔**。顶部的「下一句」和「补写」可以分别开关。「仅手动」模式通过快捷键请求模型建议。「用量」区展示今天和累计的调用次数、Token、估算费用及近期会话的采纳情况。
 
-![DSH 实机截图，续笔设置页顶部显示建议开关和快捷键](docs/assets/settings.png)
+![DSH 实机截图，续笔设置页顶部显示建议开关和快捷键](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/settings.png)
 
 <details>
 <summary>查看全部设置及默认值</summary>

@@ -55,7 +55,7 @@ jobs:
         run: npm run check:version
       - name: The built client matches its sources
         run: npm run check:client
-      - name: Documentation and marketplace images are packaged
+      - name: Check documentation links and marketplace images
         run: npm run check:assets
       - name: Types
         run: npm run check:types

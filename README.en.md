@@ -2,7 +2,7 @@
 
 Pause while typing in DeepSeek Harness (DSH) to get a continuation. Quill can also rewrite a draft or suggest what to say after a conversation turn. [中文](README.md)
 
-![Quill in DSH, with the suggestion in the composer header and the continuation in grey](docs/assets/composer-completion.png)
+![Quill in DSH, with the suggestion in the composer header and the continuation in grey](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/composer-completion.png)
 
 ## Install
 
@@ -38,7 +38,7 @@ Change the three shortcuts in **Settings → Quill → Shortcuts**. Quill waits 
 
 Open **Settings → Quill** to toggle Next message and Completion independently. Manual mode makes model-backed suggestions available through the shortcut. Usage shows today's and lifetime calls, tokens, estimated costs, and recent acceptance activity by session.
 
-![Quill settings in DSH, showing the suggestion switches and shortcuts in Chinese](docs/assets/settings.png)
+![Quill settings in DSH, showing the suggestion switches and shortcuts in Chinese](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/settings.png)
 
 <details>
 <summary>All settings and defaults</summary>
