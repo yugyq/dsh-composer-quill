@@ -4,10 +4,10 @@
  * ignored). Reads the plugin's own log locally — nothing here talks to the network.
  *
  *   node dev/probes/funnel.mjs                       # three weeks (the rotation keeps them)
- *   node dev/probes/funnel.mjs --days=1              # today only
+ *   node dev/probes/funnel.mjs --days=1              # last 24 hours
  *   DSH_COMPOSER_QUILL_LOG=/path/to.log node dev/probes/funnel.mjs
  *
- * Join key: the suggestion `id` (`<draftHash>-<seq>`). Rows without it — anything
+ * Join key: the suggestion `id` (`<draftHash>-<run><seq>`). Rows without it — anything
  * written before the id existed — are counted separately instead of being guessed at,
  * because `(sessionId, draftHash)` cannot tell two showings of the same draft apart.
  */
@@ -19,8 +19,7 @@ const arg = (name, fallback = null) => {
   const hit = process.argv.find((item) => item.startsWith(`--${name}=`))
   return hit === undefined ? fallback : hit.slice(name.length + 3)
 }
-// Three weeks by default: that is what `LOG_MAX_BYTES = 8 MB` keeps, so the default
-// view is "everything the rotation still has" instead of a window that quietly misses it.
+// Read up to three weeks from the current log and its rotated copy.
 const days = Number(arg('days', '21'))
 // `--check` prints only what a gate needs: the conflicts, and the reason for the exit
 // status. The full report stays the default, because a person reading it wants the
@@ -34,8 +33,10 @@ const base = process.env.DSH_COMPOSER_QUILL_LOG ?? join(homedir(), '.dsh', 'comp
 // `rotateLog()` keeps exactly one backup, so those are the only two files that
 // exist. `--days` trims by timestamp below; inventing `${base}.2` here would only
 // suggest a window the Host never writes.
-const files = [base, `${base}.1`]
+const files = [`${base}.1`, base]
 
+if (!Number.isFinite(days) || days < 0) throw new Error('--days must be a nonnegative number')
+const cutoff = Date.now() - days * 86_400_000
 const rows = []
 for (const file of files) {
   if (!existsSync(file)) continue
@@ -43,7 +44,8 @@ for (const file of files) {
     const text = line.trim()
     if (text === '' || text[0] !== '{') continue
     try {
-      rows.push(JSON.parse(text))
+      const row = JSON.parse(text)
+      if (Date.parse(row.at) >= cutoff) rows.push(row)
     } catch {
       // A half-written line at a rotation boundary: skip it, never crash the reader.
     }
@@ -56,7 +58,7 @@ if (rows.length === 0) {
   const present = files.filter((file) => existsSync(file))
   const why = present.length === 0
     ? `no log file at ${base}`
-    : `no rows in ${present.join(', ')}`
+    : `no rows in the last ${days} days in ${present.join(', ')}`
   // Synchronous write: process.exit() drops buffered pipe output.
   if (ALLOW_EMPTY) {
     writeSync(1, `funnel: nothing was measured — ${why} (allowed by --allow-empty)\nexit 0\n`)
@@ -111,7 +113,7 @@ for (const row of rows) {
     // never have a capture row: counting it as unpaired would blame capture for
     // something it was never asked about.
     if (typeof row.id === 'string' && row.id.startsWith('restored-')) {
-      restoredTaken += 1
+      if (stage !== 'ignored') restoredTaken += 1
       continue
     }
     if (id === null) {
@@ -255,5 +257,5 @@ if (!CHECK && unlabelled > 0) {
   console.log('')
   console.log(`rows without an id: ${unlabelled} (written before the id existed; not counted above)`)
 }
-const newest = files.map((file) => (existsSync(file) ? statSync(file).mtime : null)).filter(Boolean).sort().pop()
+const newest = files.map((file) => (existsSync(file) ? statSync(file).mtime : null)).filter(Boolean).sort((a, b) => a - b).pop()
 if (!CHECK && newest !== undefined) console.log(`\nnewest file written: ${newest.toISOString()}`)

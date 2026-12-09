@@ -18,7 +18,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { appendFile, open as openAsync, readFile as readFileAsync, rename as renameAsync } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 export const name = 'composerQuill'
 export const inject = ['llm', 'agents']
@@ -474,6 +474,7 @@ function draftFingerprint(draft) {
   return `${value.length.toString(36)}.${hash.toString(36)}`
 }
 
+const suggestionRun = randomBytes(8).toString('hex')
 let suggestionSeq = 0
 
 /**
@@ -484,7 +485,7 @@ let suggestionSeq = 0
  */
 function nextSuggestionId(draft) {
   suggestionSeq += 1
-  return `${draftFingerprint(draft)}-${suggestionSeq.toString(36)}`
+  return `${draftFingerprint(draft)}-${suggestionRun}${suggestionSeq.toString(36)}`
 }
 
 function captureSuggestion(enabled, { path, mode, draft, text, sessionId, verbs = null, progress = null, id = null }) {
@@ -2038,10 +2039,14 @@ function emptyLedger() {
   }
 }
 
-// `accrued` is the slice of history that happened after this process started but before
-// loadUsage() finished reading the file. Without it the assignment in loadUsage() throws
-// those calls away, and the panel shows a total that is smaller than what was just spent.
-const usageLedger = { file: null, data: emptyLedger(), accumulated: null, loaded: false, session: new Map(), dirty: false }
+// Pending contains only increments that have not been committed to disk.
+const usageLedger = { file: null, data: emptyLedger(), pending: [], session: new Map(), dirty: false }
+let ledgerQueue = Promise.resolve()
+function queueLedger(operation) {
+  const result = ledgerQueue.then(operation)
+  ledgerQueue = result.catch(() => {})
+  return result
+}
 
 /**
  * Where the state files live. One directory, one rule, re-resolved whenever the Host
@@ -2240,8 +2245,7 @@ function recordCall(ledger, { key, name, usage, costMicro, when }) {
  */
 function forgetLoadedLedger() {
   usageLedger.data = emptyLedger()
-  usageLedger.accumulated = null
-  usageLedger.loaded = false
+  usageLedger.pending = []
   usageLedger.dirty = false
 }
 
@@ -2294,16 +2298,7 @@ function noteSessionCall(ledger, sessionId, when) {
 function noteAdoption(sessionId, at) {
   const when = Number(at ?? Date.now())
   const target = typeof sessionId === 'string' && sessionId !== '' ? sessionId : null
-  for (const ledger of [usageLedger.data, usageLedger.loaded !== true ? (usageLedger.accumulated ??= emptyLedger()) : null]) {
-    if (ledger === null) continue
-    if (target === null) {
-      ledger.adoptedUnknown = Number(ledger.adoptedUnknown ?? 0) + 1
-      continue
-    }
-    const entry = sessionEntry(ledger, target)
-    entry.adopted = Number(entry.adopted ?? 0) + 1
-    entry.lastAt = Math.max(Number(entry.lastAt ?? 0), when)
-  }
+  appendUsageChange({ kind: 'adoption', sessionId: target, when })
   usageLedger.dirty = true
   scheduleUsageFlush()
 }
@@ -2344,25 +2339,11 @@ function noteUsage({ mode, model, usage, sessionId, at } = {}) {
     // it": sending null here would increment both counters for the same call.
     const usd = usage === null || typeof usage !== 'object' ? 0 : estimateCost({ model, usage, at: when })
     const costMicro = usd === null ? null : usd * 1_000_000
-    recordCall(usageLedger.data, { key, name: String(model ?? 'unknown'), usage, costMicro, when })
-    pruneDays(usageLedger.data, when)
-    // Until the first read finishes, keep a copy that survives it: loadUsage() assigns
-    // `data` from the file, which would otherwise erase a call that finished while it read.
-    if (usageLedger.loaded !== true) {
-      recordCall((usageLedger.accumulated ??= emptyLedger()), {
-        key,
-        name: String(model ?? 'unknown'),
-        usage,
-        costMicro,
-        when,
-      })
-    }
+    appendUsageChange({ kind: 'call', key, name: String(model ?? 'unknown'), usage, costMicro, when, sessionId })
     if (typeof sessionId === 'string' && sessionId !== '') {
       const entry = usageLedger.session.get(sessionId) ?? emptyUsage()
       addToBucket(entry, usage)
       usageLedger.session.set(sessionId, entry)
-      noteSessionCall(usageLedger.data, sessionId, when)
-      if (usageLedger.loaded !== true) noteSessionCall(usageLedger.accumulated ??= emptyLedger(), sessionId, when)
     }
     usageLedger.dirty = true
     scheduleUsageFlush()
@@ -2370,6 +2351,37 @@ function noteUsage({ mode, model, usage, sessionId, at } = {}) {
   } catch {
     return false
   }
+}
+
+// Keep individual, uncommitted changes so a reset from another host can cut
+// through a pending batch without dropping calls recorded after the reset.
+function applyUsageChange(ledger, change) {
+  const { sessionId, when } = change
+  if (change.kind === 'call') {
+    recordCall(ledger, change)
+    if (typeof sessionId === 'string' && sessionId !== '') noteSessionCall(ledger, sessionId, when)
+  } else if (sessionId === null) {
+    ledger.adoptedUnknown += 1
+  } else {
+    const entry = sessionEntry(ledger, sessionId)
+    entry.adopted += 1
+    entry.lastAt = Math.max(entry.lastAt, when)
+  }
+}
+
+function appendUsageChange(change) {
+  change.recordedAt = performance.timeOrigin + performance.now()
+  usageLedger.pending.push(change)
+  applyUsageChange(usageLedger.data, change)
+  pruneDays(usageLedger.data, change.when)
+}
+
+function applyPending(history, pending, resetAt) {
+  const next = addLedgerData(history, emptyLedger())
+  for (const change of pending) {
+    if (change.recordedAt >= resetAt) applyUsageChange(next, change)
+  }
+  return next
 }
 
 let usageFlushTimer = null
@@ -2383,107 +2395,148 @@ function scheduleUsageFlush() {
   if (typeof usageFlushTimer?.unref === 'function') usageFlushTimer.unref()
 }
 
-/** Flush with temp + rename, so a kill cannot leave half a JSON behind. */
-async function flushUsage(options = {}) {
-  if (usageLedger.dirty !== true) return false
-  const force = options?.force === true
-  usageLedger.dirty = false
-  const target = usageLedgerPath()
-  // Another process may hold a longer history for the same counter (they used to write
-  // to different directories). Replacing it with a smaller one is how 360 calls vanished.
+// Each writer owns a unique ticket. Publishing "choosing" before reading the
+// largest number ensures two simultaneous writers order their tickets consistently.
+// A dead process's ticket is safe to remove: another process never reuses its nonce.
+async function withLedgerLock(target, operation) {
+  const prefix = basename(target) + '.lock-'
+  const dir = dirname(target)
+  const owner = process.pid + '-' + randomBytes(12).toString('hex')
+  const tickets = () => readdirSync(dir).filter(name => name.startsWith(prefix))
+  const numberOf = name => Number(name.slice(name.lastIndexOf('.') + 1))
+  let mine = prefix + owner + '.choosing'
+  const handle = await openAsync(join(dir, mine), 'wx')
+  await handle.close()
   try {
-    const onDisk = JSON.parse(await readFileAsync(target, 'utf8'))
-    // `force` is for a deliberate reset: merging the old counters back is exactly
-    // what made "clear usage" return 200 and change nothing.
-    if (!force && (onDisk?.lifetime?.calls ?? 0) > (usageLedger.data?.lifetime?.calls ?? 0)) {
-      trace('usage-ledger-kept', {
-        disk: onDisk.lifetime.calls,
-        memory: usageLedger.data?.lifetime?.calls ?? 0,
-      })
-      usageLedger.data = mergeLedgerData(onDisk, usageLedger.data ?? emptyLedger())
-      return false
+    const number = 1 + Math.max(0, ...tickets().map(name => numberOf(name) || 0))
+    const ready = prefix + owner + '.' + number
+    await renameAsync(join(dir, mine), join(dir, ready))
+    mine = ready
+    const deadline = Date.now() + 10000
+    for (;;) {
+      let blocked = false
+      for (const name of tickets()) {
+        if (name === mine) continue
+        const ticket = numberOf(name)
+        if (ticket > number || (ticket === number && name > mine)) continue
+        const pid = Number(name.slice(prefix.length).split('-')[0])
+        try { process.kill(pid, 0) } catch (error) {
+          if (error.code === 'ESRCH') {
+            rmSync(join(dir, name), { force: true })
+            continue
+          }
+        }
+        blocked = true
+      }
+      if (!blocked) break
+      if (Date.now() >= deadline) throw new Error('usage ledger is busy')
+      await new Promise(resolve => setTimeout(resolve, 15))
     }
-  } catch {
-    // No file yet, or unreadable: writing is the right move.
-  }
-  sweepStaleTemps(target)
-  const temp = `${target}.${process.pid}.${(stateFileSeq += 1)}.tmp`
-  try {
-    await writeFileDurable(temp, `${JSON.stringify(usageLedger.data, null, 2)}\n`)
-    await renameAsync(temp, target)
-    return true
-  } catch {
-    usageLedger.dirty = true
-    return false
+    return await operation()
+  } finally {
+    rmSync(join(dir, mine), { force: true })
   }
 }
 
-async function loadUsage() {
-  const target = usageLedgerPath()
-  let merged = null
-  let worst = null
+async function readLedgerHistory(target) {
+  let history = emptyLedger()
+  let resetAt = 0
+  let primary = null
+  let migrated = false
   for (const file of ledgerCandidates()) {
+    let value
     try {
-      const text = await readFileAsync(file, 'utf8')
-      const parsed = JSON.parse(text)
-      if (parsed === null || typeof parsed !== 'object' || parsed.version !== USAGE_VERSION) throw new Error('shape')
-      merged = merged === null ? parsed : mergeLedgerData(merged, parsed)
+      value = JSON.parse(await readFileAsync(file, 'utf8'))
+      if (value?.version !== USAGE_VERSION) throw new SyntaxError('unsupported ledger')
     } catch (error) {
-      // A missing file is the normal case; anything else is worth a line in the log.
-      if (error?.code !== 'ENOENT') worst = worst ?? error
-    }
-  }
-  try {
-    if (merged === null) throw worst ?? Object.assign(new Error('no ledger'), { code: 'ENOENT' })
-    // Every field the file can carry has to be listed here: a whitelist that forgets one
-    // silently drops it on the first read after a restart (the session rows were lost
-    // exactly that way).
-    const fromDisk = {
-      version: USAGE_VERSION,
-      lifetime: { ...emptyUsage(), ...(merged.lifetime ?? {}) },
-      byMode: merged.byMode ?? {},
-      byModel: merged.byModel ?? {},
-      days: merged.days ?? {},
-      sessions: merged.sessions ?? {},
-      adoptedUnknown: Number(merged.adoptedUnknown ?? 0),
-    }
-    // A suggestion can finish between apply() starting this read and it finishing; those
-    // calls are in `accumulated`, not in the file. Add them, then stop collecting: from
-    // here on `data` is the live ledger and a second load cannot double count.
-    const accumulated = usageLedger.accumulated
-    usageLedger.accumulated = null
-    usageLedger.loaded = true
-    usageLedger.data = accumulated === null ? fromDisk : addLedgerData(fromDisk, accumulated)
-    // If the merge found more history than the file we normally write holds, persist it:
-    // otherwise the extra sits in memory until something else triggers a flush, and a
-    // crash in between loses it again.
-    let onDisk = 0
-    try {
-      onDisk = JSON.parse(await readFileAsync(target, 'utf8'))?.lifetime?.calls ?? 0
-    } catch {
-      onDisk = 0
-    }
-    if ((usageLedger.data.lifetime.calls ?? 0) > onDisk) {
-      usageLedger.dirty = true
-      await flushUsage()
-    }
-  } catch (error) {
-    const accumulated = usageLedger.accumulated
-    usageLedger.accumulated = null
-    usageLedger.loaded = true
-    usageLedger.data = accumulated === null ? emptyLedger() : addLedgerData(emptyLedger(), accumulated)
-    if (error?.code !== 'ENOENT') {
-      // Keep the file: zeroed counters are a lie, a renamed file is evidence.
-      const backup = `${target}.corrupt-${Date.now()}`
-      try {
-        await renameAsync(target, backup)
-      } catch {
-        // Already gone, or not ours to move.
+      if (error.code === 'ENOENT') continue
+      if (file !== target) {
+        trace('usage-migration-skipped', { code: error.code ?? 'shape' })
+        continue
       }
-      trace('usage-store-reset', { backup: backup.slice(-24), detail: String(error?.message ?? error).slice(0, 120) })
+      if (error instanceof SyntaxError) {
+        await renameAsync(file, file + '.corrupt-' + Date.now())
+        continue
+      }
+      throw error
     }
+    const generation = Number(value.resetAt) || 0
+    if (generation < resetAt) continue
+    if (generation > resetAt) history = emptyLedger()
+    resetAt = generation
+    history = mergeLedgerData(history, value)
+    if (file === target) primary = JSON.stringify(history)
+    else migrated = true
   }
-  return usageLedger.data
+  return { history, resetAt, migrate: migrated && primary !== JSON.stringify(history) }
+}
+
+async function writeLedger(target, ledger) {
+  sweepStaleTemps(target)
+  const temp = target + '.' + process.pid + '.' + (++stateFileSeq) + '.tmp'
+  try {
+    await writeFileDurable(temp, JSON.stringify(ledger, null, 2) + '\n')
+    await renameAsync(temp, target)
+  } finally {
+    rmSync(temp, { force: true })
+  }
+}
+
+function flushUsage(options = {}) {
+  return queueLedger(async () => {
+    if (!usageLedger.dirty && !options.clear) return false
+    const target = usageLedgerPath()
+    try {
+      return await withLedgerLock(target, async () => {
+        const { history, resetAt } = await readLedgerHistory(target)
+        const pending = usageLedger.pending
+        usageLedger.pending = []
+        usageLedger.dirty = false
+        try {
+          const next = options.clear ? emptyLedger() : applyPending(options.force ? emptyLedger() : history, pending, options.force ? 0 : resetAt)
+          next.resetAt = options.force || options.clear ? Math.max(performance.timeOrigin + performance.now(), resetAt) : resetAt
+          trimSessions(next.sessions)
+          pruneDays(next, Date.now())
+          await writeLedger(target, next)
+          usageLedger.data = applyPending(next, usageLedger.pending, next.resetAt)
+          if (options.clear) {
+            usageLedger.session.clear()
+            for (const change of usageLedger.pending) {
+              if (change.kind !== 'call' || !change.sessionId || change.recordedAt < next.resetAt) continue
+              const entry = usageLedger.session.get(change.sessionId) ?? emptyUsage()
+              addToBucket(entry, change.usage)
+              usageLedger.session.set(change.sessionId, entry)
+            }
+          }
+          return true
+        } catch (error) {
+          usageLedger.pending = pending.concat(usageLedger.pending)
+          usageLedger.dirty = true
+          throw error
+        }
+      })
+    } catch (error) {
+      trace('usage-flush-failed', { code: error.code ?? 'write' })
+      if (usageLedger.dirty) scheduleUsageFlush()
+      return false
+    }
+  })
+}
+
+function loadUsage() {
+  return queueLedger(async () => {
+    const target = usageLedgerPath()
+    try {
+      await withLedgerLock(target, async () => {
+        const { history, resetAt, migrate } = await readLedgerHistory(target)
+        usageLedger.data = applyPending(history, usageLedger.pending, resetAt)
+        if (migrate) await writeLedger(target, { ...history, resetAt })
+      })
+    } catch (error) {
+      trace('usage-load-failed', { code: error.code ?? 'read' })
+    }
+    return usageLedger.data
+  })
 }
 
 function usageSnapshot({ sessionId } = {}) {
@@ -2505,6 +2558,7 @@ function usageSnapshot({ sessionId } = {}) {
 }
 
 function resetUsage() {
+  usageLedger.pending = []
   usageLedger.data = emptyLedger()
   usageLedger.session.clear()
   usageLedger.dirty = true
@@ -2739,7 +2793,9 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
   let status = 'error'
   /** What the miss row needs: both are declared inside the try. */
   let seenEvents = []
-  let cleanDraftForRow = ''
+  const cleanDraftForRow = tailOfDraft(draft)
+  const untouchedPrefix = draft.slice(0, draft.length - cleanDraftForRow.length)
+  let streamMode = 'full'
   let effectiveRoute = null
   /** Resolved attachment descriptors, so the terminal line can count them. */
   let attached = []
@@ -2773,6 +2829,18 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
       // (57 against 26 in the first real rows after 0.31.61).
       if (!progress.painted) progress.paintedChars += Array.from(payload.text).length
     }
+    if (event === 'start' || event === 'retract') streamMode = payload.mode
+    // A partial rewrite describes only the model window. Wait for the final
+    // text before offering a whole-draft replacement for a clipped request.
+    if (untouchedPrefix && event === 'delta' && streamMode === 'full') return
+    if (event === 'final') {
+      if (payload.cached) {
+        const id = nextSuggestionId(draft)
+        payload = { ...payload, id }
+        captureSuggestion(capture, { sessionId, path: 'cache', mode: payload.mode, draft: cleanDraftForRow, text: payload.text, verbs: assistantVerbs(seenEvents), progress, id })
+      }
+      payload = { ...payload, text: untouchedPrefix + payload.text }
+    }
     raw(event, payload)
   }
   res.statusCode = 200
@@ -2797,8 +2865,7 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
     const session = agent.session
     const events = eventsOf(session)
     seenEvents = events
-    const cleanDraft = tailOfDraft(draft)
-    cleanDraftForRow = cleanDraft
+    const cleanDraft = cleanDraftForRow
     if (cleanDraft.trim() === '') throw httpError('draft is required for a compose request', 400)
     // The route that will actually be used, not the Session's: a model pick or a
     // thinking setting in Settings changes the answer and must change the key.
@@ -2980,6 +3047,7 @@ function replayCompose(send, hit, cleanDraft) {
     send('start', { mode: 'full' })
     send('delta', { text: hit.text })
   }
+  send('final', { text: hit.text, mode: appendMode ? 'append' : 'full', cached: true })
   send('done', { fallback: hit.fallback ?? null, cached: true })
 }
 
@@ -3061,7 +3129,7 @@ async function composeShortDraft(ctx, session, events, options) {
       if (parsedShort !== null) {
         // A tail keeps the inline ghost; a rewrite replaces the whole draft.
         const mode = parsedShort.mode === 'append' ? 'append' : 'full'
-        if (repeatsConversation(parsedShort.text, events)) {
+        if (repeatsConversation(parsedShort.tail ?? parsedShort.text, events)) {
           trace('echo-dropped', { sessionId, path: 'short', chars: Array.from(parsedShort.text).length })
           send('done', { reason: 'echo' })
           return true
@@ -3193,7 +3261,7 @@ async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, 
       // before the marker arrived): tell the browser before the authoritative text.
       if (parsed.mode !== streamed) send('start', { mode: parsed.mode })
       const suggestionId = nextSuggestionId(cleanDraft)
-      if (repeatsConversation(parsed.text, events)) {
+      if (repeatsConversation(parsed.tail ?? parsed.text, events)) {
         trace('echo-dropped', { sessionId, path: 'main', chars: Array.from(parsed.text).length })
         send('done', { reason: 'echo' })
         return
@@ -3228,6 +3296,10 @@ async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, 
     // joining that would paint the user's own sentence twice (measured: `发版前把
     // release `/`…releasenotes…`). Same guard as the tail path: a restatement is not
     // a suggestion. Skip words ("nothing") are not sentences either.
+    if (sentence !== null && repeatsConversation(sentence, events)) {
+      send('done', { reason: 'echo' })
+      return
+    }
     if (sentence !== null && (isSkipWord(sentence) || restatesDraft(sentence, cleanDraft))) {
       send('start', { mode: 'full' })
       remember(key, { kind: 'compose', text: null, reason: 'restated-draft', model: second.route }, NEGATIVE_TTL_MS)
@@ -3275,6 +3347,11 @@ async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, 
  * finishes and tidies what the user is typing.
  * @returns a mode-appropriate result object.
  */
+function completeDraftResult(result, draft, windowDraft) {
+  if (result.kind !== 'compose' || typeof result.text !== 'string' || draft === windowDraft) return result
+  return { ...result, text: draft.slice(0, draft.length - windowDraft.length) + result.text }
+}
+
 async function predict(ctx, { sessionId, draft, mode, locale, forced, epoch = 0, route: override, attachments = [], attachmentTotal = 0, capture = false }, signal) {
   signal.throwIfAborted()
   const agent = ctx.agents.get(sessionId)
@@ -3315,7 +3392,7 @@ async function predict(ctx, { sessionId, draft, mode, locale, forced, epoch = 0,
   const hit = cached(key)
   if (hit !== undefined) {
     trace('cache-hit', { sessionId, mode: kind, kind: hit.kind ?? null, negative: typeof hit.text !== 'string' })
-    return hit
+    return completeDraftResult(hit, draft, cleanDraft)
   }
 
   trace('cache-miss', {
@@ -3332,7 +3409,8 @@ async function predict(ctx, { sessionId, draft, mode, locale, forced, epoch = 0,
   // instead of paying for a second call. Next-message keeps its own map — it has no
   // streaming transport, so there is nothing to share with.
   if (kind === 'compose') {
-    return await composePrediction(ctx, { session, events, hasTurns, kind, cleanDraft, key, locale, forced, route: override, attachments: attached, attachmentTotal: attachmentCount, capture }, signal)
+    const result = await composePrediction(ctx, { session, events, hasTurns, kind, cleanDraft, key, locale, forced, route: override, attachments: attached, attachmentTotal: attachmentCount, capture }, signal)
+    return completeDraftResult(result, draft, cleanDraft)
   }
 
   // The browser retries, the safety net and typing jitter can all land on the
@@ -3427,9 +3505,11 @@ async function computeShortPrediction(ctx, session, events, options) {
       allowTail: plan.allowTail,
       minTail: plan.minTail,
     })
+    if (parsedShort !== null && repeatsConversation(parsedShort.tail ?? parsedShort.text, events)) {
+      return { kind, text: null, reason: 'echo' }
+    }
     if (parsedShort !== null) {
       const mode = parsedShort.mode === 'append' ? 'append' : 'full'
-      captureSuggestion(capture, { sessionId: session?.id ?? session?.sessionId ?? null, path: 'short', mode, draft: cleanDraft, text: parsedShort.text, verbs: assistantVerbs(events) })
       const value = { kind, text: parsedShort.text, mode, model: short.route }
       remember(key, value)
       return value
@@ -3548,8 +3628,10 @@ async function computePrediction(ctx, { session, events, hasTurns, kind, cleanDr
     allowTail: plan.allowTail,
     minTail: plan.minTail,
   })
+  if (parsed !== null && repeatsConversation(parsed.tail ?? parsed.text, events)) {
+    return { kind, text: null, reason: 'echo' }
+  }
   if (parsed !== null) {
-    captureSuggestion(capture, { sessionId: session?.id ?? session?.sessionId ?? null, path: 'main', mode: parsed.mode, draft: cleanDraft, text: parsed.text, verbs: assistantVerbs(events) })
     remember(key, { kind, text: parsed.text, mode: parsed.mode, model: route })
     return { kind, text: parsed.text, mode: parsed.mode, model: route }
   }
@@ -3563,6 +3645,7 @@ async function computePrediction(ctx, { session, events, hasTurns, kind, cleanDr
   const sentence = parseSentence(sentenceReply.text)
   // Same rule on the JSON transport: a sentence that restates the draft, or the bare
   // word "nothing", is not a suggestion.
+  if (sentence !== null && repeatsConversation(sentence, events)) return { kind, text: null, reason: 'echo' }
   if (sentence !== null && (isSkipWord(sentence) || restatesDraft(sentence, cleanDraft))) {
     const blocked = { kind, text: null, reason: 'restated-draft', model: sentenceReply.route }
     remember(key, blocked, NEGATIVE_TTL_MS)
@@ -3790,7 +3873,13 @@ async function handlePredict(ctx, token, req, res) {
     }
     // The id belongs to this showing, not to the cached value: the same draft asked
     // twice is two rows to pair up, so it is minted at the transport, after the cache.
-    respond(res, 200, count > 0 ? { ...result, id: nextSuggestionId(draft) } : result)
+    const showing = count > 0 ? { ...result, id: nextSuggestionId(draft) } : result
+    if (showing.id && body.capture === true) {
+      const windowDraft = result.kind === 'compose' ? tailOfDraft(draft) : ''
+      const text = result.kind === 'compose' ? result.text.slice(draft.length - windowDraft.length) : result.candidates[0]
+      captureSuggestion(true, { sessionId, id: showing.id, path: 'json', mode: result.mode ?? result.kind, draft: windowDraft, text })
+    }
+    respond(res, 200, showing)
   } catch (error) {
     if (error?.[ABORTED] === true) {
       trace('cancelled', {})
@@ -3920,8 +4009,8 @@ async function handleUsage(token, req, res) {
         res.off('close', onClose)
       }
       if (body?.reset === true) {
-        resetUsage()
-        const cleared = await flushUsage({ force: true })
+        const cleared = await flushUsage({ clear: true })
+        if (!cleared) throw httpError('usage reset failed', 500)
         respond(res, 200, { ok: cleared, reset: true, ...usageSnapshot({}) })
         return
       }

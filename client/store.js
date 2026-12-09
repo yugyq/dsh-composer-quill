@@ -440,6 +440,7 @@
       // still typing the previous tail, so comparing only against the newest tail
       // never matches — 86 showings and zero `followed` rows on a real machine.
       let shownPaints = []
+      let followedId = ''
       // Every request gets a number, and every write has to quote it. Two keystrokes
       // and two answers used to be distinguishable only by draft text, which is the
       // same string in all the interesting races.
@@ -519,6 +520,7 @@
           // branch saw, typing over): the turn window must not add a second row.
           cancelPendingTurn()
           outcomeTaken = true
+          shownPaints = []
           ignoredStreak += 1
           recomputeSuppress()
           return ignoredStreak
@@ -528,6 +530,7 @@
           // Accepting resolves the showing: nothing left for the turn window to say.
           cancelPendingTurn()
           outcomeTaken = true
+          shownPaints = []
           ignoredStreak = 0
           recomputeSuppress()
         },
@@ -655,7 +658,7 @@
           controllerId = null
           const current = store.getSnapshot()
           const items = usableItems(current.items)
-          const unchanged = meta !== null && typeof meta === 'object' && meta.reason === 'unchanged'
+          const unchanged = meta !== null && typeof meta === 'object' && (meta.reason === 'unchanged' || meta.reason === 'echo')
           // An error for this draft outranks a later "nothing to add": the user asked
           // once, it failed, and a quiet empty answer must not erase that fact.
           if (unchanged && current.phase === 'error') return
@@ -689,7 +692,7 @@
           // The id is the join key: a showing that was cleared is worth reporting even
           // when the draft it was written for is already gone (the Host empties the
           // composer first, and the store has no draft to remember by then).
-          if (shownId !== '' && !outcomeTaken) {
+          if (shownId !== '' && !outcomeTaken && !shownResolved) {
             armPendingTurn({ id: shownId, draft: shownDraft, at: Date.now() })
           }
           acc = ''
@@ -778,22 +781,26 @@
           // A restored suggestion can arrive for the empty draft right after a send;
           // that is not a new showing, so it must not close the turn-started window.
           if (typeof draft === 'string' && draft !== '') cancelPendingTurn()
-          if (typeof draft === 'string' && draft !== '') outcomeTaken = false
           const nextId = typeof id === 'string' ? id : ''
-          if (nextId !== shownId) shownPaints = []
+          if (nextId !== shownId) {
+            shownPaints = shownPaints.filter((paint) => typeof draft === 'string' && draft !== '' && draft.startsWith(paint.draft))
+            outcomeTaken = false
+            shownResolved = false
+          }
           shownId = nextId
           shownDraft = typeof draft === 'string' ? draft : ''
           const full = typeof text === 'string' ? text : ''
           const tail = shownDraft !== '' && full.startsWith(shownDraft) ? full.slice(shownDraft.length) : full
           if (tail.trimEnd() !== '') {
-            const key = `${shownDraft}\u0000${tail}`
+            const key = `${nextId}\u0000${shownDraft}\u0000${tail}`
             if (!shownPaints.some((paint) => paint.key === key)) {
-              shownPaints.push({ key, draft: shownDraft, tail })
+              shownPaints.push({ id: nextId, key, draft: shownDraft, tail })
               if (shownPaints.length > 8) shownPaints.shift()
             }
           }
-          shownResolved = false
         },
+        followedSuggestionId: () => followedId,
+        outcomeClaimed: () => shownResolved || outcomeTaken,
         suggestionId: () => shownId,
         /** The showing a clear just took off screen, once, if it is recent. */
         takePendingTurn: (maxAgeMs = 1500) => {
@@ -819,7 +826,7 @@
         // typed over. Without this bucket it counts as silence, mixed in with closed
         // windows and reloads.
         typedOver: (text) => {
-          if (shownResolved || shownDraft === '') return false
+          if (outcomeTaken || shownResolved || shownDraft === '') return false
           const now = String(text ?? '')
           // Emptying the box is the send path, not typing over: leave the showing for
           // the turn-started window to explain.
@@ -828,22 +835,27 @@
           // apply, so nothing is resolved yet.
           if (now.startsWith(shownDraft)) return false
           shownResolved = true
+          shownPaints = []
           return true
         },
         // True at most once per showing: the draft now ends with the tail that was
         // suggested, and the user got there without Tab.
         followed: (text) => {
-          if (shownResolved || shownPaints.length === 0) return false
+          if (shownPaints.length === 0) return false
           const now = String(text ?? '').trimEnd()
           // A follow is "the draft grew into what we proposed", not "it still ends
           // with the newest tail": by the time a tail is finished the ghost has
           // usually been replaced by a proposal for the longer draft.
-          const hit = shownPaints.some((paint) => {
+          const hit = [...shownPaints].reverse().find((paint) => {
+            if (paint.id === shownId && (shownResolved || outcomeTaken)) return false
             const target = `${paint.draft}${paint.tail}`.trimEnd()
             return target !== '' && now.length > paint.draft.trimEnd().length && now.startsWith(target)
           })
-          if (hit) shownResolved = true
-          return hit
+          if (!hit) return false
+          followedId = hit.id
+          shownPaints = shownPaints.filter((paint) => paint.id !== hit.id)
+          if (hit.id === shownId) shownResolved = true
+          return true
         },
       }
     }

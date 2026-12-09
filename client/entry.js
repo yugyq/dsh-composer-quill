@@ -19,7 +19,6 @@
       }
       ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'composer-quill: dictionaries')
 
-      const ghost = createGhostStore()
       const config = createConfigStore()
 
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
@@ -27,7 +26,7 @@
         id: 'composer-quill',
         order: 11,
         locale: NS,
-        inject: () => ({ ghost, config, attachments: attachmentPort(ctx) }),
+        inject: () => ({ config, attachments: attachmentPort(ctx) }),
       }, GhostDockEntry))
 
       // Its own section in the Settings nav, not an item inside General: the card has
@@ -48,9 +47,7 @@
         locale: NS,
       }, GhostSettingsIcon))
 
-      return () => {
-        ghost.clear()
-      }
+      return () => {}
     }
 
     report('module', { detail: String((window.location && window.location.pathname) || '') })

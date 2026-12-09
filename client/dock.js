@@ -1,7 +1,7 @@
 // --- dock.js — concatenated into client.js by dev/tools/build-client.mjs ---
     function GhostDock(props) {
       const { session, input, inputActions, t, attachments } = props
-      const ghost = props.ghost ?? idleGhost()
+      const [ghost] = React.useState(() => props.ghost ?? createGhostStore())
       const config = props.config ?? defaultConfig()
       const settings = React.useSyncExternalStore(config.subscribe, config.getSnapshot)
       const nextEnabled = settings.nextEnabled === true
@@ -30,17 +30,15 @@
       const restoredSeq = React.useRef(0)
       const hydrateStored = (kind, forDraft) => {
         if (!enabled || sessionId === null) return false
-        // A saved suggestion was written without the composer's attachments: with
-        // something attached it would answer an older question.
-        if (kind === 'next' && (latest.current.attachmentKey ?? '') !== '') return false
+        const attachmentKey = latest.current.attachmentKey ?? ''
         // The Host has the last word: once it says this Session has nothing to
         // open with, storage must not hand an older line back.
-        if (kind === 'next' && forDraft === '' && saidNothing(sessionId, kind, forDraft)) return false
-        const marker = `${kind}|${forDraft}`
+        if (kind === 'next' && forDraft === '' && saidNothing(sessionId, kind, forDraft, attachmentKey)) return false
+        const marker = `${kind}|${forDraft}|${attachmentKey}`
         if (hydratedFor.current === marker) return false
-        const items = loadSuggestion(sessionId, kind, forDraft)
+        const items = loadSuggestion(sessionId, kind, forDraft, attachmentKey)
         if (items === null || items.length === 0) return false
-        const shown = ghost.hydrate(ghost.newRequest(sessionId, forDraft, ''), kind, items)
+        const shown = ghost.hydrate(ghost.newRequest(sessionId, forDraft, attachmentKey), kind, items)
         // Only a suggestion that reached the screen may claim the marker: a
         // rejected hydrate (live result, in-flight request) must stay retryable.
         if (shown) {
@@ -119,7 +117,9 @@
         const shown = learnedShown.current
         if (shown !== null && shown.consumed === true) return
         if (ghost.followed?.(draft) !== true) return
-        report('followed', { sessionId: latest.current.sessionId ?? sessionId, id: ghost.suggestionId() })
+        const id = ghost.followedSuggestionId()
+        if (shown !== null && id === ghost.suggestionId()) shown.consumed = true
+        report('followed', { sessionId: latest.current.sessionId ?? sessionId, id })
       }, [draft])
 
       /**
@@ -151,8 +151,9 @@
           // counters. It still counts as consumed — a later dismissal must not score it.
           if (options?.silent !== true) {
             recordOutcome(shown.features, false)
+            const claimed = ghost.outcomeClaimed()
             ghost.noteIgnored()
-            if (latest.current.capture === true && typeof report === 'function') {
+            if (!claimed && latest.current.capture === true && typeof report === 'function') {
               report('ignored', { sessionId: latest.current.sessionId ?? sessionId, id: ghost.suggestionId(), reason: options?.reason ?? 'dismissed' })
             }
           }
@@ -334,12 +335,13 @@
             // would credit a candidate the user never took. Earning rewrites back is
             // not scoring — the user accepted something, so suppression ends either way.
             if (learningMatches(shown, latest.current)) recordOutcome(shown.features, true)
+            const claimed = ghost.outcomeClaimed()
             ghost.noteAccepted()
             // The join key for capture: the Host wrote (sessionId, draftHash) when it
             // offered this suggestion, so an accepted row is the same pair coming
             // back. Only when capture is on — otherwise it is a log line nobody asked
             // for.
-            if (live.capture === true && typeof report === 'function' && typeof live.sessionId === 'string' && live.sessionId !== '') {
+            if (!claimed && live.capture === true && typeof report === 'function' && typeof live.sessionId === 'string' && live.sessionId !== '') {
               report('accepted', { sessionId: live.sessionId, id: ghost.suggestionId(), draftHash: draftHash(live.draft), path })
             }
             // Acceptance is a product metric, not a capture record: it is reported on
@@ -395,7 +397,7 @@
         }
         if (!proposalIsTail) {
           // A rewrite replaces the whole draft.
-          const done = typeof inputActions?.setDraft === 'function' && (inputActions.setDraft(proposal), true)
+          const done = typeof inputActions?.setDraft === 'function' && inputActions.setDraft(proposal) !== false
           return done ? afterInsert(proposal, 'setDraft') : false
         }
         // Tab inserts exactly what the ghost shows: the remainder measured against the

@@ -24,10 +24,10 @@ window.__harnessAborts = 0
 let unauthorized = 0
 const HARNESS_TOKEN = 'harness-token'
 
-window.fetch = async (url, init) => {
-  let suggestionSeq = 0
-  const nextSuggestionId = () => `h${++suggestionSeq}`
+let suggestionSeq = 0
+const nextSuggestionId = () => `h${++suggestionSeq}`
 
+window.fetch = async (url, init) => {
   const body = init && init.body ? JSON.parse(init.body) : {}
   const headers = (init && init.headers) || {}
   if (/\/composer-quill\/(history|usage|models)/.test(String(url)) && headers['x-composer-quill-token'] !== HARNESS_TOKEN) {
@@ -156,7 +156,7 @@ window.fetch = async (url, init) => {
       for (let i = 0; i < body3.length; i += step) pieces.push(frame('delta', { text: body3.slice(i, i + step) }))
       // The Host mints an id per showing (0.33.21+); the harness must too, or the
       // client's suggestionId() is empty and every id-carrying path looks broken.
-      pieces.push(frame('final', { text: isRewrite ? body3 : body3, id: nextSuggestionId() }))
+      pieces.push(frame('final', { text: isRewrite ? body3 : draft.trimEnd() + body3, mode: isRewrite ? 'full' : 'append', id: nextSuggestionId() }))
       pieces.push(frame('done', { mode: isRewrite ? 'full' : 'append' }))
     }
     let counted = false
@@ -194,7 +194,7 @@ window.fetch = async (url, init) => {
   }
   let payload = { ok: true }
   if (!String(url).includes('beacon')) {
-    payload = { kind: 'next', candidates: ['看一下', '把刚才那段报错的完整堆栈从头到尾贴出来，并标出最先失败的一行，这样我才好判断是版本问题还是代码本身的问题'] }
+    payload = { kind: 'next', id: nextSuggestionId(), candidates: ['看一下', '把刚才那段报错的完整堆栈从头到尾贴出来，并标出最先失败的一行，这样我才好判断是版本问题还是代码本身的问题'] }
   }
   return { ok: true, status: 200, json: async () => payload }
 }
@@ -313,7 +313,7 @@ async function main() {
   await mod.apply(ctx)
 
   const dockEntry = registered.find((entry) => entry.options.name === 'conversation.input.dock')
-  const face = dockEntry.options.inject ? dockEntry.options.inject() : {}
+  const face = { ...dockEntry.options.inject(), ghost: mod.__test.createGhostStore() }
 
   const editor = document.querySelector('[data-composer-input]')
   const dockHost = document.getElementById('dock')

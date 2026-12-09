@@ -634,6 +634,7 @@
             final: (data) => {
               bump()
               flush()
+              if (ghost.getSnapshot().request !== request) return
               if (typeof data?.id !== 'undefined') ghost.noteSuggestionId(data.id, live.draft, data?.text)
               if (typeof data?.text === 'string') ghost.streamFinal(data.text, data?.mode, request)
               if (ghost.takeSuppressed?.() === true) report('suppressed', { sessionId: live.sessionId, detail: 'rewrite' })
@@ -645,9 +646,9 @@
               // Most compose suggestions arrive over SSE: persist them too, or
               // only the JSON fallback would ever be reused.
               const settled = ghost.getSnapshot()
-              if (settled.kind === 'compose' && settled.items.length > 0) {
+              if (settled.request === request && settled.kind === 'compose' && settled.items.length > 0) {
                 const settledDraft = settled.request !== null && settled.request !== undefined ? settled.request.draft : ''
-                saveSuggestion(settled.sessionId, 'compose', settledDraft, settled.items, `${historyRef.current.items.length}`, settled.mode)
+                saveSuggestion(settled.sessionId, 'compose', settledDraft, settled.items, `${historyRef.current.items.length}`, settled.mode, live.attachmentKey)
               }
             },
             error: (data) => {
@@ -657,8 +658,10 @@
             },
             json: (body) => {
               const items = rebaseItems(typeof body?.text === 'string' && body.text !== '' ? [body.text] : [], draftNow)
+              if (active.signal.aborted || ghost.getSnapshot().request !== request) return
+              ghost.noteSuggestionId(body?.id, draftNow, body?.text)
               ghost.settle(request, active, 'compose', items)
-              saveSuggestion(live.sessionId, 'compose', draftNow, items, `${historyRef.current.items.length}`, typeof body?.mode === 'string' ? body.mode : '')
+              saveSuggestion(live.sessionId, 'compose', draftNow, items, `${historyRef.current.items.length}`, typeof body?.mode === 'string' ? body.mode : '', live.attachmentKey)
             },
           }).catch((error) => {
             if (active.signal.aborted) return
@@ -705,12 +708,11 @@
             if (mode === 'next' && items.length === 0) {
               // Remember that this question has no answer: the next mount must not
               // resurrect an older line from storage.
-              clearSessionSuggestions(live.sessionId)
-              markNoSuggestion(live.sessionId, kind, draftNow)
+              markNoSuggestion(live.sessionId, kind, draftNow, live.attachmentKey)
             }
             ghost.noteSuggestionId(body?.id, live.draft, body?.text)
             ghost.settle(request, active, kind, items)
-            saveSuggestion(live.sessionId, kind, draftNow, items, `${historyRef.current.items.length}`, kind === 'next' ? 'full' : '')
+            saveSuggestion(live.sessionId, kind, draftNow, items, `${historyRef.current.items.length}`, kind === 'next' ? 'full' : '', live.attachmentKey)
           }, (error) => {
             if (active.signal.aborted) return
             if (error?.status === 409) {
@@ -896,8 +898,9 @@
             // Session switch: the previous one's ignored streak must not silence
             // rewrites here (measured: one Esc in Session A kept rewrites off in B).
             ghost.resetStreak()
-            if (hydrateStored('next', '')) return
-            if (!running && sessionId !== null && nextEnabled && draftEmpty && settings.mode !== 'manual') request('next', '', true)
+            if (!running && sessionId !== null && nextEnabled && draftEmpty && settings.mode !== 'manual') {
+              if (!hydrateStored('next', '')) request('next', '', true)
+            }
             return
           }
           // No Session-switch branch lives here: this host builds a new dock for every
@@ -1048,10 +1051,8 @@
             report('covered', { sessionId, draftLength: draft.length, detail: 'prefix-extension' })
           }
           if (!covered) sendDock({ type: 'not-covered' })
-          // A stored answer for this exact draft is better than a fresh call — but
-          // only when nothing is attached: suggestions saved earlier carry no
-          // attachment context, and replaying one would hide the picture again.
-          if (attachmentKey === '' && hydrateStored('compose', draft)) return
+          // Reuse the stored answer only for this draft and attachment set.
+          if (hydrateStored('compose', draft)) return
           request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : undefined)
           // eslint-disable-next-line react-hooks/exhaustive-deps
         }, [draft, attachmentKey, composeEnabled, sessionId, running])

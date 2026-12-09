@@ -221,15 +221,15 @@
       return `restored-${draftHash(draft)}-${seq}`
     }
 
-    function suggestionKey(sessionId, kind, draft, epoch = 0) {
-      return `${sessionId ?? ''}|${kind}|#${draftHash(draft)}|${epoch}|${configScope()}`
+    function suggestionKey(sessionId, kind, draft, epoch = 0, attachmentKey = '') {
+      return `${sessionId ?? ''}|${kind}|#${draftHash(draft)}|${epoch}|${configScope()}|attachments=${attachmentKey}`
     }
 
-    function saveSuggestion(sessionId, kind, draft, items, version = '', mode = '') {
+    function saveSuggestion(sessionId, kind, draft, items, version = '', mode = '', attachmentKey = '') {
       if (sessionId === null || !Array.isArray(items) || items.length === 0) return
       const map = readSuggestions()
-      delete map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId))]
-      map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId))] = {
+      delete map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)]
+      map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)] = {
         items,
         at: Date.now(),
         version: String(version ?? ''),
@@ -254,10 +254,11 @@
      * the record is kept under the current turn so the next turn can still be
      * asked afresh, and a real answer clears it again (see saveSuggestion).
      */
-    function markNoSuggestion(sessionId, kind, draft) {
+    function markNoSuggestion(sessionId, kind, draft, attachmentKey = '') {
       if (sessionId === null) return
       const map = readSuggestions()
-      map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId))] = {
+      delete map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)]
+      map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)] = {
         items: [],
         at: Date.now(),
         version: '',
@@ -267,16 +268,16 @@
       writeSuggestions(map)
     }
 
-    function saidNothing(sessionId, kind, draft) {
+    function saidNothing(sessionId, kind, draft, attachmentKey = '') {
       if (sessionId === null) return false
       const map = readSuggestions()
-      const entry = map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId))]
+      const entry = map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)]
       return entry !== undefined && entry.build === BUILD_TAG
     }
 
-    function loadSuggestion(sessionId, kind, draft) {
+    function loadSuggestion(sessionId, kind, draft, attachmentKey = '') {
       if (sessionId === null) return null
-      const entry = readSuggestions()[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId))]
+      const entry = readSuggestions()[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)]
       if (entry === null || typeof entry !== 'object' || !Array.isArray(entry.items)) return null
       // A suggestion written by another build was written by other rules: the
       // prompt, the trimming and the shape of a candidate all change between

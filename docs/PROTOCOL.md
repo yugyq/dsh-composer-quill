@@ -1,6 +1,6 @@
 # 接口与流式协议
 
-> 适用版本：0.33.23 ｜ 五条路由、两种响应形态（JSON / SSE）
+> 适用版本：0.33.24 ｜ 五条路由、两种响应形态（JSON / SSE）
 
 ## 1. 鉴权
 
@@ -36,13 +36,13 @@
 | --- | --- |
 | `sessionId` | 必填，DSH 会话 id |
 | `mode` | `compose` 且 `draft` 非空 → 补写；否则按 `next` 处理（兼容旧客户端传入 `normalize`/`continuation`） |
-| `draft` | 草稿，服务端截断到 6000 字符；`compose` 且为空返回 400 |
+| `draft` | 草稿，模型读取末尾 6000 个 Unicode 字符，服务端在返回结果时接回原始前缀；`compose` 且为空返回 400 |
 | `attachmentTotal` | 可选，整数。输入框里一共有几个附件——超过 8 条时，多出来的不描述，但这个数字进缓存键：删掉第 9 张图和删掉不存在的图不是同一个问题 |
-| `capture` | 可选布尔，默认 `false`。开启后宿主为每条建议写一行 `capture` 日志：`build`（规则版本，即 `package.json` 的 `version`）、`path`（`short`/`main`/`sentence`）、`mode`、`verbs`（上一条助手消息里的动词短语，最多 5 条：只取词表里的动词加「一下/完/成」这类补语，中文按含「你」的句子扫、英文按 `you should …` 或句首祈使句，`你看到 / 试过 / 你的配置` 不算；仅供「尾巴是否复述了助手派活」这一判据）、`draftChars`、`draftHash`（FNV-1a 32 位，形如 `n.1hr1wqf`）、`tailChars` 与 `tail`（建议尾巴前 60 字，若建议以草稿开头则先裁掉草稿）。**不写草稿原文**，随 `composer-quill.log` 一起 8 MB 轮转；关着时不写任何东西 |
+| `capture` | 可选布尔，默认 `false`。开启后宿主为每条建议写一行 `capture` 日志：`build`（规则版本，即 `package.json` 的 `version`）、`path`（`short`/`main`/`sentence`/`cache`/`json`）、`mode`、`verbs`（上一条助手消息里的动词短语，最多 5 条：只取词表里的动词加「一下/完/成」这类补语，中文按含「你」的句子扫、英文按 `you should …` 或句首祈使句，`你看到 / 试过 / 你的配置` 不算；仅供「尾巴是否复述了助手派活」这一判据）、`draftChars`、`draftHash`（FNV-1a 32 位，形如 `n.1hr1wqf`）、`tailChars` 与 `tail`（建议尾巴前 60 字，若建议以草稿开头则先裁掉草稿）。**不写草稿原文**，随 `composer-quill.log` 一起 8 MB 轮转；关着时不写任何东西 |
 | `capture` 的负样本 | 同一次请求若没有产出可展示的建议，宿主写一行 `no-suggestion`：`build`、`path`、`status`（`silent`/`error`/`cancelled`/`reason`）、`verbs`、`draftChars`、`draftHash`。没有它，采纳率只有分子没有分母 |
 | `capture` 的采纳半边 | 开启后，用户按 Tab 采纳时浏览器发一条 `event: "accepted"` 的 beacon，带 `sessionId`、`id` 与 `draftHash`；宿主把它记在 `beacon` 行的同名字段上 |
 | `capture` 的忽略半边 | 同一次请求被忽略时浏览器发 `event: "ignored"`，带 `id` 与 `reason`（`turn-started` / `dismissed` / `replaced` / `typed-over`）。`typed-over` 是「用户把草稿改成了不再延续这条建议的样子」（删字、在前面插话；单纯往后打不算，那种情况归 `followed`），且一次展示只裁定一次——先到的 `followed` 或 `typed-over` 生效，漏斗对同一 id 的第二种阶段只记 `conflicting rows`——没有它，这一类会混进 `silent`，和窗口关掉、页面重载分不开。没有它，采纳率只有分子没有分母：被展示又被走开的建议一条记录都不留 |
-| 建议 id | 每条建议有一个 `<draftHash>-<序号>` 的 id，随 `final` 帧（SSE）或响应体（JSON）一起下发，也写进 `capture` 行。缓存里不存 id——同一个草稿问两次是两次展示，各自一个 id。浏览器从本地缓存恢复的建议没走过宿主，由客户端自己铸 `restored-<draftHash>-<序号>`（前缀 `restored-` 与宿主的命名空间不重叠，永不碰撞）。`(sessionId, draftHash)` 不够用：重触发、强制提问、切换候选都会写出同一个键，而采纳行记的是按下 Tab 那一刻的草稿 |
+| 建议 id | 每次展示使用独立 id。宿主生成 `<draftHash>-<启动标识><序号>`，启动标识区分重启前后的展示，随 `final` 帧（SSE）或响应体（JSON）一起下发，也写进 `capture` 行。缓存里不存 id——同一个草稿问两次是两次展示，各自一个 id。浏览器从本地缓存恢复的建议没走过宿主，由客户端自己铸 `restored-<draftHash>-<序号>`（前缀 `restored-` 与宿主的命名空间不重叠，永不碰撞）。`(sessionId, draftHash)` 不够用：重触发、强制提问、切换候选都会写出同一个键，而采纳行记的是按下 Tab 那一刻的草稿 |
 | `attachments` | 可选，最多 8 条（第 9 条起不描述，但用 `attachmentTotal` 报出总数，好让模型知道自己少看了几个）。只有描述，没有字节：`kind`（`image`/`file`）、`name`（≤120 字符）、`bytes`、`receiptId`（浏览器上传后宿主给出的回执，≤200 字符）、`status`（`ready`/`uploading`/`error`/`missing`，说明回执为什么没有——上传中被等一等，被拒则要让用户重新添加）。宿主用回执换成 `ImageBlock` 或文件摘录；回执无效时模型会被告知「看不到」。`attachments` 参与缓存键：同一句话配不同图片是两个不同的问题 |
 
 请求体上限 48 KB；超时 30 s。附件本身不经过这条路由——它由浏览器上传、宿主保管。
@@ -50,7 +50,7 @@
 ### 2.2 JSON 响应（`mode=next`，或未声明 `accept: text/event-stream`）
 
 ```json
-{ "kind": "next", "candidates": ["…", "…"], "model": { "provider": "…", "model": "…" } }
+{ "kind": "next", "id": "…", "candidates": ["…", "…"], "model": { "provider": "…", "model": "…" } }
 ```
 
 可能出现的状态：
@@ -61,7 +61,7 @@
 | 200 + `{"candidates": [], "reason": "empty-thread"}` | 会话还没有任何对话，不发模型请求 |
 | 200 + `{"candidates": [], "reason": "skipped"}` | 模型没给出可用候选 |
 
-`compose` 走 JSON 时返回 `{kind:'compose', text, mode}`，`text` 是**整条建议**；`fallback:'sentence'` 表示这是句子兜底的结果。
+`compose` 走 JSON 时返回 `{kind:'compose', text, mode, id}`，`text` 是**整条建议**；`fallback:'sentence'` 表示这是句子兜底的结果。
 
 ### 2.3 SSE 响应（`mode=compose` 且 `accept: text/event-stream`）
 
@@ -73,7 +73,7 @@ event: delta
 data: {"text":"整理成表格，"}
 
 event: final
-data: {"text":"帮我把这段日志整理成表格，并标出报错行。","mode":"append"}
+data: {"text":"帮我把这段日志整理成表格，并标出报错行。","mode":"append","id":"…"}
 
 event: done
 data: {"mode":"append"}
@@ -86,10 +86,10 @@ data: {"mode":"append"}
 | `start` | `{mode:'append'\|'full'}` | 后续 `delta` 是「追加到草稿」还是「整段替换」；可在 `final` 前**再次出现**以纠正模式 |
 | `delta` | `{text}` | 增量文本；客户端可逐帧渲染 |
 | `retract` | `{mode}` | 之前流出的增量作废（切到句子兜底、或兜底失败时） |
-| `final` | `{text, mode}` | **权威整条建议**；覆盖此前所有增量 |
+| `final` | `{text, mode, id}` | **权威整条建议**；覆盖此前所有增量 |
 整条消息（`REWRITE:` 或 JSON `{"text":…}`）在给出之前要过一道闸门：内容与草稿相同、只差标点或列表符号（`marks`）、只换了一个短词（`swap`）、或只补了一小截（`clause`），在草稿达到 40 个内容字符之后一律不算建议——短草稿改标点仍是正当需求，长草稿只改标点就是复述。被挡下的原因写进宿主日志的 `compose-rejected` 行（带 `kind` 与 `similarity`），不再和「模型没话说」混为一谈。
 
-| `done` | `{mode}` / `{fallback:'sentence'}` / `{reason:'unchanged'}` / `{cached:true}` | 结束标志；`unchanged` 表示「这段草稿无需修改」 |
+| `done` | `{mode}` / `{fallback:'sentence'}` / `{reason:'unchanged'}` / `{cached:true}` | 结束标志；`unchanged` 表示草稿无需修改，`echo` 表示候选复述对话。两种结果都会清除本次流式候选 |
 | `error` | `{message}` | 失败/取消；客户端应清空建议 |
 
 #### 四种典型时序

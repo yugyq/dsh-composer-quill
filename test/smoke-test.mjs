@@ -1079,7 +1079,7 @@ check('a forty-turn conversation still reaches back to turn six', () => {
   assert.ok(!narrow.includes('KX-7731'), 'the old ceilings are what dropped it — keep the comparison honest')
 })
 
-checkAsync('the prompt keeps the first decision and a fact buried mid-message', async () => {
+await checkAsync('the prompt keeps the first decision and a fact buried mid-message', async () => {
   const { produceCompose } = host.__test
   // Two facts that the old numbers dropped in opposite ways: a decision made in
   // the first turn (the 8-row window never reached it), and a requirement buried
@@ -1199,7 +1199,7 @@ const fakeReact = {
   Component: class { constructor(props) { this.props = props; this.state = {} } },
   createElement: (...args) => ({ $$el: args }),
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
-  useState: (initial) => [initial, () => {}],
+  useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
   useRef: (value) => ({ current: value }),
   // Enough of a reducer for one render: state from init(), and a dispatch that
   // applies the action to the same cell the component reads back.
@@ -1452,7 +1452,9 @@ const ctx = {
   slots: {
     inject: (name, factory) => { factory(); return () => {} },
     register: (options, component) => {
-      registered.push({ name: options.name, id: options.id, order: options.order, locale: options.locale, component, inject: options.inject })
+      const face = options.inject?.() ?? {}
+      if (options.name === 'conversation.input.dock') face.ghost = moduleExports.__test.createGhostStore()
+      registered.push({ name: options.name, id: options.id, order: options.order, locale: options.locale, component, inject: () => face })
       return () => {}
     },
   },
@@ -1679,7 +1681,7 @@ check('only this Session\'s own compose answer may be cleared on a switch', () =
   assert.equal(ownsCompose(compose({}), null), false, 'no Session, nothing to own')
 })
 
-checkAsync('a report that a reload drops is sent again, once, without keep-alive', async () => {
+await checkAsync('a report that a reload drops is sent again, once, without keep-alive', async () => {
   const { report, beaconTally } = moduleExports.__test
   const previousFetch = globalThis.fetch
   const mine = []
@@ -3107,9 +3109,6 @@ group('client: audit findings')
 for (const off of disposers) off()
 
 
-const elapsed = slow.reduce((total, entry) => total + entry.ms, 0)
-const worst = [...slow].sort((left, right) => right.ms - left.ms).slice(0, 3)
-
 group('host: security')
 
 {
@@ -4479,7 +4478,7 @@ group('host: stream telemetry')
     }
   }
 
-  checkAsync('a draft longer than the cap still reaches the model at its end', () => withTempState(async () => {
+  await checkAsync('a draft longer than the cap still reaches the model at its end', () => withTempState(async () => {
     const seen = []
     const ctx = mkCtx(() => [
       { type: 'text-delta', text: '，再确认一下最后一行的编号。' },
@@ -6109,15 +6108,15 @@ group('the suggestion id: one per showing, shared by both halves of the join')
     const dir = mkdtempSync(join(tmpdir(), 'quill-funnel-'))
     const log = join(dir, 'composer-quill.log')
     writeFileSync(log, [
-      JSON.stringify({ at: '2026-12-02T05:00:00.000Z', event: 'capture', id: '9.aaa-1', path: 'main' }),
-      JSON.stringify({ at: '2026-12-02T05:00:01.000Z', event: 'beacon', stage: 'ignored', reason: 'typed-over', id: '9.aaa-1' }),
-      JSON.stringify({ at: '2026-12-02T05:00:02.000Z', event: 'beacon', stage: 'followed', id: '9.aaa-1' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'capture', id: '9.aaa-1', path: 'main' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'ignored', reason: 'typed-over', id: '9.aaa-1' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'followed', id: '9.aaa-1' }),
       // A third stage for the same id must still be one conflict, not two.
-      JSON.stringify({ at: '2026-12-02T05:00:02.500Z', event: 'beacon', stage: 'accepted', id: '9.aaa-1' }),
-      JSON.stringify({ at: '2026-12-02T05:00:02.600Z', event: 'beacon', stage: 'ignored', reason: 'dismissed', id: '9.aaa-1', build: '0.33.18' }),
-      JSON.stringify({ at: '2026-12-02T05:00:03.000Z', event: 'capture', id: '9.bbb-2', path: 'main' }),
-      JSON.stringify({ at: '2026-12-02T05:00:03.100Z', event: 'beacon', stage: 'accepted', id: '9.bbb-2', build: '0.33.17' }),
-      JSON.stringify({ at: '2026-12-02T05:00:03.200Z', event: 'beacon', stage: 'ignored', reason: 'typed-over', id: '9.bbb-2', build: '0.33.18' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'accepted', id: '9.aaa-1' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'ignored', reason: 'dismissed', id: '9.aaa-1', build: '0.33.18' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'capture', id: '9.bbb-2', path: 'main' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'accepted', id: '9.bbb-2', build: '0.33.17' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'ignored', reason: 'typed-over', id: '9.bbb-2', build: '0.33.18' }),
     ].join('\n') + '\n', 'utf8')
     const run = spawnSync(process.execPath, [fileURLToPath(new URL('../dev/probes/funnel.mjs', import.meta.url))], {
       env: { ...process.env, DSH_COMPOSER_QUILL_LOG: log },
@@ -6143,7 +6142,7 @@ group('the suggestion id: one per showing, shared by both halves of the join')
     const dir = mkdtempSync(join(tmpdir(), 'quill-builds-'))
     const log = join(dir, 'composer-quill.log')
     const rows = []
-    const push = (build, stage, id) => rows.push(JSON.stringify({ at: '2026-12-02T05:00:00.000Z', event: stage === null ? 'capture' : 'beacon', stage, id, build, path: 'main' }))
+    const push = (build, stage, id) => rows.push(JSON.stringify({ at: new Date().toISOString(), event: stage === null ? 'capture' : 'beacon', stage, id, build, path: 'main' }))
     for (const [id, older] of [['1.a-1', '0.33.9'], ['1.b-2', '0.33.1']]) {
       push(older, null, id)
       push(older, 'accepted', id)
@@ -6196,9 +6195,9 @@ group('the suggestion id: one per showing, shared by both halves of the join')
     const dir = mkdtempSync(join(tmpdir(), 'quill-check-'))
     const log = join(dir, 'composer-quill.log')
     writeFileSync(log, [
-      JSON.stringify({ at: '2026-12-02T05:00:00.000Z', event: 'capture', id: '7.aaa-1', path: 'main' }),
-      JSON.stringify({ at: '2026-12-02T05:00:01.000Z', event: 'beacon', stage: 'accepted', id: '7.aaa-1' }),
-      JSON.stringify({ at: '2026-12-02T05:00:02.000Z', event: 'beacon', stage: 'ignored', reason: 'dismissed', id: '7.aaa-1' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'capture', id: '7.aaa-1', path: 'main' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'accepted', id: '7.aaa-1' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'ignored', reason: 'dismissed', id: '7.aaa-1' }),
     ].join('\n') + '\n', 'utf8')
     const run = spawnSync(process.execPath, [fileURLToPath(new URL('../dev/probes/funnel.mjs', import.meta.url)), '--check'], {
       env: { ...process.env, DSH_COMPOSER_QUILL_LOG: log },
@@ -6218,15 +6217,15 @@ group('the suggestion id: one per showing, shared by both halves of the join')
     const dir = mkdtempSync(join(tmpdir(), 'quill-allow-'))
     const same = join(dir, 'same.log')
     writeFileSync(same, [
-      JSON.stringify({ at: '2026-12-03T05:00:00.000Z', event: 'capture', id: '5.c-1', path: 'main', build: '0.33.18' }),
-      JSON.stringify({ at: '2026-12-03T05:00:01.000Z', event: 'beacon', stage: 'accepted', id: '5.c-1', build: '0.33.18' }),
-      JSON.stringify({ at: '2026-12-03T05:00:02.000Z', event: 'beacon', stage: 'ignored', reason: 'dismissed', id: '5.c-1', build: '0.33.18' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'capture', id: '5.c-1', path: 'main', build: '0.33.18' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'accepted', id: '5.c-1', build: '0.33.18' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'ignored', reason: 'dismissed', id: '5.c-1', build: '0.33.18' }),
     ].join('\n') + '\n', 'utf8')
     const cross = join(dir, 'cross.log')
     writeFileSync(cross, [
-      JSON.stringify({ at: '2026-12-03T05:00:00.000Z', event: 'capture', id: '5.d-1', path: 'main', build: '0.33.17' }),
-      JSON.stringify({ at: '2026-12-03T05:00:01.000Z', event: 'beacon', stage: 'accepted', id: '5.d-1', build: '0.33.17' }),
-      JSON.stringify({ at: '2026-12-03T05:00:02.000Z', event: 'beacon', stage: 'ignored', reason: 'dismissed', id: '5.d-1', build: '0.33.18' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'capture', id: '5.d-1', path: 'main', build: '0.33.17' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'accepted', id: '5.d-1', build: '0.33.17' }),
+      JSON.stringify({ at: new Date().toISOString(), event: 'beacon', stage: 'ignored', reason: 'dismissed', id: '5.d-1', build: '0.33.18' }),
     ].join('\n') + '\n', 'utf8')
     const run = (log) => spawnSync(process.execPath, [fileURLToPath(new URL('../dev/probes/funnel.mjs', import.meta.url)), '--check', '--allow-empty'], {
       env: { ...process.env, DSH_COMPOSER_QUILL_LOG: log },
@@ -6374,6 +6373,32 @@ group('client: the id rides along, and an ignored suggestion is visible in the l
     // A new showing starts over.
     ghost.noteSuggestionId('n.abc-3', '好', '好，你先跑安装器')
     assert.equal(ghost.followed('好，你先跑安装器'), true)
+  })
+
+  check('attachment changes isolate stored proposals and empty answers', () => {
+    api.saveSuggestion('s', 'next', '', ['image A'], '', 'full', 'image-a')
+    assert.equal(api.loadSuggestion('s', 'next', ''), null)
+    assert.equal(api.loadSuggestion('s', 'next', '', 'image-b'), null)
+    api.markNoSuggestion('s', 'next', '', 'image-b')
+    assert.deepEqual(api.loadSuggestion('s', 'next', '', 'image-a'), ['image A'])
+    assert.equal(api.saidNothing('s', 'next', '', 'image-a'), false)
+  })
+
+  check('echo rejection clears streamed text and followed IDs survive replacement', () => {
+    const ghost = api.createGhostStore()
+    const r = ghost.newRequest('s', 'abc', '')
+    ghost.streamStart(r, 'compose')
+    ghost.streamDelta('echo', r)
+    ghost.streamDone({ reason: 'echo' }, r)
+    assert.deepEqual(ghost.getSnapshot().items, [])
+    ghost.noteSuggestionId('first', 'abc', 'abcde')
+    ghost.noteSuggestionId('second', 'abcd', 'abcdef')
+    assert.equal(ghost.followed('abcde'), true)
+    assert.equal(ghost.followedSuggestionId(), 'first')
+    assert.equal(ghost.followed('abcdef'), true)
+    assert.equal(ghost.followedSuggestionId(), 'second')
+    ghost.clear()
+    assert.equal(ghost.takePendingTurn(), null)
   })
 
   check('a tail counts as followed even after the ghost repainted past it', () => {
@@ -7126,6 +7151,14 @@ check('the manifest admits the runtimes we test and refuses 0.3 prereleases', ()
 // registered and before the summary prints, because it must not itself be a
 // `check()`: it would change the number it verifies.
 // A filtered run cannot speak for the whole suite: only part of it ran.
+await checkAsync('long-draft transports and funnel date regressions', async () => {
+  execFileSync(process.execPath, [fileURLToPath(new URL('./transport-regression.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'] })
+})
+
+await checkAsync('usage ledger merges processes and persists reset across restart', async () => {
+  execFileSync(process.execPath, [fileURLToPath(new URL('./ledger-regression.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'] })
+})
+
 if (filterArg === undefined) {
   const readDoc = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
   const scenarioText = readDoc('dev/verify/verify_daily.py')
@@ -7580,7 +7613,7 @@ check('a suggestion that only repeats a line of the conversation is not shown', 
   assert.equal(repeatsConversation('好', events), false, 'a short word may legitimately repeat')
 })
 
-checkAsync('the host closes an echoed reply instead of painting it', async () => {
+await checkAsync('the host closes an echoed reply instead of painting it', async () => {
   const { produceCompose } = host.__test
   const echoed = '你的建议太长了，请简短一点'
   const events = [
@@ -7615,6 +7648,9 @@ checkAsync('the host closes an echoed reply instead of painting it', async () =>
   const done = sent.find((item) => item.event === 'done')
   assert.ok(done && done.data.reason === 'echo', `the stream must end with reason echo, saw ${JSON.stringify(done?.data)}`)
 })
+
+const elapsed = slow.reduce((total, entry) => total + entry.ms, 0)
+const worst = [...slow].sort((left, right) => right.ms - left.ms).slice(0, 3)
 
 const summary = [
   '',

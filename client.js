@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.33.23'
+    const BUILD = '0.33.24'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -1243,6 +1243,7 @@ const COVERED_DEBOUNCE_MS = 1200
       // still typing the previous tail, so comparing only against the newest tail
       // never matches — 86 showings and zero `followed` rows on a real machine.
       let shownPaints = []
+      let followedId = ''
       // Every request gets a number, and every write has to quote it. Two keystrokes
       // and two answers used to be distinguishable only by draft text, which is the
       // same string in all the interesting races.
@@ -1322,6 +1323,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // branch saw, typing over): the turn window must not add a second row.
           cancelPendingTurn()
           outcomeTaken = true
+          shownPaints = []
           ignoredStreak += 1
           recomputeSuppress()
           return ignoredStreak
@@ -1331,6 +1333,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // Accepting resolves the showing: nothing left for the turn window to say.
           cancelPendingTurn()
           outcomeTaken = true
+          shownPaints = []
           ignoredStreak = 0
           recomputeSuppress()
         },
@@ -1458,7 +1461,7 @@ const COVERED_DEBOUNCE_MS = 1200
           controllerId = null
           const current = store.getSnapshot()
           const items = usableItems(current.items)
-          const unchanged = meta !== null && typeof meta === 'object' && meta.reason === 'unchanged'
+          const unchanged = meta !== null && typeof meta === 'object' && (meta.reason === 'unchanged' || meta.reason === 'echo')
           // An error for this draft outranks a later "nothing to add": the user asked
           // once, it failed, and a quiet empty answer must not erase that fact.
           if (unchanged && current.phase === 'error') return
@@ -1492,7 +1495,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // The id is the join key: a showing that was cleared is worth reporting even
           // when the draft it was written for is already gone (the Host empties the
           // composer first, and the store has no draft to remember by then).
-          if (shownId !== '' && !outcomeTaken) {
+          if (shownId !== '' && !outcomeTaken && !shownResolved) {
             armPendingTurn({ id: shownId, draft: shownDraft, at: Date.now() })
           }
           acc = ''
@@ -1581,22 +1584,26 @@ const COVERED_DEBOUNCE_MS = 1200
           // A restored suggestion can arrive for the empty draft right after a send;
           // that is not a new showing, so it must not close the turn-started window.
           if (typeof draft === 'string' && draft !== '') cancelPendingTurn()
-          if (typeof draft === 'string' && draft !== '') outcomeTaken = false
           const nextId = typeof id === 'string' ? id : ''
-          if (nextId !== shownId) shownPaints = []
+          if (nextId !== shownId) {
+            shownPaints = shownPaints.filter((paint) => typeof draft === 'string' && draft !== '' && draft.startsWith(paint.draft))
+            outcomeTaken = false
+            shownResolved = false
+          }
           shownId = nextId
           shownDraft = typeof draft === 'string' ? draft : ''
           const full = typeof text === 'string' ? text : ''
           const tail = shownDraft !== '' && full.startsWith(shownDraft) ? full.slice(shownDraft.length) : full
           if (tail.trimEnd() !== '') {
-            const key = `${shownDraft}\u0000${tail}`
+            const key = `${nextId}\u0000${shownDraft}\u0000${tail}`
             if (!shownPaints.some((paint) => paint.key === key)) {
-              shownPaints.push({ key, draft: shownDraft, tail })
+              shownPaints.push({ id: nextId, key, draft: shownDraft, tail })
               if (shownPaints.length > 8) shownPaints.shift()
             }
           }
-          shownResolved = false
         },
+        followedSuggestionId: () => followedId,
+        outcomeClaimed: () => shownResolved || outcomeTaken,
         suggestionId: () => shownId,
         /** The showing a clear just took off screen, once, if it is recent. */
         takePendingTurn: (maxAgeMs = 1500) => {
@@ -1622,7 +1629,7 @@ const COVERED_DEBOUNCE_MS = 1200
         // typed over. Without this bucket it counts as silence, mixed in with closed
         // windows and reloads.
         typedOver: (text) => {
-          if (shownResolved || shownDraft === '') return false
+          if (outcomeTaken || shownResolved || shownDraft === '') return false
           const now = String(text ?? '')
           // Emptying the box is the send path, not typing over: leave the showing for
           // the turn-started window to explain.
@@ -1631,22 +1638,27 @@ const COVERED_DEBOUNCE_MS = 1200
           // apply, so nothing is resolved yet.
           if (now.startsWith(shownDraft)) return false
           shownResolved = true
+          shownPaints = []
           return true
         },
         // True at most once per showing: the draft now ends with the tail that was
         // suggested, and the user got there without Tab.
         followed: (text) => {
-          if (shownResolved || shownPaints.length === 0) return false
+          if (shownPaints.length === 0) return false
           const now = String(text ?? '').trimEnd()
           // A follow is "the draft grew into what we proposed", not "it still ends
           // with the newest tail": by the time a tail is finished the ghost has
           // usually been replaced by a proposal for the longer draft.
-          const hit = shownPaints.some((paint) => {
+          const hit = [...shownPaints].reverse().find((paint) => {
+            if (paint.id === shownId && (shownResolved || outcomeTaken)) return false
             const target = `${paint.draft}${paint.tail}`.trimEnd()
             return target !== '' && now.length > paint.draft.trimEnd().length && now.startsWith(target)
           })
-          if (hit) shownResolved = true
-          return hit
+          if (!hit) return false
+          followedId = hit.id
+          shownPaints = shownPaints.filter((paint) => paint.id !== hit.id)
+          if (hit.id === shownId) shownResolved = true
+          return true
         },
       }
     }
@@ -1873,15 +1885,15 @@ const COVERED_DEBOUNCE_MS = 1200
       return `restored-${draftHash(draft)}-${seq}`
     }
 
-    function suggestionKey(sessionId, kind, draft, epoch = 0) {
-      return `${sessionId ?? ''}|${kind}|#${draftHash(draft)}|${epoch}|${configScope()}`
+    function suggestionKey(sessionId, kind, draft, epoch = 0, attachmentKey = '') {
+      return `${sessionId ?? ''}|${kind}|#${draftHash(draft)}|${epoch}|${configScope()}|attachments=${attachmentKey}`
     }
 
-    function saveSuggestion(sessionId, kind, draft, items, version = '', mode = '') {
+    function saveSuggestion(sessionId, kind, draft, items, version = '', mode = '', attachmentKey = '') {
       if (sessionId === null || !Array.isArray(items) || items.length === 0) return
       const map = readSuggestions()
-      delete map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId))]
-      map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId))] = {
+      delete map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)]
+      map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)] = {
         items,
         at: Date.now(),
         version: String(version ?? ''),
@@ -1906,10 +1918,11 @@ const COVERED_DEBOUNCE_MS = 1200
      * the record is kept under the current turn so the next turn can still be
      * asked afresh, and a real answer clears it again (see saveSuggestion).
      */
-    function markNoSuggestion(sessionId, kind, draft) {
+    function markNoSuggestion(sessionId, kind, draft, attachmentKey = '') {
       if (sessionId === null) return
       const map = readSuggestions()
-      map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId))] = {
+      delete map[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)]
+      map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)] = {
         items: [],
         at: Date.now(),
         version: '',
@@ -1919,16 +1932,16 @@ const COVERED_DEBOUNCE_MS = 1200
       writeSuggestions(map)
     }
 
-    function saidNothing(sessionId, kind, draft) {
+    function saidNothing(sessionId, kind, draft, attachmentKey = '') {
       if (sessionId === null) return false
       const map = readSuggestions()
-      const entry = map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId))]
+      const entry = map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)]
       return entry !== undefined && entry.build === BUILD_TAG
     }
 
-    function loadSuggestion(sessionId, kind, draft) {
+    function loadSuggestion(sessionId, kind, draft, attachmentKey = '') {
       if (sessionId === null) return null
-      const entry = readSuggestions()[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId))]
+      const entry = readSuggestions()[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)]
       if (entry === null || typeof entry !== 'object' || !Array.isArray(entry.items)) return null
       // A suggestion written by another build was written by other rules: the
       // prompt, the trimming and the shape of a candidate all change between
@@ -3693,6 +3706,7 @@ const COVERED_DEBOUNCE_MS = 1200
             final: (data) => {
               bump()
               flush()
+              if (ghost.getSnapshot().request !== request) return
               if (typeof data?.id !== 'undefined') ghost.noteSuggestionId(data.id, live.draft, data?.text)
               if (typeof data?.text === 'string') ghost.streamFinal(data.text, data?.mode, request)
               if (ghost.takeSuppressed?.() === true) report('suppressed', { sessionId: live.sessionId, detail: 'rewrite' })
@@ -3704,9 +3718,9 @@ const COVERED_DEBOUNCE_MS = 1200
               // Most compose suggestions arrive over SSE: persist them too, or
               // only the JSON fallback would ever be reused.
               const settled = ghost.getSnapshot()
-              if (settled.kind === 'compose' && settled.items.length > 0) {
+              if (settled.request === request && settled.kind === 'compose' && settled.items.length > 0) {
                 const settledDraft = settled.request !== null && settled.request !== undefined ? settled.request.draft : ''
-                saveSuggestion(settled.sessionId, 'compose', settledDraft, settled.items, `${historyRef.current.items.length}`, settled.mode)
+                saveSuggestion(settled.sessionId, 'compose', settledDraft, settled.items, `${historyRef.current.items.length}`, settled.mode, live.attachmentKey)
               }
             },
             error: (data) => {
@@ -3716,8 +3730,10 @@ const COVERED_DEBOUNCE_MS = 1200
             },
             json: (body) => {
               const items = rebaseItems(typeof body?.text === 'string' && body.text !== '' ? [body.text] : [], draftNow)
+              if (active.signal.aborted || ghost.getSnapshot().request !== request) return
+              ghost.noteSuggestionId(body?.id, draftNow, body?.text)
               ghost.settle(request, active, 'compose', items)
-              saveSuggestion(live.sessionId, 'compose', draftNow, items, `${historyRef.current.items.length}`, typeof body?.mode === 'string' ? body.mode : '')
+              saveSuggestion(live.sessionId, 'compose', draftNow, items, `${historyRef.current.items.length}`, typeof body?.mode === 'string' ? body.mode : '', live.attachmentKey)
             },
           }).catch((error) => {
             if (active.signal.aborted) return
@@ -3764,12 +3780,11 @@ const COVERED_DEBOUNCE_MS = 1200
             if (mode === 'next' && items.length === 0) {
               // Remember that this question has no answer: the next mount must not
               // resurrect an older line from storage.
-              clearSessionSuggestions(live.sessionId)
-              markNoSuggestion(live.sessionId, kind, draftNow)
+              markNoSuggestion(live.sessionId, kind, draftNow, live.attachmentKey)
             }
             ghost.noteSuggestionId(body?.id, live.draft, body?.text)
             ghost.settle(request, active, kind, items)
-            saveSuggestion(live.sessionId, kind, draftNow, items, `${historyRef.current.items.length}`, kind === 'next' ? 'full' : '')
+            saveSuggestion(live.sessionId, kind, draftNow, items, `${historyRef.current.items.length}`, kind === 'next' ? 'full' : '', live.attachmentKey)
           }, (error) => {
             if (active.signal.aborted) return
             if (error?.status === 409) {
@@ -3955,8 +3970,9 @@ const COVERED_DEBOUNCE_MS = 1200
             // Session switch: the previous one's ignored streak must not silence
             // rewrites here (measured: one Esc in Session A kept rewrites off in B).
             ghost.resetStreak()
-            if (hydrateStored('next', '')) return
-            if (!running && sessionId !== null && nextEnabled && draftEmpty && settings.mode !== 'manual') request('next', '', true)
+            if (!running && sessionId !== null && nextEnabled && draftEmpty && settings.mode !== 'manual') {
+              if (!hydrateStored('next', '')) request('next', '', true)
+            }
             return
           }
           // No Session-switch branch lives here: this host builds a new dock for every
@@ -4107,10 +4123,8 @@ const COVERED_DEBOUNCE_MS = 1200
             report('covered', { sessionId, draftLength: draft.length, detail: 'prefix-extension' })
           }
           if (!covered) sendDock({ type: 'not-covered' })
-          // A stored answer for this exact draft is better than a fresh call — but
-          // only when nothing is attached: suggestions saved earlier carry no
-          // attachment context, and replaying one would hide the picture again.
-          if (attachmentKey === '' && hydrateStored('compose', draft)) return
+          // Reuse the stored answer only for this draft and attachment set.
+          if (hydrateStored('compose', draft)) return
           request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : undefined)
           // eslint-disable-next-line react-hooks/exhaustive-deps
         }, [draft, attachmentKey, composeEnabled, sessionId, running])
@@ -4143,7 +4157,7 @@ const COVERED_DEBOUNCE_MS = 1200
 // --- dock.js — concatenated into client.js by dev/tools/build-client.mjs ---
     function GhostDock(props) {
       const { session, input, inputActions, t, attachments } = props
-      const ghost = props.ghost ?? idleGhost()
+      const [ghost] = React.useState(() => props.ghost ?? createGhostStore())
       const config = props.config ?? defaultConfig()
       const settings = React.useSyncExternalStore(config.subscribe, config.getSnapshot)
       const nextEnabled = settings.nextEnabled === true
@@ -4172,17 +4186,15 @@ const COVERED_DEBOUNCE_MS = 1200
       const restoredSeq = React.useRef(0)
       const hydrateStored = (kind, forDraft) => {
         if (!enabled || sessionId === null) return false
-        // A saved suggestion was written without the composer's attachments: with
-        // something attached it would answer an older question.
-        if (kind === 'next' && (latest.current.attachmentKey ?? '') !== '') return false
+        const attachmentKey = latest.current.attachmentKey ?? ''
         // The Host has the last word: once it says this Session has nothing to
         // open with, storage must not hand an older line back.
-        if (kind === 'next' && forDraft === '' && saidNothing(sessionId, kind, forDraft)) return false
-        const marker = `${kind}|${forDraft}`
+        if (kind === 'next' && forDraft === '' && saidNothing(sessionId, kind, forDraft, attachmentKey)) return false
+        const marker = `${kind}|${forDraft}|${attachmentKey}`
         if (hydratedFor.current === marker) return false
-        const items = loadSuggestion(sessionId, kind, forDraft)
+        const items = loadSuggestion(sessionId, kind, forDraft, attachmentKey)
         if (items === null || items.length === 0) return false
-        const shown = ghost.hydrate(ghost.newRequest(sessionId, forDraft, ''), kind, items)
+        const shown = ghost.hydrate(ghost.newRequest(sessionId, forDraft, attachmentKey), kind, items)
         // Only a suggestion that reached the screen may claim the marker: a
         // rejected hydrate (live result, in-flight request) must stay retryable.
         if (shown) {
@@ -4261,7 +4273,9 @@ const COVERED_DEBOUNCE_MS = 1200
         const shown = learnedShown.current
         if (shown !== null && shown.consumed === true) return
         if (ghost.followed?.(draft) !== true) return
-        report('followed', { sessionId: latest.current.sessionId ?? sessionId, id: ghost.suggestionId() })
+        const id = ghost.followedSuggestionId()
+        if (shown !== null && id === ghost.suggestionId()) shown.consumed = true
+        report('followed', { sessionId: latest.current.sessionId ?? sessionId, id })
       }, [draft])
 
       /**
@@ -4293,8 +4307,9 @@ const COVERED_DEBOUNCE_MS = 1200
           // counters. It still counts as consumed — a later dismissal must not score it.
           if (options?.silent !== true) {
             recordOutcome(shown.features, false)
+            const claimed = ghost.outcomeClaimed()
             ghost.noteIgnored()
-            if (latest.current.capture === true && typeof report === 'function') {
+            if (!claimed && latest.current.capture === true && typeof report === 'function') {
               report('ignored', { sessionId: latest.current.sessionId ?? sessionId, id: ghost.suggestionId(), reason: options?.reason ?? 'dismissed' })
             }
           }
@@ -4476,12 +4491,13 @@ const COVERED_DEBOUNCE_MS = 1200
             // would credit a candidate the user never took. Earning rewrites back is
             // not scoring — the user accepted something, so suppression ends either way.
             if (learningMatches(shown, latest.current)) recordOutcome(shown.features, true)
+            const claimed = ghost.outcomeClaimed()
             ghost.noteAccepted()
             // The join key for capture: the Host wrote (sessionId, draftHash) when it
             // offered this suggestion, so an accepted row is the same pair coming
             // back. Only when capture is on — otherwise it is a log line nobody asked
             // for.
-            if (live.capture === true && typeof report === 'function' && typeof live.sessionId === 'string' && live.sessionId !== '') {
+            if (!claimed && live.capture === true && typeof report === 'function' && typeof live.sessionId === 'string' && live.sessionId !== '') {
               report('accepted', { sessionId: live.sessionId, id: ghost.suggestionId(), draftHash: draftHash(live.draft), path })
             }
             // Acceptance is a product metric, not a capture record: it is reported on
@@ -4537,7 +4553,7 @@ const COVERED_DEBOUNCE_MS = 1200
         }
         if (!proposalIsTail) {
           // A rewrite replaces the whole draft.
-          const done = typeof inputActions?.setDraft === 'function' && (inputActions.setDraft(proposal), true)
+          const done = typeof inputActions?.setDraft === 'function' && inputActions.setDraft(proposal) !== false
           return done ? afterInsert(proposal, 'setDraft') : false
         }
         // Tab inserts exactly what the ghost shows: the remainder measured against the
@@ -5472,7 +5488,6 @@ const COVERED_DEBOUNCE_MS = 1200
       }
       ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'composer-quill: dictionaries')
 
-      const ghost = createGhostStore()
       const config = createConfigStore()
 
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
@@ -5480,7 +5495,7 @@ const COVERED_DEBOUNCE_MS = 1200
         id: 'composer-quill',
         order: 11,
         locale: NS,
-        inject: () => ({ ghost, config, attachments: attachmentPort(ctx) }),
+        inject: () => ({ config, attachments: attachmentPort(ctx) }),
       }, GhostDockEntry))
 
       // Its own section in the Settings nav, not an item inside General: the card has
@@ -5501,9 +5516,7 @@ const COVERED_DEBOUNCE_MS = 1200
         locale: NS,
       }, GhostSettingsIcon))
 
-      return () => {
-        ghost.clear()
-      }
+      return () => {}
     }
 
     report('module', { detail: String((window.location && window.location.pathname) || '') })

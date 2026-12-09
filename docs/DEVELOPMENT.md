@@ -1,6 +1,6 @@
 # 开发与验证
 
-> 适用版本：0.33.23 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
+> 适用版本：0.33.24 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
 
 
 ## 1. 目录结构
@@ -110,7 +110,7 @@ npm run test:log -- 1             # 汇总最近 1 小时的诊断日志
 PROTOCOL 的退避阶梯、client 片段数，以及 `docs/*.md` 里的链接是否还能解析；还会核对**接口**：
 文档里出现的每个 `npm run x` 必须真的是脚本、写在某条探针命令后面的每个 `--flag` 必须真被那个脚本解析、
 `config.set({ key })` 的 key 必须在 `DEFAULT_CONFIG` 里（拼错就是静默无效）、每个配置项都必须在设置面板里有控件。
-任一处与代码不符就判失败。330 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
+任一处与代码不符就判失败。334 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
 
 - **host: pure helpers** — 解析器、`transcriptOf`、`sessionDigest`、语言闸、输入清洗、缓存开关
 - **host: compose prompt / one question for both transports** — `composePlan()` 的判定；同一个草稿走 SSE 与走 JSON 时系统提示词、用户提示词、`maxTokens`、`reasoningEffort` 必须逐字相同；JSON 重试并入正在跑的流
@@ -241,8 +241,9 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 | `compose-rejected` | 一次 `REWRITE:` 被解析闸门挡下：`reason` 目前只有 `rewrite-restates-draft`，另带 `kind`（`marks` / `swap` / `clause`）与 `similarity`。它和「模型没话说」（`stream-end` 的 `status: unchanged`）是两件事，混在一起就无法判断该改提示词还是改闸门 |
 | `first-delta` | 首字到达，拆成 `queueMs`（请求进来到调模型）与 `modelMs`（调模型到首字）；`late: true` 表示这条请求早已收尾，首字属于仍在跑的模型调用，不能计入等待 |
 | `result` | 非流式（下一句）结果 |
-| `usage-ledger-kept` | 用量账本更新时盘上那份更新，顺手把内存里的记录合并进盘（否则刚记的几次调用会被下一次读盘覆盖） |
-| `usage-store-reset` | 用量被清零，带清零前后条数与磁盘回写是否成功 |
+| `usage-flush-failed` | 用量写盘失败，待写入的增量保留到下次重试。 |
+| `usage-load-failed` | 读取或迁移用量账本失败，错误类别见 `code`。 |
+| `usage-migration-skipped` | 跳过无法读取的旧用量文件，从可读取的账本恢复用量。 |
 | `cancelled` | 请求被取消（客户端断开或新请求顶替） |
 | `compose-abandoned` | 最后一个等待者走了，模型调用被停掉，不再为一个没人接收的答案计费 |
 | `error` / `compose-stream-error` | 失败（含状态码与被遮蔽前的消息） |

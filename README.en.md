@@ -90,6 +90,8 @@ Next message and completion are independent switches; turn one off to keep only 
 
 **Why not raise thinking**: completion is a short-text, low-latency job. Deep thinking buys little there while making every suggestion slower and dearer; only a genuinely tangled whole-draft rewrite might benefit.
 
+For drafts over 6,000 characters, the model reads the last 6,000 characters. Accepting a suggestion preserves the preceding text. In a split view, each composer runs its own completion requests.
+
 **Usage**: the panel shows today's and lifetime call counts, input and output tokens, and a cost converted to CNY, with a reset for the lifetime totals. Amounts are booked at the peak or off-peak price in force *when the call happened* (peak is UTC weekdays 01:00–04:00 and 06:00–10:00). The ledger is `<profile>/composer-quill-usage.json`, numbers only.
 
 **Acceptance feedback**: accepting, dismissing, and sending without either are all counted, and reorder the next-message candidates.
@@ -119,9 +121,9 @@ Details in [Architecture](docs/ARCHITECTURE.md) and [Protocol](docs/PROTOCOL.md)
 
 ## Tests
 
-330 unit checks and 97 browser scenarios, both in CI. The scenarios cover the real rhythms: fast typing, pausing for a suggestion, cancelling, switching Sessions, long-text layout.
+334 unit checks and 97 browser scenarios, both in CI. The scenarios cover the real rhythms: fast typing, pausing for a suggestion, cancelling, switching Sessions, long-text layout.
 ```bash
-npm test                          # 330 offline unit checks (including client.js freshness)
+npm test                          # 334 offline unit checks (including client.js freshness)
 npm run test:ui                   # 97 browser scenarios (bundled simulator)
 npm test -- --filter=transcript   # run one behaviour
 npm test -- --list                # list every case
