@@ -3,7 +3,7 @@
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.33.28'
+    const BUILD = '0.33.29'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -70,6 +70,13 @@ const COVERED_DEBOUNCE_MS = 1200
       'hint.complete': '按 {key} 补全',
       'hint.replace': '按 {key} 采用改写',
       'hint.pending': '补写中…',
+      'hint.idle.blank': '输入草稿后可补写',
+      'hint.idle.edit': '继续编辑可获取补写',
+      'hint.idle.manual': '按 {key} 请求建议',
+      'hint.idle.manualBlank': '输入草稿后按 {key} 补写',
+      'hint.idle.next': '回合结束后可查看下一句',
+      'hint.idle.nextDraft': '下一句建议显示在空输入框',
+      'hint.idle.running': '等待当前回复完成',
       'hint.error': '建议失败',
       'hint.empty': '已补写 · 无待改项',
       'hint.accepted': '已采纳',
@@ -157,6 +164,13 @@ const COVERED_DEBOUNCE_MS = 1200
       'hint.complete': 'Press {key} to complete',
       'hint.replace': 'Press {key} to use the rewrite',
       'hint.pending': 'Composing…',
+      'hint.idle.blank': 'Start a draft to get a completion',
+      'hint.idle.edit': 'Keep editing to get a completion',
+      'hint.idle.manual': 'Press {key} to request a suggestion',
+      'hint.idle.manualBlank': 'Start a draft, then press {key}',
+      'hint.idle.next': 'Get a follow-up suggestion after a turn',
+      'hint.idle.nextDraft': 'Follow-up suggestions appear in an empty composer',
+      'hint.idle.running': 'Waiting for the current reply to finish',
       'hint.error': 'Suggestion failed',
       'hint.empty': 'Nothing to change',
       'hint.accepted': 'Applied',

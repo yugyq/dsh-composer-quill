@@ -23,7 +23,7 @@ After installation or an update, quit DSH fully and reopen it. Model-backed sugg
 | Ask a follow-up | An empty composer can offer candidates after a turn ends or when you return to a session with conversation history. | Puts your chosen candidate into the empty draft. |
 | Complete from history | Start typing the opening of an earlier message you sent in the current session. | Appends the remaining text from history without calling a model. |
 
-Loading, suggestions, retry, and undo share the composer header. A blank new session stays quiet, and you can get a completion once you have a draft. Press Tab or click the action on the right to accept, then choose **Undo** to restore the original draft. You send the message yourself. [More screenshots](docs/DETAIL.md#界面预览)
+The composer header keeps its place and explains how to get a suggestion when idle. Loading, suggestions, retry, and undo appear in the same spot. Press Tab or click the action on the right to accept, then choose **Undo** to restore the original draft. You send the message yourself. [More screenshots](docs/DETAIL.md#界面预览)
 
 | Key | Effect |
 | --- | --- |

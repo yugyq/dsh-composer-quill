@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.33.28'
+    const BUILD = '0.33.29'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -96,6 +96,13 @@ const COVERED_DEBOUNCE_MS = 1200
       'hint.complete': '按 {key} 补全',
       'hint.replace': '按 {key} 采用改写',
       'hint.pending': '补写中…',
+      'hint.idle.blank': '输入草稿后可补写',
+      'hint.idle.edit': '继续编辑可获取补写',
+      'hint.idle.manual': '按 {key} 请求建议',
+      'hint.idle.manualBlank': '输入草稿后按 {key} 补写',
+      'hint.idle.next': '回合结束后可查看下一句',
+      'hint.idle.nextDraft': '下一句建议显示在空输入框',
+      'hint.idle.running': '等待当前回复完成',
       'hint.error': '建议失败',
       'hint.empty': '已补写 · 无待改项',
       'hint.accepted': '已采纳',
@@ -183,6 +190,13 @@ const COVERED_DEBOUNCE_MS = 1200
       'hint.complete': 'Press {key} to complete',
       'hint.replace': 'Press {key} to use the rewrite',
       'hint.pending': 'Composing…',
+      'hint.idle.blank': 'Start a draft to get a completion',
+      'hint.idle.edit': 'Keep editing to get a completion',
+      'hint.idle.manual': 'Press {key} to request a suggestion',
+      'hint.idle.manualBlank': 'Start a draft, then press {key}',
+      'hint.idle.next': 'Get a follow-up suggestion after a turn',
+      'hint.idle.nextDraft': 'Follow-up suggestions appear in an empty composer',
+      'hint.idle.running': 'Waiting for the current reply to finish',
       'hint.error': 'Suggestion failed',
       'hint.empty': 'Nothing to change',
       'hint.accepted': 'Applied',
@@ -3132,11 +3146,11 @@ const COVERED_DEBOUNCE_MS = 1200
       return offset
     }
 
-    function useDockAlignment(dockRef, sessionId, enabled, showFrame) {
+    function useDockAlignment(dockRef, sessionId, enabled) {
       React.useLayoutEffect(() => {
         const row = dockRef.current
         if (row === null || typeof ResizeObserver !== 'function') return undefined
-        const frame = showFrame ? row.querySelector('[data-composer-quill="dock-frame"]') : null
+        const frame = row.querySelector('[data-composer-quill="dock-frame"]')
         let editor = null
         let parent = null
         let card = null
@@ -3207,7 +3221,7 @@ const COVERED_DEBOUNCE_MS = 1200
           window.removeEventListener('resize', update)
           window.removeEventListener('focusin', update)
         }
-      }, [dockRef, sessionId, enabled, showFrame])
+      }, [dockRef, sessionId, enabled])
     }
 
     /** Composer-dock entry. */
@@ -3231,6 +3245,12 @@ const COVERED_DEBOUNCE_MS = 1200
         // on the right is a pointer target. Keyboard activation still uses the button.
         const buttonStyle = { ...chipStyle, display: 'flex', width: '100%', gap: '8px', textAlign: 'start', pointerEvents: 'none' }
         const headerStyle = { position: 'relative', top: 'var(--quill-dock-header-top, 0px)', zIndex: 2 }
+        if (kind === 'idle') {
+          return h('span', {
+            'data-composer-quill': 'dock-idle',
+            style: { ...chipStyle, ...headerStyle, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', pointerEvents: 'none' },
+          }, input.idleHint)
+        }
         if (kind === 'pending') {
           return h('span', {
             'data-composer-quill': 'dock-pending',
@@ -4298,10 +4318,6 @@ const COVERED_DEBOUNCE_MS = 1200
 // --- dock.js — concatenated into client.js by dev/tools/build-client.mjs ---
     const dockFrameStyles = `
       [data-composer-quill-joined] { border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }
-      @media (prefers-reduced-motion: no-preference) {
-        [data-composer-quill-joining] { animation: quill-dock-enter 150ms ease-out; }
-        @keyframes quill-dock-enter { from { opacity: .45; } to { opacity: 1; } }
-      }
     `
 
     function GhostDock(props) {
@@ -4896,8 +4912,6 @@ const COVERED_DEBOUNCE_MS = 1200
         && typeof state.items[0] === 'string'
         ? state.items[0]
         : ''
-      // The row is always mounted: right after DSH starts the Session identity
-      // can still be missing, and a plugin that hides itself looks broken.
       // Why is nothing on screen? One line per decided state, so a silent UI has
       // a record of the exact inputs that produced it.
       // Suppression is invisible otherwise: a rewrite that never appears looks exactly
@@ -4925,13 +4939,25 @@ const COVERED_DEBOUNCE_MS = 1200
         pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyRequest !== expiredEmptyRequest,
         undo: !running && undoOffer !== null, suggestion: statusText,
       })
-      const showFrame = kind !== 'idle'
-      useDockAlignment(dockRef, sessionId, enabled, showFrame)
+      useDockAlignment(dockRef, sessionId, enabled)
       if (!enabled) return null
       const position = nextActive && items.length > 1
         ? t('hint.position').replace('{index}', String(state.index + 1)).replace('{total}', String(items.length))
         : ''
       const activeKeys = settings.keys ?? DEFAULT_KEYS
+      let idleHint = ''
+      if (kind === 'idle') {
+        if (running) idleHint = t('hint.idle.running')
+        else if (settings.mode === 'manual' && (draftEmpty ? nextEnabled : composeEnabled)) {
+          idleHint = t('hint.idle.manual').replace('{key}', () => activeKeys.manual)
+        } else if (settings.mode === 'manual' && composeEnabled) {
+          idleHint = t('hint.idle.manualBlank').replace('{key}', () => activeKeys.manual)
+        } else if (composeEnabled) {
+          idleHint = t(draftEmpty ? 'hint.idle.blank' : 'hint.idle.edit')
+        } else {
+          idleHint = t(draftEmpty ? 'hint.idle.next' : 'hint.idle.nextDraft')
+        }
+      }
       const chipStyle = {
         display: 'inline-flex',
         alignItems: 'center',
@@ -4948,7 +4974,6 @@ const COVERED_DEBOUNCE_MS = 1200
       return h(React.Fragment, null,
         h('div', {
           'data-composer-quill': 'dock',
-          'data-composer-quill-joining': showFrame ? '' : undefined,
           // Which Session this dock speaks for. The layer uses it to find the
           // composer it belongs to instead of the first one in the document.
           'data-session': sessionId === null || sessionId === undefined ? '' : String(sessionId),
@@ -4961,15 +4986,15 @@ const COVERED_DEBOUNCE_MS = 1200
             padding: '0 var(--quill-dock-right, 12px) 0 var(--quill-dock-left, 12px)',
             minHeight: '32px',
           },
-        }, showFrame ? h('span', {
+        }, h('span', {
           'aria-hidden': true,
           'data-composer-quill': 'dock-frame',
           style: {
             position: 'absolute', top: 0, zIndex: 1, display: 'none', pointerEvents: 'none',
             boxSizing: 'border-box', border: '1px solid transparent',
           },
-        }) : null, renderStatusChip({ kind, t, hintKey, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: acceptRef.current, onUndo: () => undo(), onRetry: () => retry() })),
-        showFrame ? h('style', null, dockFrameStyles) : null,
+        }), renderStatusChip({ kind, t, hintKey, idleHint, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: acceptRef.current, onUndo: () => undo(), onRetry: () => retry() })),
+        h('style', null, dockFrameStyles),
         h('span', {
           role: 'status',
           'aria-live': 'polite',
@@ -5664,7 +5689,7 @@ const COVERED_DEBOUNCE_MS = 1200
     async function apply(ctx) {
       // The beacon names the shape this bundle registers, so a reload can be told apart
       // from the previous build without guessing.
-      report('apply', { detail: JSON.stringify({ slots: Boolean(ctx.slots), locale: Boolean(ctx.locale), settings: 'settings.section', icon: Boolean(ctx.slots) }) })
+      report('apply', { detail: JSON.stringify({ slots: Boolean(ctx.slots), locale: Boolean(ctx.locale), settings: 'settings.section', icon: Boolean(ctx.slots), composerHeader: 'persistent' }) })
       // A Host release that renames or drops one of these must disable the feature,
       // not take the composer down with it: the plugin owns a slot row, not the page.
       if (ctx === null || typeof ctx !== 'object' || ctx.slots === undefined || ctx.locale === undefined) {

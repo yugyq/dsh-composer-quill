@@ -146,7 +146,46 @@ def smoke_after_restart(page, log, live_model):
     editor.wait_for()
     page.wait_for_timeout(1500)
     assert editor.inner_text() == ""
-    assert page.evaluate("window.quillSmokeStates.every(state => state.kind === 'idle' && state.frame === 0)")
+    persistent_header = any(row.get("stage") == "apply" and "persistent" in (row.get("detail") or "")
+                            for row in read_rows(log))
+    if persistent_header:
+        blank_frame = page.locator(f"{FRAME}:visible").element_handle(timeout=3000)
+        assert page.locator('[data-composer-quill="dock-idle"]:visible').inner_text().strip()
+        card = page.locator('[data-composer-card]:visible').first
+        y = card.bounding_box()["y"]
+        compose_requests = []
+
+        def note_compose(request):
+            if request.url.endswith("/composer-quill/predict") and request.method == "POST":
+                if request.post_data_json.get("mode") == "compose":
+                    compose_requests.append(request)
+
+        page.on("request", note_compose)
+        editor.focus()
+        cdp = page.context.new_cdp_session(page)
+        try:
+            cdp.send("Input.imeSetComposition", {"text": "a", "selectionStart": 1, "selectionEnd": 1})
+            page.wait_for_timeout(850)
+            assert editor.inner_text().replace("\u200b", "") == "a"
+            assert not compose_requests, "Preedit text triggered completion"
+            assert blank_frame.evaluate("el => el.isConnected") and abs(card.bounding_box()["y"] - y) <= 1
+            cdp.send("Input.insertText", {"text": "构建日志"})
+            editor_node = editor.element_handle()
+            page.wait_for_function("el => el.textContent.replace(/\u200b/g, '') === '构建日志'",
+                                   arg=editor_node, timeout=3000)
+            assert blank_frame.evaluate("el => el.isConnected")
+            page.keyboard.press("Control+a")
+            page.keyboard.press("Backspace")
+            page.wait_for_function("el => el.textContent.replace(/\u200b/g, '').trim() === ''",
+                                   arg=editor_node, timeout=3000)
+        finally:
+            cdp.detach()
+            page.remove_listener("request", note_compose)
+        print("PASS: Chromium IME preedit kept the header still and sent no completion request", flush=True)
+        first_state = page.evaluate("window.quillSmokeStates.length - 1")
+    else:
+        assert page.evaluate("window.quillSmokeStates.every(state => state.kind === 'idle' && state.frame === 0)")
+        first_state = 0
     print("PASS: opening a blank session left the composer idle", flush=True)
 
     if not live_model:
@@ -173,7 +212,9 @@ def smoke_after_restart(page, log, live_model):
         else:
             raise AssertionError("The host did not record Tab as shortcut adoption")
     assert frame.evaluate("el => el.isConnected") and abs(card.bounding_box()["y"] - y) <= 1
-    transitions = page.evaluate("window.quillSmokeStates")
+    transitions = page.evaluate("index => window.quillSmokeStates.slice(index)", first_state)
+    if persistent_header:
+        assert blank_frame.evaluate("el => el.isConnected")
     active = transitions[next(i for i, state in enumerate(transitions) if state["frame"]):]
     assert all(state["frame"] == active[0]["frame"] for state in active), transitions
     assert [state["kind"] for state in active][-2:] == ["suggestion", "undo"], transitions

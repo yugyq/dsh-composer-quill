@@ -47,11 +47,11 @@
       return offset
     }
 
-    function useDockAlignment(dockRef, sessionId, enabled, showFrame) {
+    function useDockAlignment(dockRef, sessionId, enabled) {
       React.useLayoutEffect(() => {
         const row = dockRef.current
         if (row === null || typeof ResizeObserver !== 'function') return undefined
-        const frame = showFrame ? row.querySelector('[data-composer-quill="dock-frame"]') : null
+        const frame = row.querySelector('[data-composer-quill="dock-frame"]')
         let editor = null
         let parent = null
         let card = null
@@ -122,7 +122,7 @@
           window.removeEventListener('resize', update)
           window.removeEventListener('focusin', update)
         }
-      }, [dockRef, sessionId, enabled, showFrame])
+      }, [dockRef, sessionId, enabled])
     }
 
     /** Composer-dock entry. */
@@ -146,6 +146,12 @@
         // on the right is a pointer target. Keyboard activation still uses the button.
         const buttonStyle = { ...chipStyle, display: 'flex', width: '100%', gap: '8px', textAlign: 'start', pointerEvents: 'none' }
         const headerStyle = { position: 'relative', top: 'var(--quill-dock-header-top, 0px)', zIndex: 2 }
+        if (kind === 'idle') {
+          return h('span', {
+            'data-composer-quill': 'dock-idle',
+            style: { ...chipStyle, ...headerStyle, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', pointerEvents: 'none' },
+          }, input.idleHint)
+        }
         if (kind === 'pending') {
           return h('span', {
             'data-composer-quill': 'dock-pending',

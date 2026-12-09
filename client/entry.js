@@ -10,7 +10,7 @@
     async function apply(ctx) {
       // The beacon names the shape this bundle registers, so a reload can be told apart
       // from the previous build without guessing.
-      report('apply', { detail: JSON.stringify({ slots: Boolean(ctx.slots), locale: Boolean(ctx.locale), settings: 'settings.section', icon: Boolean(ctx.slots) }) })
+      report('apply', { detail: JSON.stringify({ slots: Boolean(ctx.slots), locale: Boolean(ctx.locale), settings: 'settings.section', icon: Boolean(ctx.slots), composerHeader: 'persistent' }) })
       // A Host release that renames or drops one of these must disable the feature,
       // not take the composer down with it: the plugin owns a slot row, not the page.
       if (ctx === null || typeof ctx !== 'object' || ctx.slots === undefined || ctx.locale === undefined) {

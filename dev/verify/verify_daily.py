@@ -335,7 +335,27 @@ def main() -> int:
         base2_tail = (h("snapshot()")["text"] or {}).get("text", "")
         h("setComposeTiming({first: 1500, step: 120})")
         diverged = base2 + "★"  # 旧答案里没有这个字，草稿不再继续它
+        page.evaluate("""() => {
+            const dock = document.querySelector('[data-composer-quill="dock"]');
+            const frame = dock.querySelector('[data-composer-quill="dock-frame"]');
+            const card = document.querySelector('[data-composer-card]');
+            const probe = window.__quillFrameProbe = { running: true, samples: [] };
+            const measure = () => {
+                if (!probe.running) return;
+                probe.samples.push({
+                    sameFrame: frame !== null && frame.isConnected && card.hasAttribute('data-composer-quill-joined'),
+                    idleHint: Boolean(dock.querySelector('[data-composer-quill="dock-idle"]')?.textContent.trim())
+                        && dock.querySelector('button') === null,
+                    top: card.getBoundingClientRect().top,
+                });
+                requestAnimationFrame(measure);
+            };
+            measure();
+        }""")
         h("rec.start(40)")
+        # Lexical dispatches input before the host updates the dock's draft prop.
+        h(f"typeAhead({json.dumps(diverged)})")
+        page.wait_for_timeout(180)
         h(f"type({json.dumps(diverged)})")
         page.wait_for_timeout(600)
         during2 = h("rec.stop()")
@@ -348,10 +368,18 @@ def main() -> int:
             if settled2 == expected2:
                 break
             page.wait_for_timeout(100)
+        frames = page.evaluate("""() => {
+            window.__quillFrameProbe.running = false;
+            return window.__quillFrameProbe.samples;
+        }""")
+        stayed_joined = all(sample["sameFrame"] and abs(sample["top"] - frames[0]["top"]) <= 1 for sample in frames)
+        had_idle_hint = any(sample["idleHint"] for sample in frames)
         record(
-            "S51b 旧答案接不上时等待期不画任何字",
-            bool(base2_tail) and bool(seen2) and painted == {""} and settled2 == expected2,
-            f"旧尾巴={base2_tail[:14]!r} 采样={len(seen2)} 条 灰字={sorted(painted)!r} 到达后={settled2[:16]!r}",
+            "S51b 宿主晚同步草稿时保留上沿原位，不画旧灰字",
+            bool(base2_tail) and bool(seen2) and painted == {""} and settled2 == expected2
+            and had_idle_hint and stayed_joined,
+            f"灰字={sorted(painted)!r} 新建议={settled2[:16]!r} 空档提示={had_idle_hint} "
+            f"{len(frames)} 帧保持同一上沿及输入框位置={stayed_joined}",
         )
         h("setComposeMode('ok')")
         h("setComposeTiming({first: 0, step: 220})")
@@ -535,6 +563,8 @@ def main() -> int:
         h("typeLive('这段日志', {delay: 60})")
         page.wait_for_timeout(1600)
         before = compose_calls()
+        ime_frame = page.locator('[data-composer-quill="dock-frame"]').element_handle()
+        ime_y = page.locator('[data-composer-card]').bounding_box()["y"]
         page.evaluate(
             """() => {
                 const editor = document.querySelector('[data-composer-input]');
@@ -545,11 +575,13 @@ def main() -> int:
         )
         page.wait_for_timeout(1400)
         during = compose_calls()
+        ime_stable = ime_frame.evaluate("el => el.isConnected") and page.locator('[data-composer-card]').bounding_box()["y"] == ime_y
         page.evaluate("() => document.querySelector('[data-composer-input]').dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))")
         h("key('。')")
         page.wait_for_timeout(1800)
         after = compose_calls()
-        record("S7 组字期间不打断", during == before and after > during, f"calls before/during/after={before}/{during}/{after}")
+        record("S7 组字期间不打断", during == before and after > during and ime_stable,
+               f"calls before/during/after={before}/{during}/{after} 上沿原位={ime_stable}")
 
         # ---- S8 发送后清空，不残留
         h("press({key: 'Enter'})")
@@ -784,36 +816,37 @@ def main() -> int:
         idle_dock.wait_for()
         idle_card = idle_page.locator('[data-composer-card]')
         idle_card.evaluate("card => { card.style.marginTop = '8px' }")
-        idle = idle_dock.inner_text() == ""
+        waiting_frame = idle_page.locator('[data-composer-quill="dock-frame"]:visible')
+        idle_hint = idle_page.locator('[data-composer-quill="dock-idle"]')
+        idle = "Ctrl+Shift+Space" in idle_hint.inner_text() and waiting_frame.is_visible()
+        frame_node = waiting_frame.element_handle() if idle else None
         idle_page.evaluate("""() => {
             window.__harness.setComposeTiming({first: 1100, step: 180});
             window.__harness.type("手动补写之前不显示加载状态");
         }""")
         idle_page.locator('[data-composer-input]').focus()
         idle_page.wait_for_timeout(320)
-        before_ask = idle_dock.inner_text() == ""
+        before_ask = "Ctrl+Shift+Space" in idle_hint.inner_text()
         y_before = idle_card.bounding_box()["y"]
         idle_page.keyboard.press("Control+Shift+Space")
         pending = idle_page.locator('[data-composer-quill="dock-pending"]')
         pending.wait_for(timeout=5000)
-        waiting_frame = idle_page.locator('[data-composer-quill="dock-frame"]')
         waiting_frame.wait_for(timeout=5000)
         y_pending = idle_card.bounding_box()["y"]
         idle_page.keyboard.press("Escape")
-        idle_page.wait_for_function("""() => document.querySelector('[data-composer-quill="dock"]').childElementCount === 0""", timeout=5000)
+        idle_hint.wait_for(timeout=5000)
         y_after = idle_card.bounding_box()["y"]
-        clean = idle_card.evaluate("""card => !card.hasAttribute('data-composer-quill-joined')
-            && getComputedStyle(card).borderTopLeftRadius === '14px'""")
+        clean = "Ctrl+Shift+Space" in idle_hint.inner_text() and not idle_dock.locator("button").count()
+        clean = clean and idle_card.evaluate("card => card.hasAttribute('data-composer-quill-joined')")
         idle_page.keyboard.press("Control+Shift+Space")
         pending.wait_for(timeout=5000)
         waiting_frame.wait_for(timeout=5000)
-        frame_node = waiting_frame.element_handle()
         waiting_box = waiting_frame.bounding_box()
         pending_box = pending.bounding_box()
         preview = idle_page.locator('[data-composer-quill="proposal-preview"]')
         preview.wait_for(timeout=5000)
         preview_box = preview.bounding_box()
-        same_frame = frame_node.evaluate("el => el.isConnected") and waiting_frame.bounding_box() == waiting_box
+        same_frame = frame_node is not None and frame_node.evaluate("el => el.isConnected") and waiting_frame.bounding_box() == waiting_box
         text_center_delta = abs(pending_box["y"] + pending_box["height"] / 2 - preview_box["y"] - preview_box["height"] / 2)
         y_suggestion = idle_card.bounding_box()["y"]
         idle_page.evaluate("""() => {
@@ -1487,7 +1520,8 @@ def main() -> int:
             """() => {
                 const empty = document.querySelector('[data-composer-quill="dock-empty"]');
                 const row = document.querySelector('[data-composer-quill="dock"]');
-                return { empty: empty ? empty.textContent : null, idle: row?.childElementCount === 0 };
+                return { empty: empty ? empty.textContent : null,
+                    idle: Boolean(row?.querySelector('[data-composer-quill="dock-idle"]')?.textContent.trim()) };
             }"""
         )
         new_page = browser.new_page()
@@ -1511,10 +1545,13 @@ def main() -> int:
                 return fetch(url, init);
             };
             window.__emptyNoticeSeen = false;
-            window.__newSessionFrameSeen = false;
+            window.__newSessionStatusSeen = false;
             const observer = new MutationObserver(() => {
                 if (document.querySelector('[data-composer-quill="dock-empty"]')) window.__emptyNoticeSeen = true;
-                if (document.querySelector('[data-composer-quill="dock-frame"]')) window.__newSessionFrameSeen = true;
+                const row = document.querySelector('[data-composer-quill="dock"][data-session="new-empty-session"]');
+                if (row?.querySelector('[data-composer-quill^="dock-"]:not([data-composer-quill="dock-frame"]):not([data-composer-quill="dock-idle"])')) {
+                    window.__newSessionStatusSeen = true;
+                }
             });
             observer.observe(document.getElementById('dock'), {childList: true, subtree: true});
             window.__harness.setSession('new-empty-session');
@@ -1528,8 +1565,9 @@ def main() -> int:
         }""", timeout=5000)
         new_page.wait_for_timeout(200)
         blank_session = new_page.evaluate("""() => !window.__emptyNoticeSeen
-            && !window.__newSessionFrameSeen
-            && document.querySelector('[data-composer-quill="dock"]').childElementCount === 0""")
+            && !window.__newSessionStatusSeen
+            && document.querySelector('[data-composer-quill="dock-idle"]')?.textContent === '输入草稿后可补写'""")
+        blank_frame = new_page.locator('[data-composer-quill="dock-frame"]').element_handle()
         new_page.evaluate("""() => {
             window.__harness.setComposeTiming({first: 350, step: 180});
             window.__harness.typeLive('检查新会话草稿里的这段配置', {delay: 25});
@@ -1537,7 +1575,7 @@ def main() -> int:
         new_page.locator('[data-composer-quill="dock-pending"]').wait_for(timeout=5000)
         ready = new_page.locator('[data-composer-quill="proposal-action"]')
         ready.wait_for(timeout=5000)
-        compose_works = ready.is_visible()
+        compose_works = ready.is_visible() and blank_frame.evaluate("el => el.isConnected")
         new_page.close()
         record(
             "S42 草稿无待改项才显示补写完成",

@@ -1,10 +1,6 @@
 // --- dock.js — concatenated into client.js by dev/tools/build-client.mjs ---
     const dockFrameStyles = `
       [data-composer-quill-joined] { border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }
-      @media (prefers-reduced-motion: no-preference) {
-        [data-composer-quill-joining] { animation: quill-dock-enter 150ms ease-out; }
-        @keyframes quill-dock-enter { from { opacity: .45; } to { opacity: 1; } }
-      }
     `
 
     function GhostDock(props) {
@@ -599,8 +595,6 @@
         && typeof state.items[0] === 'string'
         ? state.items[0]
         : ''
-      // The row is always mounted: right after DSH starts the Session identity
-      // can still be missing, and a plugin that hides itself looks broken.
       // Why is nothing on screen? One line per decided state, so a silent UI has
       // a record of the exact inputs that produced it.
       // Suppression is invisible otherwise: a rewrite that never appears looks exactly
@@ -628,13 +622,25 @@
         pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyRequest !== expiredEmptyRequest,
         undo: !running && undoOffer !== null, suggestion: statusText,
       })
-      const showFrame = kind !== 'idle'
-      useDockAlignment(dockRef, sessionId, enabled, showFrame)
+      useDockAlignment(dockRef, sessionId, enabled)
       if (!enabled) return null
       const position = nextActive && items.length > 1
         ? t('hint.position').replace('{index}', String(state.index + 1)).replace('{total}', String(items.length))
         : ''
       const activeKeys = settings.keys ?? DEFAULT_KEYS
+      let idleHint = ''
+      if (kind === 'idle') {
+        if (running) idleHint = t('hint.idle.running')
+        else if (settings.mode === 'manual' && (draftEmpty ? nextEnabled : composeEnabled)) {
+          idleHint = t('hint.idle.manual').replace('{key}', () => activeKeys.manual)
+        } else if (settings.mode === 'manual' && composeEnabled) {
+          idleHint = t('hint.idle.manualBlank').replace('{key}', () => activeKeys.manual)
+        } else if (composeEnabled) {
+          idleHint = t(draftEmpty ? 'hint.idle.blank' : 'hint.idle.edit')
+        } else {
+          idleHint = t(draftEmpty ? 'hint.idle.next' : 'hint.idle.nextDraft')
+        }
+      }
       const chipStyle = {
         display: 'inline-flex',
         alignItems: 'center',
@@ -651,7 +657,6 @@
       return h(React.Fragment, null,
         h('div', {
           'data-composer-quill': 'dock',
-          'data-composer-quill-joining': showFrame ? '' : undefined,
           // Which Session this dock speaks for. The layer uses it to find the
           // composer it belongs to instead of the first one in the document.
           'data-session': sessionId === null || sessionId === undefined ? '' : String(sessionId),
@@ -664,15 +669,15 @@
             padding: '0 var(--quill-dock-right, 12px) 0 var(--quill-dock-left, 12px)',
             minHeight: '32px',
           },
-        }, showFrame ? h('span', {
+        }, h('span', {
           'aria-hidden': true,
           'data-composer-quill': 'dock-frame',
           style: {
             position: 'absolute', top: 0, zIndex: 1, display: 'none', pointerEvents: 'none',
             boxSizing: 'border-box', border: '1px solid transparent',
           },
-        }) : null, renderStatusChip({ kind, t, hintKey, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: acceptRef.current, onUndo: () => undo(), onRetry: () => retry() })),
-        showFrame ? h('style', null, dockFrameStyles) : null,
+        }), renderStatusChip({ kind, t, hintKey, idleHint, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: acceptRef.current, onUndo: () => undo(), onRetry: () => retry() })),
+        h('style', null, dockFrameStyles),
         h('span', {
           role: 'status',
           'aria-live': 'polite',
