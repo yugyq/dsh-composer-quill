@@ -3,7 +3,7 @@
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.33.26'
+    const BUILD = '0.33.27'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -75,20 +75,17 @@ const COVERED_DEBOUNCE_MS = 1200
       'hint.accepted': '已采纳',
       'hint.undo': '撤销',
       'hint.retry': '重试',
-      'hint.retrying': '重试中…',
-      'hint.keys': '{accept} 采纳 · {dismiss} 关闭 · {manual} 手动',
-      'hint.busy': '回答中 · 建议暂停',
       'hint.history': '按 {key} 补全（历史）',
       'hint.position': '第 {index}/{total} 条，←/→ 切换',
       'status.prefix': '建议：',
       'nav': '续笔',
       'settings.title': '续笔',
-      'settings.section.capability': '能力',
-      'settings.section.behaviour': '行为',
-      'settings.section.pace': '节奏',
-      'settings.section.keys': '键盘',
-      'settings.section.learning': '学习',
-      'settings.section.usage': '消耗',
+      'settings.section.capability': '建议',
+      'settings.section.behaviour': '触发与语言',
+      'settings.section.pace': '等待时间',
+      'settings.section.keys': '快捷键',
+      'settings.section.learning': '采纳反馈',
+      'settings.section.usage': '用量',
   'settings.section.model': '模型',
   'settings.model': '插件使用模型',
   'settings.model.follow': '跟随当前会话',
@@ -148,7 +145,6 @@ const COVERED_DEBOUNCE_MS = 1200
       'settings.debounce': '停顿',
       'settings.timeout': '超时',
       'settings.language': '语言',
-      'settings.learning': '采纳反馈',
       'settings.learningEmpty': '还没有样本（采纳 / 忽略都会计入）',
       // The glue between two pieces of text is language too: an English reader should
       // not get a full-width colon, and a Chinese reader should not get "calls".
@@ -166,19 +162,16 @@ const COVERED_DEBOUNCE_MS = 1200
       'hint.accepted': 'Applied',
       'hint.undo': 'Undo',
       'hint.retry': 'Retry',
-      'hint.retrying': 'Retrying…',
-      'hint.keys': '{accept} accepts · {dismiss} dismisses · {manual} manually',
-      'hint.busy': 'Replying · suggestions paused',
       'hint.history': 'Press {key} to complete from history',
       'hint.position': 'Suggestion {index}/{total}, ←/→ to switch',
       'status.prefix': 'Completion: ',
       'nav': 'Quill',
       'settings.title': 'Quill — composer completion',
-      'settings.section.capability': 'Capabilities',
-      'settings.section.behaviour': 'Behaviour',
+      'settings.section.capability': 'Suggestions',
+      'settings.section.behaviour': 'Triggers and language',
       'settings.section.pace': 'Timing',
-      'settings.section.keys': 'Keyboard',
-      'settings.section.learning': 'Learning',
+      'settings.section.keys': 'Shortcuts',
+      'settings.section.learning': 'Feedback',
       'settings.section.usage': 'Usage',
   'settings.section.model': 'Model',
   'settings.model': 'Model used by the plugin',
@@ -239,7 +232,6 @@ const COVERED_DEBOUNCE_MS = 1200
       'settings.debounce': 'Pause',
       'settings.timeout': 'Timeout',
       'settings.language': 'Language',
-      'settings.learning': 'Acceptance feedback',
       'settings.learningEmpty': 'no samples yet (accepting or ignoring both count)',
       'glue.label': '{label}: {value}',
       'glue.dot': ' · ',

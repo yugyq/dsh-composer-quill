@@ -1213,6 +1213,7 @@ const fakeReact = {
   },
   useCallback: (fn) => fn,
   useEffect: (fn) => { effectQueue.push(fn) },
+  useLayoutEffect: (fn) => { effectQueue.push(fn) },
 }
 
 const calls = []
@@ -1837,7 +1838,9 @@ await checkAsync('the dock renders one chip for the compose proposal', async () 
   assert.ok(row, 'dock row missing')
   const button = row.$$el.slice(2).find((child) => child && child.$$el && child.$$el[0] === 'button')
   assert.ok(button, 'proposal chip missing')
-  assert.ok(String(button.$$el[2]).includes('hint.'), 'chip should name its hint key')
+  assert.match(button.$$el[1].title, /hint\./, 'full accessible label includes the configured shortcut')
+  const content = button.$$el.slice(2).filter((child) => child?.$$el?.[0] === 'span')
+  assert.equal(content[0].$$el[1]['data-composer-quill'], 'proposal-preview', 'give the draft preview the first position')
 })
 
 
@@ -2112,7 +2115,7 @@ check('a stored model route survives only when it is complete', () => {
   assert.equal(normalizeConfig({}).modelRoute, null, 'default follows the session')
 })
 
-check('settings row leads with the keyboard group and drops the old subtitle', () => {
+check('settings starts with capability controls and groups keyboard settings beneath them', () => {
   const tree = unwrap(entryOf('settings.section').component({
     t: (key) => ({ 'glue.label': '{label}: {value}', 'glue.dot': ' · ' }[key] ?? key),
     config: {
@@ -2139,8 +2142,8 @@ check('settings row leads with the keyboard group and drops the old subtitle', (
   for (const field of ['accept', 'dismiss', 'manual']) {
     assert.ok(flat.includes(`"field":"${field}"`), `missing key recorder ${field}`)
   }
-  // The keyboard group is the first section after the title; the subtitle is gone.
-  assert.ok(flat.indexOf('settings.section.keys') < flat.indexOf('settings.section.capability'))
+  // Common controls stay at the top, with the shortcuts directly below.
+  assert.ok(flat.indexOf('settings.section.capability') < flat.indexOf('settings.section.keys'))
   assert.ok(!flat.includes('settings.description'), 'the subtitle is no longer part of the panel')
   // Every group's explanatory copy is still wired to its row.
   for (const label of [
@@ -2463,7 +2466,7 @@ await checkAsync('trailing newline still yields a tail proposal', async () => {
     const row = tree && tree.$$el.slice(2).find((child) => child && child.$$el && child.$$el[0] === 'div')
     const chip = row && row.$$el.slice(2).find((child) => child && child.$$el && child.$$el[0] === 'button')
     assert.ok(chip, 'no chip for the trailing-newline draft')
-    assert.ok(String(chip.$$el[2]).startsWith('hint.complete'), `expected a tail hint, got ${String(chip.$$el[2]).slice(0, 20)}`)
+    assert.match(chip.$$el[1].title, /^hint\.complete/, 'expected a tail hint in the button label')
   } finally {
     globalThis.fetch = previousFetch
   }
@@ -3883,7 +3886,7 @@ group('client: chip')
     assert.equal(api.statusChipKind({ pending: false, failure: '', empty: true, undo: true, suggestion: 'y' }), 'empty')
     assert.equal(api.statusChipKind({ failure: '', undo: true, suggestion: 'y' }), 'undo')
     assert.equal(api.statusChipKind({ failure: '', undo: false, suggestion: 'y' }), 'suggestion')
-    assert.equal(api.statusChipKind({ failure: '', undo: false, suggestion: '' }), 'hint')
+    assert.equal(api.statusChipKind({ failure: '', undo: false, suggestion: '' }), 'idle')
   })
 }
 

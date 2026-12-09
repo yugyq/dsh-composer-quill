@@ -328,7 +328,7 @@
       if (input?.empty === true) return 'empty'
       if (input?.undo === true) return 'undo'
       if (typeof input?.suggestion === 'string' && input.suggestion !== '') return 'suggestion'
-      return 'hint'
+      return 'idle'
     }
 
     /**

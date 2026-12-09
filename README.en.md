@@ -2,7 +2,7 @@
 
 Quill adds suggestions to the DeepSeek Harness (DSH) composer. **Pause while typing to get a continuation, or review a rewrite of your draft.** When a turn ends, Quill can also suggest what to ask next. [中文](README.md)
 
-Suggestions appear inline or in the row below the composer. Press `Tab` to put the suggestion in your editable draft or `Esc` to dismiss it. You send the message yourself.
+Suggestions appear inline in grey, with a preview and an accept hint in the composer header. Press `Tab` to put the suggestion in your editable draft or `Esc` to dismiss it. You send the message yourself.
 
 ![Quill demo showing next-message suggestions, inline completion, and Tab to accept](docs/assets/demo.gif)
 
@@ -30,7 +30,7 @@ After dismissing a suggestion, use the manual shortcut to ask again for the same
 | `Esc` | Dismiss; the same draft will not bring it back automatically |
 | `Ctrl+Shift+Space` | Ask for one now: the next message on an empty composer, completion with a draft; also reopens what `Esc` closed |
 
-All three can be re-recorded in **Settings → Quill → Keyboard**. While a suggestion is showing, `Tab` belongs to it; to move focus, press `Esc` first and `Tab` returns to the Host; `Enter` is unaffected.
+All three can be re-recorded in **Settings → Quill → Shortcuts**. While a suggestion is showing, `Tab` belongs to it; to move focus, press `Esc` first and `Tab` returns to the Host; `Enter` is unaffected.
 
 > **Changing these shortcuts is not recommended.** The default `Tab` / `Esc` / `Ctrl+Shift+Space` do not collide with the Host or with input methods; another chord may swallow ordinary typing or clash with an existing shortcut. If you do change one, the settings panel records the new chord and asks for confirmation in a dialog before saving.
 
@@ -49,7 +49,7 @@ For running from source, checking which build is live, and making edits take eff
 
 ## Settings
 
-**Settings → Quill**: its own section in the settings navigation, not folded into General.
+In **Settings → Quill**, the Next message and Completion switches are at the top. Shortcuts, triggers and language, models, timing, and usage each have their own section.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -99,10 +99,10 @@ Details in [Architecture](docs/ARCHITECTURE.md) and [Protocol](docs/PROTOCOL.md)
 
 ## Tests
 
-336 unit checks and 100 browser scenarios, both in CI. The scenarios cover the real rhythms: fast typing, pausing for a suggestion, cancelling, switching Sessions, long-text layout.
+336 unit checks and 101 browser scenarios, both in CI. The scenarios cover the real rhythms: fast typing, pausing for a suggestion, cancelling, switching Sessions, long-text layout.
 ```bash
 npm test                          # 336 offline unit checks (including client.js freshness)
-npm run test:ui                   # 100 browser scenarios (bundled simulator)
+npm run test:ui                   # 101 browser scenarios (bundled simulator)
 npm test -- --filter=transcript   # run one behaviour
 npm test -- --list                # list every case
 ```

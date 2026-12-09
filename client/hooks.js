@@ -20,32 +20,134 @@
     })
     const defaultConfig = () => (defaultConfigStore ??= createConfigStore())
 
+    const joinedDockFrames = new WeakMap()
+
+    function positionDockFrame(frame, card, rowBounds) {
+      const bounds = card.getBoundingClientRect()
+      const gap = bounds.top - rowBounds.bottom
+      // A nearby composer can still have another slot between it and this row.
+      const adjacent = gap >= -2 && gap <= rowBounds.height && bounds.width > 0 && bounds.height > 0
+        && bounds.left >= rowBounds.left - 1 && bounds.right <= rowBounds.right + 1
+      frame.style.display = adjacent ? 'block' : 'none'
+      if (!adjacent) return null
+      const offset = Math.max(0, gap)
+      const style = getComputedStyle(card)
+      const stroke = style.getPropertyValue('--dsw-elevation-stroke-color').trim()
+        || (style.borderTopWidth !== '0px' ? style.borderTopColor : 'var(--dsw-alias-border-l2, #d0d4da)')
+      Object.assign(frame.style, {
+        left: `${bounds.left - rowBounds.left}px`,
+        top: `${offset}px`,
+        width: `${bounds.width}px`,
+        height: `${bounds.top - rowBounds.top - offset + 1}px`,
+        background: style.backgroundColor,
+        borderColor: stroke,
+        borderTopLeftRadius: style.borderBottomLeftRadius,
+        borderTopRightRadius: style.borderBottomRightRadius,
+      })
+      return offset
+    }
+
+    function useDockAlignment(dockRef, sessionId, enabled, showFrame) {
+      React.useLayoutEffect(() => {
+        const row = dockRef.current
+        if (row === null || typeof ResizeObserver !== 'function') return undefined
+        const frame = showFrame ? row.querySelector('[data-composer-quill="dock-frame"]') : null
+        let editor = null
+        let parent = null
+        let card = null
+        const unjoinCard = () => {
+          if (card === null || joinedDockFrames.get(card) !== frame) return
+          card.removeAttribute('data-composer-quill-joined')
+          joinedDockFrames.delete(card)
+        }
+        const update = () => {
+          const own = composerForDock(sessionId)
+          if (own !== editor) {
+            if (editor !== null) resize.unobserve(editor)
+            if (parent !== null) resize.unobserve(parent)
+            editor = own
+            parent = own?.parentElement ?? null
+            if (editor !== null) resize.observe(editor)
+            if (parent !== null) resize.observe(parent)
+            mutations?.disconnect()
+            if (parent !== null) mutations?.observe(parent, { childList: true })
+          }
+          const bounds = row.getBoundingClientRect()
+          const field = own?.getBoundingClientRect()
+          let left = 12
+          let right = 12
+          if (own !== null && field !== undefined && field.width > 0 && field.height > 0) {
+            const style = getComputedStyle(own)
+            const px = (value) => Number.parseFloat(value) || 0
+            const start = Math.max(12, field.left - bounds.left + px(style.borderLeftWidth) + px(style.paddingLeft))
+            const end = Math.max(12, bounds.right - field.right + px(style.borderRightWidth) + px(style.paddingRight))
+            if (start + end < bounds.width) {
+              left = start
+              right = end
+            }
+          }
+          let offset = null
+          if (frame !== null) {
+            const nextCard = own?.closest('[data-composer-card]') ?? null
+            if (nextCard !== card) {
+              unjoinCard()
+              if (card !== null) resize.unobserve(card)
+              card = nextCard
+              if (card !== null) resize.observe(card, { box: 'border-box' })
+            }
+            if (card !== null) offset = positionDockFrame(frame, card, bounds)
+            if (card !== null && offset !== null) {
+              joinedDockFrames.set(card, frame)
+              card.setAttribute('data-composer-quill-joined', '')
+            } else {
+              frame.style.display = 'none'
+              unjoinCard()
+            }
+          }
+          row.style.setProperty('--quill-dock-left', `${left}px`)
+          row.style.setProperty('--quill-dock-right', `${right}px`)
+          row.style.setProperty('--quill-dock-header-top', `${offset ?? 0}px`)
+        }
+        const resize = new ResizeObserver(update)
+        const mutations = typeof MutationObserver === 'function' ? new MutationObserver(update) : null
+        // The slot spans the pane, while the host centers the editor at its own width.
+        resize.observe(row, { box: 'border-box' })
+        window.addEventListener('resize', update)
+        window.addEventListener('focusin', update)
+        update()
+        return () => {
+          unjoinCard()
+          resize.disconnect()
+          mutations?.disconnect()
+          window.removeEventListener('resize', update)
+          window.removeEventListener('focusin', update)
+        }
+      }, [dockRef, sessionId, enabled, showFrame])
+    }
+
     /** Composer-dock entry. */
       /**
-       * The one-line status row: pending, failure, a suggestion, or the key hints.
+       * The one-line status row: a suggestion, progress or an outcome.
        * Pure, so the dock render stays a layout description.
        */
       function renderStatusChip(input) {
-        const { t, hintKey, statusText, failureText, position, running, chipStyle } = input
+        const { t, hintKey, statusText, failureText, position, chipStyle } = input
         const acceptKey = typeof input.acceptKey === 'string' ? input.acceptKey : DEFAULT_KEYS.accept
         // The label names the key that is actually bound, not the factory default.
         const hintFor = (key) => t(key).replace('{key}', () => acceptKey)
-        const kind = statusChipKind({ pending: input.pendingAny, failure: failureText, empty: input.emptyReady === true, undo: input.undoReady === true, suggestion: statusText })
+        const kind = input.kind
+        const actionStyle = {
+          flexShrink: 0, maxWidth: '45%', color: 'color-mix(in srgb, var(--dsw-alias-link, #3653d7) 85%, var(--dsw-alias-label-primary, #202739))',
+          fontSize: '11px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        }
+        const previewStyle = { flex: '1 1 0%', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+        const buttonStyle = { ...chipStyle, display: 'flex', width: '100%', gap: '8px', textAlign: 'start', cursor: 'pointer' }
+        const headerStyle = { position: 'relative', top: 'var(--quill-dock-header-top, 0px)', zIndex: 2 }
         if (kind === 'pending') {
           return h('span', {
             'data-composer-quill': 'dock-pending',
-            style: { ...chipStyle, borderStyle: 'dotted', opacity: 0.7 },
+            style: { ...chipStyle, ...headerStyle, color: 'var(--dsw-alias-label-secondary, #586376)' },
           }, t('hint.pending'))
-        }
-        if (kind === 'error') {
-          return h('button', {
-            type: 'button',
-            'data-composer-quill': 'dock-error',
-            title: failureText,
-            disabled: running,
-            onClick: () => input.onRetry(),
-            style: { ...chipStyle, borderStyle: 'dashed', opacity: running ? 0.6 : 0.85, cursor: running ? 'default' : 'pointer' },
-          }, `${labelLine(t, t('hint.error'), failureText.length > 60 ? `${failureText.slice(0, 60)}…` : failureText)}${t('glue.dot')}${t(running ? 'hint.retrying' : 'hint.retry')}`)
         }
         if (kind === 'empty') {
           return h('span', {
@@ -53,30 +155,48 @@
             style: { ...chipStyle, borderStyle: 'none', opacity: 0.8 },
           }, t('hint.empty'))
         }
-        if (kind === 'undo') {
+        if (kind === 'error' || kind === 'undo') {
+          const failed = kind === 'error'
+          const reason = failed && failureText.length > 60 ? `${failureText.slice(0, 60)}…` : failureText
+          const label = failed ? labelLine(t, t('hint.error'), reason) : t('hint.accepted')
+          const action = t(failed ? 'hint.retry' : 'hint.undo')
           return h('button', {
             type: 'button',
-            'data-composer-quill': 'dock-undo',
-            title: t('hint.undo'),
-            onClick: () => input.onUndo(),
-            style: { ...chipStyle, cursor: 'pointer' },
-          }, `${t('hint.accepted')}${t('glue.dot')}${t('hint.undo')}`)
+            'data-composer-quill': failed ? 'dock-error' : 'dock-undo',
+            'aria-label': `${label}${t('glue.dot')}${action}`,
+            title: failed ? failureText : action,
+            onClick: failed ? input.onRetry : input.onUndo,
+            style: failed ? buttonStyle : { ...buttonStyle, ...headerStyle },
+          }, h('span', { style: previewStyle }, label), h('span', { style: actionStyle }, action))
         }
         if (kind === 'suggestion') {
+          const action = hintFor(hintKey)
           return h('button', {
             type: 'button',
             'data-composer-quill': 'dock-suggestion',
             'data-suggestion-id': input.suggestionId,
             ref: input.suggestionRef,
-            title: hintFor(hintKey),
+            title: labelLine(t, action, statusText),
             onClick: () => input.onAccept(),
-            style: { ...chipStyle, cursor: 'pointer' },
-          }, `${labelLine(t, hintFor(hintKey), statusText.length > 72 ? `${statusText.slice(0, 72)}…` : statusText)}${position}`)
+            style: {
+              ...buttonStyle,
+              ...headerStyle,
+              color: 'var(--dsw-alias-label-primary, #202739)',
+            },
+          },
+            h('span', {
+              'data-composer-quill': 'proposal-preview',
+              style: { ...previewStyle, fontWeight: 550 },
+            }, statusText),
+            position ? h('span', {
+              style: { minWidth: 0, maxWidth: '35%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary, #586376)', fontSize: '11px', fontVariantNumeric: 'tabular-nums' },
+            }, position) : null,
+            h('span', {
+              'data-composer-quill': 'proposal-action',
+              style: actionStyle,
+            }, action))
         }
-        return h('span', {
-          'data-composer-quill': 'dock-hint',
-          style: { ...chipStyle, borderStyle: 'none', color: 'var(--dsw-alias-label-tertiary, #8a8f98)', opacity: 0.75 },
-        }, running ? t('hint.busy') : (input.keysHint ?? t('hint.keys')))
+        return null
       }
 
     /** The dock's booking, kept in a ref: it drives effects, not layout. */

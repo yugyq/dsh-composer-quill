@@ -1,4 +1,12 @@
 // --- dock.js — concatenated into client.js by dev/tools/build-client.mjs ---
+    const dockFrameStyles = `
+      [data-composer-quill-joined] { border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }
+      @media (prefers-reduced-motion: no-preference) {
+        [data-composer-quill-joining] { animation: quill-dock-enter 150ms ease-out; }
+        @keyframes quill-dock-enter { from { opacity: .45; } to { opacity: 1; } }
+      }
+    `
+
     function GhostDock(props) {
       const { session, input, inputActions, t, attachments } = props
       const [ghost] = React.useState(() => props.ghost ?? createGhostStore())
@@ -88,6 +96,7 @@
     }
 
       const ghostLayer = layer.current
+      const dockRef = React.useRef(null)
       const suggestionRef = React.useRef(null)
       const shownIds = React.useRef(new Set())
       const reportShown = React.useCallback(() => {
@@ -449,16 +458,22 @@
 
         const [undoOffer, setUndoOffer] = React.useState(null)
 
-        // "补写完成 · 没有需要改的地方" used to be invisible: the store recorded it and the
-        // row fell through to the key hints. Show it once, briefly.
-        const [showEmpty, setShowEmpty] = React.useState(false)
+        // Both modes can settle without candidates. Only an actual check of the
+        // current draft can say it needs no edits.
+        const emptyRequest = state.phase === 'empty' && state.kind === 'compose'
+          && state.sessionId === sessionId && composeEnabled && !running && !draftEmpty
+          && state.request?.attachmentKey === attachmentKey
+          && state.request.draft.replace(/\s+$/, '') === draftBase
+          && liveText.replace(/\u200b/g, '').replace(/\s+$/, '') === draftBase
+          ? state.request
+          : null
+        const [emptyNotice, setEmptyNotice] = React.useState(null)
         React.useEffect(() => {
-          if (state.phase !== 'empty' || state.sessionId !== sessionId) { setShowEmpty(false); return undefined }
-          if (forDraft !== draftBase && forDraft !== draft) { setShowEmpty(false); return undefined }
-          setShowEmpty(true)
-          const timer = setTimeout(() => setShowEmpty(false), 2500)
+          setEmptyNotice(emptyRequest)
+          if (emptyRequest === null) return undefined
+          const timer = setTimeout(() => setEmptyNotice(null), 2500)
           return () => clearTimeout(timer)
-        }, [state.phase, state.sessionId, forDraft, sessionId, draft, draftBase])
+        }, [emptyRequest])
 
         // The offer is short-lived: eight seconds, or until the draft moves on.
         React.useEffect(() => {
@@ -557,39 +572,26 @@
         keys: settings.keys ?? DEFAULT_KEYS,
       })
 
-      // A permanently visible row: a proposal, a pending note, or the key hints.
-      // It keeps a fixed height so the composer never jumps as states change.
+      // Keep the row's height steady while its content changes.
       const statusText = nextActive ? current : (composeActive || historyActive) ? proposal : ''
       const suggestionId = nextActive || composeActive ? ghost.suggestionId() : ''
       React.useEffect(() => { reportShown() }, [reportShown, suggestionId, statusText])
-      // A failure used to be invisible: the store recorded it and nothing rendered it.
-      const failureText = state.phase === 'error' && typeof state.error === 'string' && state.error !== ''
+      const ownsStatus = !running && sessionId !== null && state.sessionId === sessionId
+      const canShowStatus = state.kind === 'compose' ? composeEnabled && !draftEmpty : nextEnabled && draftEmpty
+      const failureText = ownsStatus && canShowStatus && state.phase === 'error' && typeof state.error === 'string'
         && (forDraft === draftBase || forDraft === draft)
         ? state.error
         : ''
-      // "Composing…" covers the whole wait for a usable proposal — including the
-      // debounce window and a request that was answered for a slightly older
-      // draft. It stops as soon as this exact draft has a settled answer
-      // (a proposal, "nothing to add", or a failure).
-      const answeredForThisDraft = (state.phase === 'empty' || state.phase === 'error' || state.phase === 'ready')
-        && (forDraft === draftBase || forDraft === draft)
-      const pendingCompose = composeEnabled && !running && statusText === ''
-        && sessionId !== null
-        && state.sessionId === sessionId
-        && draft.trim().length >= MIN_DRAFT_CHARS
-        && !answeredForThisDraft
-      // An empty composer is waiting on the next-message prediction, which is a
-      // model call too: say so instead of looking idle.
-      const pendingNext = nextEnabled && !running && statusText === ''
-        && sessionId !== null
-        && state.sessionId === sessionId
-        && settings.mode !== 'manual'
-        && draftEmpty
-        && state.phase === 'loading'
+      // A queued, dismissed or manual-only draft can be idle without an answer.
+      const waiting = ownsStatus && canShowStatus && state.phase === 'loading' && statusText === ''
+      const pendingCompose = waiting && state.kind === 'compose'
+      // An automatic next-line lookup also runs in a brand-new session. Wait for
+      // confirmed conversation context before joining the frame for its progress.
+      const pendingNext = waiting && state.kind === 'next' && history.sessionId === sessionId && history.items.length > 0
       const pendingAny = pendingCompose || pendingNext
       // A screen reader should hear the outcome once, not every streamed delta.
       // Announced once the text settles; see useDockAnnouncement.
-      const announcement = useDockAnnouncement({ t, status: statusText, failure: failureText, busy: pendingAny || running })
+      const announcement = useDockAnnouncement({ t, status: statusText, failure: failureText, busy: pendingAny })
       // An already generated suggestion survives the next request. Keeping it in
       // the row means the user never sees their completion simply disappear.
       const heldText = state.sessionId === sessionId
@@ -623,44 +625,55 @@
         attachmentNote: typeof attachments?.probe === 'function' ? attachments.probe() : 'no-port',
       })
 
+      const kind = statusChipKind({
+        pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyNotice === emptyRequest,
+        undo: !running && undoOffer !== null, suggestion: statusText,
+      })
+      const showFrame = kind === 'pending' || kind === 'suggestion' || kind === 'undo'
+      useDockAlignment(dockRef, sessionId, enabled, showFrame)
       if (!enabled) return null
       const position = nextActive && items.length > 1
-        ? `${t('glue.dot')}${t('hint.position').replace('{index}', String(state.index + 1)).replace('{total}', String(items.length))}`
+        ? t('hint.position').replace('{index}', String(state.index + 1)).replace('{total}', String(items.length))
         : ''
-      // The idle hint names the chords actually in force, not the factory defaults.
       const activeKeys = settings.keys ?? DEFAULT_KEYS
-      const keysHint = t('hint.keys')
-        .replace('{accept}', () => activeKeys.accept)
-        .replace('{dismiss}', () => activeKeys.dismiss)
-        .replace('{manual}', () => activeKeys.manual)
       const chipStyle = {
         display: 'inline-flex',
         alignItems: 'center',
-        maxWidth: '78%',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        whiteSpace: 'nowrap',
-        border: '1px dashed var(--dsw-alias-border-l2, #c4c7cc)',
+        minWidth: 0,
+        maxWidth: '100%',
+        boxSizing: 'border-box',
+        borderRadius: '8px',
+        border: '1px solid transparent',
         background: 'transparent',
-        color: 'var(--dsw-alias-label-secondary)',
-        borderRadius: '999px',
-        padding: '2px 8px',
-        font: '11px/16px var(--dsw-font-sans, system-ui, sans-serif)',
+        color: 'var(--dsw-alias-label-secondary, #596477)',
+        padding: '3px 0',
+        font: '12px/16px var(--dsw-font-sans, system-ui, sans-serif)',
       }
       return h(React.Fragment, null,
         h('div', {
           'data-composer-quill': 'dock',
+          'data-composer-quill-joining': showFrame ? '' : undefined,
           // Which Session this dock speaks for. The layer uses it to find the
           // composer it belongs to instead of the first one in the document.
           'data-session': sessionId === null || sessionId === undefined ? '' : String(sessionId),
+          ref: dockRef,
           style: {
             display: 'flex',
+            position: 'relative',
             alignItems: 'center',
-            justifyContent: 'flex-end',
-            padding: '0 2px 4px',
-            minHeight: '22px',
+            justifyContent: 'flex-start',
+            padding: '0 var(--quill-dock-right, 12px) 0 var(--quill-dock-left, 12px)',
+            minHeight: '32px',
           },
-        }, renderStatusChip({ t, hintKey, statusText, suggestionId, suggestionRef, failureText, position, running, chipStyle, pendingAny, acceptKey: activeKeys.accept, keysHint, onAccept: () => acceptRef.current(true), onUndo: () => undo(), onRetry: () => retry(), undoReady: undoOffer !== null, emptyReady: showEmpty })),
+        }, showFrame ? h('span', {
+          'aria-hidden': true,
+          'data-composer-quill': 'dock-frame',
+          style: {
+            position: 'absolute', top: 0, zIndex: 1, display: 'none', pointerEvents: 'none',
+            boxSizing: 'border-box', border: '1px solid transparent',
+          },
+        }) : null, renderStatusChip({ kind, t, hintKey, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: () => acceptRef.current(true), onUndo: () => undo(), onRetry: () => retry() })),
+        showFrame ? h('style', null, dockFrameStyles) : null,
         h('span', {
           role: 'status',
           'aria-live': 'polite',
@@ -731,10 +744,13 @@
 
       const rate = snap?.price?.cnyPerUsd ?? 7.1
       const line = (label, bucket) => h('div', {
-        style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '16px', minHeight: '26px' },
+        style: {
+          display: 'grid', gap: '4px', minWidth: 0, padding: '10px 12px', borderRadius: '8px',
+          background: 'color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 6%, transparent)',
+        },
       },
-      h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' } }, label),
-      h('span', { style: { color: 'var(--dsw-alias-label-primary)', fontSize: '12px', fontVariantNumeric: 'tabular-nums' } },
+      h('span', { style: { color: 'var(--dsw-alias-label-secondary, #586376)', fontSize: '12px' } }, label),
+      h('span', { style: { color: 'var(--dsw-alias-label-primary, #202739)', fontSize: '13px', fontWeight: 600, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' } },
         bucket === null || bucket === undefined
           ? '—'
           : t('usage.line')
@@ -786,7 +802,7 @@
         'data-composer-quill': 'usage-panel',
         style: { display: 'flex', flexDirection: 'column' },
       },
-      ...rows,
+      h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 184px), 1fr))', gap: '8px', marginBottom: '8px' } }, ...rows),
       sessionRows.length === 0 ? null : h('div', {
         style: { color: 'var(--dsw-alias-label-tertiary, #8a8f98)', fontSize: '11px', marginTop: '6px' },
       }, t('usage.sessions')),
@@ -1105,47 +1121,43 @@
         setPendingKey(null)
       }, [config, keys, pendingKey])
 
-      // One visual language: a quiet label left, one fixed-width control column
-      // right. Every field shares that width, so the right edges line up.
-      const labelStyle = { color: 'var(--dsw-alias-label-secondary)', fontSize: '13px', lineHeight: '20px' }
-      const hintStyle = { color: 'var(--dsw-alias-label-tertiary, #8a8f98)', fontSize: '11px', lineHeight: '16px' }
-      const sectionStyle = { color: 'var(--dsw-alias-label-tertiary, #8a8f98)', fontSize: '11px', lineHeight: '16px', letterSpacing: '0.02em', padding: '16px 0 2px' }
+      const labelStyle = { color: 'var(--dsw-alias-label-primary, #202739)', fontSize: '13px', lineHeight: '19px', fontWeight: 550 }
+      const hintStyle = { color: 'var(--dsw-alias-label-secondary, #586376)', fontSize: '12px', lineHeight: '18px' }
       const fieldStyle = {
-        height: '28px',
+        minHeight: '32px',
         width: '100%',
-        padding: '0 8px',
+        padding: '4px 9px',
         boxSizing: 'border-box',
-        borderRadius: '6px',
-        border: '1px solid var(--dsw-alias-border-l2)',
-        background: 'var(--dsw-alias-bg-overlay)',
-        color: 'var(--dsw-alias-label-primary)',
-        font: '12px/16px var(--dsw-font-sans, system-ui, sans-serif)',
+        borderRadius: '8px',
+        border: '1px solid var(--dsw-alias-border-l2, #d8dde8)',
+        background: 'var(--dsw-alias-bg-overlay, #fff)',
+        color: 'var(--dsw-alias-label-primary, #202739)',
+        font: '13px/18px var(--dsw-font-sans, system-ui, sans-serif)',
       }
-      const gridStyle = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 260px', alignItems: 'center', columnGap: '16px', minHeight: '34px', padding: '2px 0' }
-      const controlStyle = { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', width: '260px', boxSizing: 'border-box' }
-      const section = (text) => h('div', { style: sectionStyle }, text)
-      /** Label left, control right, optional explanation under the control. */
-      const row = (label, control, hint) => {
-        const hasHint = !(hint === undefined || hint === null || hint === '')
-        return h('div', { style: gridStyle },
-          h('span', {
-            // With a hint the right cell is taller than the control: keep the label
-            // level with the control itself instead of centring against the hint.
-            style: hasHint ? { ...labelStyle, alignSelf: 'start', paddingTop: '4px' } : labelStyle,
-          }, label),
-          h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '1px', width: '260px', boxSizing: 'border-box' } },
-            h('div', { style: { ...controlStyle, width: '100%' } }, control),
-            hasHint
-              ? h('div', {
-                style: { ...hintStyle, width: '100%', textAlign: 'left', whiteSpace: 'pre-line' },
-              }, hint)
-              : null))
+      const gridStyle = {
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))',
+        alignItems: 'center',
+        gap: '8px 20px',
+        minHeight: '36px',
+        padding: '8px 0',
       }
-      /** Label and its explanation on the left, control right. */
-      const rowWithHint = (label, hint, control) => h('div', { style: gridStyle },
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: '1px', minWidth: 0 } },
+      const controlStyle = { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px', minWidth: 0, width: '100%', maxWidth: '240px', justifySelf: 'end' }
+      const section = (text, ...rows) => h('section', {
+        style: {
+          minWidth: 0,
+          padding: '14px 16px',
+          border: '1px solid var(--dsw-alias-border-l2, #d8dde8)',
+          borderRadius: '12px',
+          background: 'var(--dsw-alias-bg-overlay, #fff)',
+        },
+      },
+        h('h3', { style: { margin: '0 0 6px', fontSize: '14px', fontWeight: 650, lineHeight: '20px' } }, text),
+        ...rows)
+      const row = (label, control, hint = '') => h('div', { style: gridStyle },
+        h('div', { style: { display: 'grid', gap: '3px', minWidth: 0 } },
           h('span', { style: labelStyle }, label),
-          h('div', { style: hintStyle }, hint)),
+          hint ? h('div', { style: { ...hintStyle, whiteSpace: 'pre-line', overflowWrap: 'anywhere' } }, hint) : null),
         h('div', { style: controlStyle }, control))
       const switchButton = (on, label, onToggle, key) => h('button', {
         type: 'button',
@@ -1157,8 +1169,8 @@
         onClick: onToggle,
         style: {
           flex: 'none',
-          width: '36px',
-          height: '20px',
+          width: '42px',
+          height: '24px',
           borderRadius: '999px',
           border: 'none',
           padding: '2px',
@@ -1170,7 +1182,7 @@
           transition: 'background 120ms ease',
         },
       }, h('span', {
-        style: { width: '16px', height: '16px', borderRadius: '50%', background: 'var(--dsw-alias-bg-overlay, #fff)' },
+        style: { width: '20px', height: '20px', borderRadius: '50%', background: 'var(--dsw-alias-bg-overlay, #fff)' },
       }))
       // Same layout the PR gave the pacing rows, but the input keeps its own draft and
       // only commits on blur/Enter: clamping every keystroke made the field impossible
@@ -1201,24 +1213,26 @@
       return h(React.Fragment, null,
         h('div', {
           'data-composer-quill': 'settings-row',
-          style: { display: 'flex', flexDirection: 'column', maxWidth: '520px', padding: '4px 0 8px' },
+          style: { display: 'grid', gap: '12px', minWidth: 0, maxWidth: '680px', padding: '8px 0 16px', color: 'var(--dsw-alias-label-primary, #202739)' },
         },
-          h('div', {
-            style: { color: 'var(--dsw-alias-label-primary)', fontSize: '15px', lineHeight: '22px', fontWeight: 600 },
+          h('h2', {
+            style: { margin: '0 0 4px', fontSize: '24px', lineHeight: '30px', fontWeight: 650, letterSpacing: '-0.02em' },
           }, t('settings.title')),
 
-          section(t('settings.section.keys')),
-          row(t('settings.keys.accept'), h(KeyRecorder, { t, config, field: 'accept', value: keys.accept, keys, onWarn: requestKeySave })),
-          row(t('settings.keys.dismiss'), h(KeyRecorder, { t, config, field: 'dismiss', value: keys.dismiss, keys, onWarn: requestKeySave })),
-          row(t('settings.keys.manual'), h(KeyRecorder, { t, config, field: 'manual', value: keys.manual, keys, onWarn: requestKeySave })),
+          section(t('settings.section.capability'),
+            row(t('settings.next'),
+              switchButton(nextEnabled, t('settings.next'), () => config.set({ nextEnabled: !nextEnabled }), 'settings-next'),
+              t('settings.next.hint')),
+            row(t('settings.compose'),
+              switchButton(composeEnabled, t('settings.compose'), () => config.set({ composeEnabled: !composeEnabled }), 'settings-compose'),
+              t('settings.compose.hint'))),
 
-          section(t('settings.section.capability')),
-          rowWithHint(t('settings.next'), t('settings.next.hint'),
-            switchButton(nextEnabled, t('settings.next'), () => config.set({ nextEnabled: !nextEnabled }), 'settings-next')),
-          rowWithHint(t('settings.compose'), t('settings.compose.hint'),
-            switchButton(composeEnabled, t('settings.compose'), () => config.set({ composeEnabled: !composeEnabled }), 'settings-compose')),
+          section(t('settings.section.keys'),
+            row(t('settings.keys.accept'), h(KeyRecorder, { t, config, field: 'accept', value: keys.accept, keys, onWarn: requestKeySave })),
+            row(t('settings.keys.dismiss'), h(KeyRecorder, { t, config, field: 'dismiss', value: keys.dismiss, keys, onWarn: requestKeySave })),
+            row(t('settings.keys.manual'), h(KeyRecorder, { t, config, field: 'manual', value: keys.manual, keys, onWarn: requestKeySave }))),
 
-          section(t('settings.section.behaviour')),
+          section(t('settings.section.behaviour'),
           row(t('settings.mode'), h('select', {
             'data-composer-quill': 'settings-mode',
             'aria-label': t('settings.mode'),
@@ -1258,9 +1272,9 @@
           },
             h('option', { value: 'auto' }, t('settings.language.autoWith').replace('{locale}', browserLocale() || 'zh')),
             h('option', { value: 'zh' }, '中文'),
-            h('option', { value: 'en' }, 'English'))),
+            h('option', { value: 'en' }, 'English')))),
 
-          section(t('settings.section.model')),
+          section(t('settings.section.model'),
           row(t('settings.model'), h(ModelPicker, { t, config })),
           row(t('settings.reasoning'), h('select', {
             'data-composer-quill': 'settings-reasoning',
@@ -1273,23 +1287,20 @@
             h('option', { value: 'low' }, t('settings.reasoning.low')),
             h('option', { value: 'high' }, t('settings.reasoning.high')),
             h('option', { value: 'max' }, t('settings.reasoning.max'))),
-            t('settings.reasoning.hint')),
+            t('settings.reasoning.hint'))),
 
-          section(t('settings.section.pace')),
+          section(t('settings.section.pace'),
           row(t('settings.debounce'), numberField(
             'settings-debounce', t('settings.debounce'), settings.debounceMs, 80, 2000, 50,
             (next) => config.set({ debounceMs: next }))),
           row(t('settings.timeout'), numberField(
             'settings-timeout', t('settings.timeout'), settings.timeoutMs, 3000, 60000, 1000,
-            (next) => config.set({ timeoutMs: next }))),
+            (next) => config.set({ timeoutMs: next })))),
 
-          section(t('settings.section.usage')),
-          h(UsagePanel, { t, sessionId: props.sessionId }),
+          section(t('settings.section.usage'), h(UsagePanel, { t, sessionId: props.sessionId })),
 
-          section(t('settings.section.learning')),
-          row(t('settings.learning'), h('span', {
-            style: { ...labelStyle, textAlign: 'right', fontVariantNumeric: 'tabular-nums' },
-          }, learningText))),
+          section(t('settings.section.learning'),
+            h('p', { style: { ...hintStyle, margin: '0', fontVariantNumeric: 'tabular-nums' } }, learningText))),
         pendingKey === null
           ? null
           : h(KeyWarningDialog, {

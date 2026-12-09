@@ -202,13 +202,13 @@ window.fetch = async (url, init) => {
 window.__DSH_COMPOSER_QUILL_TOKEN__ = 'harness-token'
 
 const labels = {
-  'settings.section.keys': '键盘',
-  'settings.section.capability': '能力',
-  'settings.section.behaviour': '行为',
-  'settings.section.pace': '节奏',
+  'settings.section.keys': '快捷键',
+  'settings.section.capability': '建议',
+  'settings.section.behaviour': '触发与语言',
+  'settings.section.pace': '等待时间',
   'settings.section.model': '模型',
-  'settings.section.usage': '消耗',
-  'settings.section.learning': '学习',
+  'settings.section.usage': '用量',
+  'settings.section.learning': '采纳反馈',
   'settings.next': '下一句',
   'settings.compose': '补写',
   'settings.mode': '模式',
@@ -218,7 +218,6 @@ const labels = {
   'settings.language.autoWith': '跟随系统 ({locale})',
   'settings.debounce': '停顿',
   'settings.timeout': '超时',
-  'settings.learning': '采纳反馈',
   'settings.learningEmpty': '还没有样本（采纳 / 忽略都会计入）',
   'usage.today': '今天',
   'usage.session': '本会话',
@@ -275,8 +274,6 @@ const labels = {
   'hint.retry': '重试',
   'hint.retrying': '重试中…',
   'hint.history': '按 {key} 补全（历史）',
-  'hint.keys': '{accept} 采纳 · {dismiss} 关闭 · {manual} 手动',
-  'hint.busy': '回答中 · 建议暂停',
   'hint.position': '第 {index}/{total} 条，←/→ 切换',
   'glue.label': '{label}：{value}',
   'glue.dot': ' · ',
@@ -296,7 +293,12 @@ async function main() {
   const registered = []
   const ctx = {
     effect: (fn) => { const off = fn(); return typeof off === 'function' ? off : () => {} },
-    locale: { register: () => () => {} },
+    locale: {
+      register: (_namespace, dictionaries) => {
+        for (const [key, text] of Object.entries(dictionaries.zh)) labels[key] ??= text
+        return () => {}
+      },
+    },
     // The plugin reads draft attachments and their upload receipts through
     // `ctx.conversation`; without it the port falls back to "no-conversation" and the
     // attachment key can never change.
@@ -963,7 +965,7 @@ async function main() {
     async typeAheadWatched(text) {
       const read = () => {
         const ghost = document.querySelector('[data-composer-quill="text"]')
-        const chip = document.querySelector('[data-composer-quill="dock-suggestion"]')
+        const chip = document.querySelector('[data-composer-quill="proposal-preview"]')
         return {
           ghost: ghost && getComputedStyle(ghost).display !== 'none' ? ghost.textContent ?? '' : '',
           chip: chip ? chip.textContent ?? '' : '',

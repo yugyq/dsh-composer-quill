@@ -113,10 +113,47 @@ def main() -> int:
         ghost = snap["text"]["text"] if snap["text"] else ""
         ok = bool(chip) and ("按 Tab" in chip) and bool(ghost)
         record("S1 逐字输入后给出建议", ok, f"chip={chip[:28]!r} ghost={ghost!r}")
+        # The real host centers the input card inside a wider dock slot.
+        alignment = """() => {
+            const preview = document.querySelector('[data-composer-quill="proposal-preview"]');
+            const action = document.querySelector('[data-composer-quill="proposal-action"]');
+            const field = document.querySelector('[data-composer-input]');
+            const card = field.closest('[data-composer-card]');
+            const shell = card.getBoundingClientRect();
+            const frame = document.querySelector('[data-composer-quill="dock-frame"]').getBoundingClientRect();
+            const text = preview.getBoundingClientRect();
+            const bounds = field.getBoundingClientRect();
+            const dock = preview.closest('[data-composer-quill="dock"]').getBoundingClientRect();
+            return Math.abs(text.left - bounds.left) <= 2
+                && Math.abs(action.getBoundingClientRect().right - bounds.right) <= 2
+                && action.clientWidth >= action.scrollWidth
+                && Math.abs(frame.left - shell.left) <= 1 && Math.abs(frame.right - shell.right) <= 1
+                && frame.bottom >= shell.top && frame.bottom <= shell.top + 2
+                && Math.abs((text.top + text.bottom - frame.top - frame.bottom) / 2) <= 1
+                && Math.abs(frame.height - dock.height) <= 1
+                && getComputedStyle(card).borderTopLeftRadius === '0px'
+                && bounds.left - dock.left > 70;
+        }"""
+        card = page.locator("#shell > .card")
+        for width in (500, 360):
+            card.evaluate("""(card, width) => {
+                card.style.width = width + 'px';
+                card.style.marginInline = 'auto';
+                card.style.marginTop = '8px';
+            }""", width)
+            page.wait_for_function(alignment)
+        card.evaluate("card => { card.style.width = ''; card.style.marginInline = ''; card.style.marginTop = ''; }")
+        frame = page.locator('[data-composer-quill="dock-frame"]').element_handle()
         h("accept()")
         page.wait_for_timeout(150)
         inserted = page.evaluate("() => window.__harnessInserted || null")
         record("S1 Tab 采纳", bool(inserted), f"inserted={inserted!r}")
+        joined = card.evaluate("""card => card.hasAttribute('data-composer-quill-joined')
+            && getComputedStyle(card).borderTopLeftRadius === '0px'""")
+        undo_visible = page.locator('[data-composer-quill="dock-undo"]').is_visible()
+        same_frame = frame.evaluate("el => el.isConnected")
+        record("S101 建议随居中输入框对齐", joined and undo_visible and same_frame,
+            f"输入卡片宽度 500px → 360px，外框贴合；采纳后复用外框={same_frame} 撤销入口={undo_visible}")
 
         # ---- S2 快速连打：不应卡在补写中，也不应长时间空白
         reset("")
@@ -395,15 +432,11 @@ def main() -> int:
         h("setComposeTiming({first: 2500, step: 120})")
         ahead4 = base4 + base4_tail[:1]
         # 每次 DOM 变化都读一次：不一致只活到下一帧，定时采样会漏掉它（试过，漏）。
-        # 工具条是「<提示>：<尾巴>」，按第一个全角冒号切出尾巴再和灰字比。
-        def chip_tail_of(text):
-            return text.split("：", 1)[1].strip() if "：" in text else text.strip()
-
         seen4 = h(f"typeAheadWatched({json.dumps(ahead4)})")
         pairs4 = [
-            (chip_tail_of(s["chip"]), s["ghost"])
+            (s["chip"], s["ghost"])
             for s in seen4["frames"]
-            if s["ghost"] and chip_tail_of(s["chip"])
+            if s["ghost"] and s["chip"]
         ]
         disagree4 = [p for p in pairs4 if p[0] != p[1]]
         record(
@@ -733,20 +766,60 @@ def main() -> int:
             f"首次={first_chip[:14]!r} 切回={again[:14]!r} hydrated={len(hydrated)} 模型请求={[(c.get('mode'), c.get('draft')) for c in predicts]}",
         )
 
-        # ---- S17 dock 行常驻：空闲时也在，且高度不跳
-        reset("")
-        page.wait_for_timeout(600)
-        idle = h("snapshot()")
-        idle_dock = idle["dock"]
-        idle_hint = (idle.get("hint") or {}).get("text", "")
-        page.wait_for_timeout(1500)
-        typing = h("snapshot()")
-        dock_heights = [x["dock"]["rect"]["h"] for x in (idle, typing) if x["dock"]]
+        # ---- S17 手动模式下只在真实请求期间显示进度，状态切换不挪动输入框
+        idle_page = browser.new_page()
+        idle_page.add_init_script("""localStorage.setItem("dsh.composer-quill.config", JSON.stringify({mode: "manual"}))""")
+        idle_page.goto(URL)
+        idle_page.wait_for_function("window.__harnessReady === true")
+        idle_dock = idle_page.locator('[data-composer-quill="dock"]')
+        idle_dock.wait_for()
+        idle_card = idle_page.locator('[data-composer-card]')
+        idle_card.evaluate("card => { card.style.marginTop = '8px' }")
+        idle = idle_dock.inner_text() == ""
+        idle_page.evaluate("""() => {
+            window.__harness.setComposeTiming({first: 1100, step: 180});
+            window.__harness.type("手动补写之前不显示加载状态");
+        }""")
+        idle_page.locator('[data-composer-input]').focus()
+        idle_page.wait_for_timeout(320)
+        before_ask = idle_dock.inner_text() == ""
+        y_before = idle_card.bounding_box()["y"]
+        idle_page.keyboard.press("Control+Shift+Space")
+        pending = idle_page.locator('[data-composer-quill="dock-pending"]')
+        pending.wait_for(timeout=5000)
+        waiting_frame = idle_page.locator('[data-composer-quill="dock-frame"]')
+        waiting_frame.wait_for(timeout=5000)
+        y_pending = idle_card.bounding_box()["y"]
+        idle_page.keyboard.press("Escape")
+        idle_page.wait_for_function("""() => document.querySelector('[data-composer-quill="dock"]').childElementCount === 0""", timeout=5000)
+        y_after = idle_card.bounding_box()["y"]
+        clean = idle_card.evaluate("""card => !card.hasAttribute('data-composer-quill-joined')
+            && getComputedStyle(card).borderTopLeftRadius === '14px'""")
+        idle_page.keyboard.press("Control+Shift+Space")
+        pending.wait_for(timeout=5000)
+        waiting_frame.wait_for(timeout=5000)
+        frame_node = waiting_frame.element_handle()
+        waiting_box = waiting_frame.bounding_box()
+        pending_box = pending.bounding_box()
+        preview = idle_page.locator('[data-composer-quill="proposal-preview"]')
+        preview.wait_for(timeout=5000)
+        preview_box = preview.bounding_box()
+        same_frame = frame_node.evaluate("el => el.isConnected") and waiting_frame.bounding_box() == waiting_box
+        text_center_delta = abs(pending_box["y"] + pending_box["height"] / 2 - preview_box["y"] - preview_box["height"] / 2)
+        y_suggestion = idle_card.bounding_box()["y"]
+        idle_page.evaluate("""() => {
+            window.__harness.setRunning(true);
+            window.__harness.render(window.__harness.draft());
+        }""")
+        idle_page.wait_for_timeout(600)
+        quiet_during_reply = idle_page.locator('[role="status"]').inner_text() == ""
+        idle_page.close()
         record(
-            "S17 建议行常驻不消失",
-            bool(idle_dock) and bool(typing["dock"]) and len(set(dock_heights)) <= 1
-            and bool(idle_hint or (idle.get("proposal") or {}).get("text")),
-            f"空闲 hint={idle_hint[:16]!r} proposal={((idle.get('proposal') or {}).get('text') or '')[:16]!r} 高度={dock_heights}",
+            "S17 加载和建议共用同一上沿",
+            idle and before_ask and clean and quiet_during_reply and same_frame and text_center_delta <= 1
+            and y_before == y_pending == y_after == y_suggestion,
+            f"空闲={idle} 触发前无加载={before_ask} Esc 后无残留={clean} 回答中不误播报={quiet_during_reply} "
+            f"复用外框={same_frame} 文字中心偏差={text_center_delta:.2f}px 输入框位置={[y_before, y_pending, y_after, y_suggestion]}",
         )
 
         # ---- S18 草稿在建议之内继续输入：复用旧尾巴，延后请求
@@ -800,7 +873,7 @@ def main() -> int:
         page.wait_for_timeout(1200)
         snap = h("snapshot()")
         chip = proposal_of(snap)
-        learned_first = chip.split("：", 1)[-1][:12]
+        learned_first = chip[:12]
         record(
             "S20 学到偏好后重排候选",
             "把刚才那段报错" in chip and "第 1/2 条" in chip,
@@ -1155,7 +1228,22 @@ def main() -> int:
                 })"""
         )
         unnamed = [key for key, name in names if not name]
-        record("S33 设置控件都有可访问名", not unnamed, f"缺名: {unnamed} 全部={names}")
+        narrow = page.evaluate("""() => {
+            const host = document.getElementById('settings-host');
+            host.style.width = '320px';
+            const panel = host.querySelector('[data-composer-quill="settings-row"]');
+            const first = panel.querySelector('section');
+            const row = first.querySelector('button').parentElement.parentElement;
+            return {
+                overflow: panel.scrollWidth > panel.clientWidth,
+                stacked: row.lastElementChild.offsetTop > row.firstElementChild.offsetTop,
+            };
+        }""")
+        record(
+            "S33 设置控件有可访问名且窄窗口可读",
+            not unnamed and not narrow["overflow"] and narrow["stacked"],
+            f"缺名: {unnamed} 窄窗口={narrow}",
+        )
         page.reload()
         page.wait_for_function("() => window.__harnessReady === true", timeout=30000)
 
@@ -1361,7 +1449,7 @@ def main() -> int:
         h("setComposeMode('ok')")
         h("type('')")
 
-        # ---- S42 「没有需要改的地方」要说出来，2.5 秒后回到按键提示
+        # ---- S42 「没有需要改的地方」要说出来，2.5 秒后回到空闲
         page.reload()
         page.wait_for_function("() => window.__harnessReady === true", timeout=30000)
         page.wait_for_timeout(300)
@@ -1382,14 +1470,63 @@ def main() -> int:
         after_ttl = page.evaluate(
             """() => {
                 const empty = document.querySelector('[data-composer-quill="dock-empty"]');
-                const hint = document.querySelector('[data-composer-quill="dock-hint"]');
-                return { empty: empty ? empty.textContent : null, hint: Boolean(hint) };
+                const row = document.querySelector('[data-composer-quill="dock"]');
+                return { empty: empty ? empty.textContent : null, idle: row?.childElementCount === 0 };
             }"""
         )
+        new_page = browser.new_page()
+        new_page.goto(URL)
+        new_page.wait_for_function("window.__harnessReady === true")
+        new_page.evaluate("""() => {
+            const fetch = window.fetch;
+            window.fetch = async (url, init) => {
+                const body = JSON.parse(init?.body || '{}');
+                if (body.sessionId === 'new-empty-session' && String(url).includes('/history')) {
+                    return new Response(JSON.stringify({items: []}), {
+                        headers: {'content-type': 'application/json'}
+                    });
+                }
+                if (body.mode === 'next' && body.sessionId === 'new-empty-session') {
+                    await new Promise(resolve => { window.__returnEmptyNext = resolve; });
+                    return new Response(JSON.stringify({candidates: [], reason: 'empty-thread'}), {
+                        headers: {'content-type': 'application/json'}
+                    });
+                }
+                return fetch(url, init);
+            };
+            window.__emptyNoticeSeen = false;
+            window.__newSessionFrameSeen = false;
+            const observer = new MutationObserver(() => {
+                if (document.querySelector('[data-composer-quill="dock-empty"]')) window.__emptyNoticeSeen = true;
+                if (document.querySelector('[data-composer-quill="dock-frame"]')) window.__newSessionFrameSeen = true;
+            });
+            observer.observe(document.getElementById('dock'), {childList: true, subtree: true});
+            window.__harness.setSession('new-empty-session');
+        }""")
+        new_page.wait_for_function("typeof window.__returnEmptyNext === 'function'", timeout=5000)
+        new_page.wait_for_timeout(230)
+        new_page.evaluate("window.__returnEmptyNext()")
+        new_page.wait_for_function("""() => {
+            const state = window.__harness.store();
+            return state?.sessionId === 'new-empty-session' && state.phase === 'empty' && state.kind === 'next';
+        }""", timeout=5000)
+        new_page.wait_for_timeout(200)
+        blank_session = new_page.evaluate("""() => !window.__emptyNoticeSeen
+            && !window.__newSessionFrameSeen
+            && document.querySelector('[data-composer-quill="dock"]').childElementCount === 0""")
+        new_page.evaluate("""() => {
+            window.__harness.setComposeTiming({first: 350, step: 180});
+            window.__harness.typeLive('检查新会话草稿里的这段配置', {delay: 25});
+        }""")
+        new_page.locator('[data-composer-quill="dock-pending"]').wait_for(timeout=5000)
+        ready = new_page.locator('[data-composer-quill="proposal-action"]')
+        ready.wait_for(timeout=5000)
+        compose_works = ready.is_visible()
+        new_page.close()
         record(
-            "S42 没有需要改的地方要说出来",
-            bool(empty_chip) and after_ttl["empty"] is None and after_ttl["hint"],
-            f"先显示 {empty_chip!r}，2.7s 后 empty={after_ttl['empty']!r} hint={after_ttl['hint']}",
+            "S42 草稿无待改项才显示补写完成",
+            bool(empty_chip) and after_ttl["empty"] is None and after_ttl["idle"] and blank_session and compose_works,
+            f"草稿显示 {empty_chip!r}，2.7s 后恢复空闲={after_ttl['idle']}；新会话无闪现={blank_session}，打字后仍能补写={compose_works}",
         )
         h("setComposeMode('ok')")
         h("type('')")
@@ -2297,7 +2434,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 100
+EXPECTED_SCENARIOS = 101
 
 
 if __name__ == "__main__":
