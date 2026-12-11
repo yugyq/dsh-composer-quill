@@ -20,7 +20,6 @@ body:
     attributes:
       label: Plugin version
       description: Enter the installed version if you could not copy the diagnostic summary.
-      placeholder: 0.31.56
     validations:
       required: false
 
@@ -60,7 +59,8 @@ body:
     attributes:
       label: The relevant log lines
       description: |
-        `~/.dsh/composer-quill.log`, one JSON object per line. The useful ones:
+        In the default desktop profile, the log is `~/.dsh/profiles/desktop/composer-quill.log`.
+        With a custom DSH home or profile, look for `composer-quill.log` in that profile's state directory.
 
         - `empty-reply` — the model returned nothing; shows the cap and finish reason
         - `result` — how many candidates came back and why they were dropped

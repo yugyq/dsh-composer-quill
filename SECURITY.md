@@ -41,7 +41,7 @@ Five routes are registered on the DSH web server. All of them require either thi
 | `POST /composer-quill/predict` | Suggestions |
 | `POST /composer-quill/history` | Your own past messages, for history completion |
 | `POST /composer-quill/beacon` | Diagnostics from the UI |
-| `POST /composer-quill/usage` | Read or reset the usage ledger |
+| `POST /composer-quill/usage` | Read or reset the usage ledger, or retrieve the version, install category, and client registration status for the diagnostic summary |
 | `POST /composer-quill/models` | The provider and model list for the settings page |
 
 ## Reporting

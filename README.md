@@ -1,18 +1,28 @@
 # 续笔 · DSH 输入框补全
 
-在 DeepSeek Harness（DSH）里停顿片刻，续笔会接着写草稿。它也能整理整段草稿，或在一轮对话结束后给出下一句建议。[English](README.en.md)
+续笔是 DeepSeek Harness（DSH）的输入框插件。写到一半停顿时，灰字会接在草稿后面。**按 Tab 写入草稿，采纳后可在输入框上沿撤销。**
+
+[安装](#安装) · [快速上手](#快速上手) · [界面图集](docs/DETAIL.md#界面预览) · [版本记录](CHANGELOG.md) · [English](README.en.md)
 
 ![DSH 实机截图，输入框上沿显示补写建议，灰字接在草稿后面](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/composer-completion.png)
 
 ## 安装
 
-需要 DSH `>=0.2.1-rc.2 <0.3.0`。在 **设置 → 插件 → 添加插件** 中输入 `dsh-composer-quill`，或运行：
+适用于 DSH 0.2.x，最低版本为 `0.2.1-rc.2`。在桌面端左侧打开「插件」，点「添加插件」，输入 `dsh-composer-quill`。也可以运行以下命令。
 
 ```bash
 dsh plugin --profile desktop add dsh-composer-quill
 ```
 
-安装或更新后，彻底退出并重新打开 DSH。模型建议默认使用当前会话的模型，也可在续笔设置中单独选择。续笔是第三方插件。[npm](https://www.npmjs.com/package/dsh-composer-quill) · [版本记录](CHANGELOG.md)
+安装或更新后，彻底退出并重新打开 DSH。续笔是第三方插件。[npm](https://www.npmjs.com/package/dsh-composer-quill)
+
+## 快速上手
+
+1. 打开新会话，选一个已配置的模型，在输入框里写「帮我整理这段构建日志，先标出失败的步骤，再列出」。
+2. 停顿一下，等灰字接在后面。按 `Tab`，或点击输入框上沿右侧的采纳提示，把建议写入草稿。
+3. 点上沿的「撤销」即可取回原草稿。检查草稿后，由你决定是否发送。
+
+有草稿时也可以按 `Ctrl+Shift+Space` 立即请求补写。续笔默认使用当前会话的模型，也可在续笔设置中单独选择。
 
 ## 在输入框里使用
 
@@ -23,7 +33,7 @@ dsh plugin --profile desktop add dsh-composer-quill
 | 接着聊下一句 | 一轮对话结束后，或回到有对话内容的会话时，空输入框可以出现候选。 | 把所选候选写入空草稿。 |
 | 从历史续写 | 输入的开头与自己在当前会话发过的消息相符时，直接补出后文。 | 把历史消息的剩余文字加到草稿，此过程无需调用模型。 |
 
-输入框上沿固定保留，空闲时提示如何获取建议。加载、建议、重试和撤销都在原位显示。用 Tab 或点击右侧的操作提示采纳，随后可点「撤销」恢复原草稿。发送消息仍由你操作。[更多界面截图](docs/DETAIL.md#界面预览)
+空白新会话的输入框上沿会提示如何开始。加载、建议、重试和撤销都在同一位置显示。
 
 | 按键 | 作用 |
 | --- | --- |
@@ -32,7 +42,7 @@ dsh plugin --profile desktop add dsh-composer-quill
 | `Esc` | 关闭当前建议，同一份草稿可用手动快捷键重新请求。 |
 | `Ctrl+Shift+Space` | 立即请求建议。空输入框请求「下一句」，有草稿时请求补写。 |
 
-三个快捷键可在 **设置 → 续笔 → 快捷键** 重新录制。续笔会等输入法组字结束再处理。需要用 Tab 切换焦点时，先按 Esc 关掉建议。
+采纳、关闭和手动请求的快捷键可在 **设置 → 续笔 → 快捷键** 重新录制。续笔会等输入法组字结束再处理。需要用 Tab 切换焦点时，先按 Esc 关掉建议。
 
 ## 设置与用量
 
@@ -61,16 +71,16 @@ dsh plugin --profile desktop add dsh-composer-quill
 
 ## 隐私与排障
 
-反馈问题前，可在 **设置 → 续笔 → 诊断信息** 复制版本、构建标识、安装来源和加载状态。
+反馈问题前，可在 **设置 → 续笔 → 诊断信息** 复制版本、构建标识、安装来源和加载状态。如果找不到续笔设置，请在反馈中注明 DSH 版本、续笔版本和安装方式。
 
 模型请求走 DSH 配置的路由，可能包含草稿、相关对话和模型支持的附件。建议缓存、用量账本和诊断日志保存在本机，建议缓存含正文。分享日志前请移除私密内容。[安全说明](SECURITY.md) · [日志与开发指南](docs/DEVELOPMENT.md) · [反馈问题](https://github.com/yugyq/dsh-composer-quill/issues)
 
 ## 开发
 
-CI 覆盖单测 336 项、浏览器场景 101 项，包括流式补写、键盘采纳、撤销、会话切换和窄窗口布局。
+CI 运行离线单测和浏览器回归，覆盖流式补写、键盘采纳、撤销、会话切换和窄窗口布局。
 
 ```bash
-npm test          # 336 项离线单测
+npm test          # 离线单测
 npm run test:ui   # 浏览器回归
 ```
 

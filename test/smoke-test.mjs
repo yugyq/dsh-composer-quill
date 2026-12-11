@@ -7154,11 +7154,8 @@ check('the manifest admits the runtimes we test and refuses 0.3 prereleases', ()
 })
 
 // ---- documentation counts -------------------------------------------------
-// README and DEVELOPMENT state how many checks and scenarios exist. Those four
-// numbers were maintained by hand and three of them had already drifted (272
-// when the suite had 293). The comparison lives here, after every check has
-// registered and before the summary prints, because it must not itself be a
-// `check()`: it would change the number it verifies.
+// DEVELOPMENT states the check and scenario counts. Verify them here before
+// the remaining documentation checks, keeping this assertion out of the count.
 // A filtered run cannot speak for the whole suite: only part of it ran.
 check('a painted stream switches from the retained proposal to its own id', () => {
   const { createGhostStore } = moduleExports.__test
@@ -7215,13 +7212,7 @@ if (filterArg === undefined) {
   const highestLabel = labels.length === 0 ? Number.NaN : Math.max(...labels)
 
   const claims = [
-    ['README.md', '单测 (\\d+) 项', passed + failed],
-    ['README.md', '(\\d+) 项离线单测', passed + failed],
-    ['README.en.md', '(\\d+) unit checks', passed + failed],
-    ['README.en.md', '(\\d+) offline unit checks', passed + failed],
     ['docs/DEVELOPMENT.md', '(\\d+) 条用例', passed + failed],
-    ['README.md', '浏览器场景 (\\d+) 项', scenarios],
-    ['README.en.md', '(\\d+) browser scenarios', scenarios],
     ['docs/DEVELOPMENT.md', '(\\d+) 条场景', scenarios],
     ['docs/DEVELOPMENT.md', '编号 S1–S(\\d+)，', highestLabel],
   ]
