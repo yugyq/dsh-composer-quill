@@ -336,10 +336,22 @@ python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.33
 
 默认给补写使用可重复的流式响应。用 `--live-model` 走 DSH 实际配置的模型。验证待发布的本地包时，可通过 `--package` 指定 `npm pack` 生成的归档。
 
+### 宿主兼容性回归
+
+准备 Node.js 24.22.3 或兼容版本，以及 Python Playwright 和 Chromium。下面的命令从 npm 下载固定的 DSH `0.2.2-rc.5` 和 `0.2.3-alpha.4`，为每个宿主创建独立的临时 profile。验证分两次启动，检查浏览器实际请求的模块、页面挂载和客户端版本，再验证组字、补写、Tab 采纳与撤销。补写使用受控流式响应。
+
+```powershell
+npm run check:compat -- --from 0.33.28 --to 0.33.29
+```
+
+测试候选包时加 `--package` 并传入归档路径。核对新宿主时，用可重复的 `--runtime` 传入确切版本。
+
+### 提交与发布
+
 1. 改 `client/prelude.js` 的 `BUILD` 与 `package.json` 的 `version`（必须同步，`build` 是排障时的版本凭证），再 `npm run build:client`。
 2. `npm test` 全绿（或 `node test/smoke-test.mjs`）。
 3. `npm run test:ui` 全绿（改过 `client/` 先 `npm run build:client`；改过 `dev/harness/src.js` 会由脚本重建 bundle）。
-4. 相关真机脚本跑一遍，确认没有回归。
+4. 相关真机脚本跑一遍，确认没有回归。涉及插件加载、升级或输入框集成时，用 `npm run check:compat` 验证候选包。
    同机再跑一次 `npm run check:funnel`（读取 `~/.dsh/composer-quill.log`）：退出码必须是 0。要单独查看指定版本的数据，可运行 `node dev/probes/funnel.mjs --days=1 --build=0.33.24`。
    漏斗会把 `capture`（宿主产出）和 `shown`（客户端首次展示）按 ID 对齐。展示率以有展示记录的版本的宿主产出为分母，展示后的采纳率以可见建议为分母。提前采纳时，流被取消仍保留已展示及采纳记录。旧日志缺少展示事件，只能计算按产出统计的历史比率。
 

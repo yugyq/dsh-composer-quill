@@ -11,6 +11,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from urllib.parse import unquote, urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -91,15 +92,38 @@ def start_host(launcher, root, environment, stage):
                     process.wait(timeout=10)
 
 
-def open_composer(page, url, log, version):
-    page.goto(url, wait_until="domcontentloaded", timeout=30000)
-    page.locator(DOCK).wait_for(timeout=25000)
+def open_composer(page, url, log, version, check_module=False):
+    module_responses = []
+    origin = urlsplit(url).netloc
+
+    def note_module(response):
+        target = urlsplit(response.url)
+        asset = "dsh-composer-quill/client.js"
+        direct = unquote(target.path) == f"/plugins/{asset}"
+        combo = target.path == "/plugins/" and target.query.startswith("?") and (
+            asset in [unquote(item) for item in target.query[1:].split("&", 1)[0].split(",")]
+        )
+        if target.netloc == origin and (direct or combo):
+            module_responses.append(response.status)
+
+    if check_module:
+        page.on("response", note_module)
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        page.locator(DOCK).wait_for(timeout=25000)
+    finally:
+        if check_module:
+            page.remove_listener("response", note_module)
+    if check_module and not any(status in (200, 304) for status in module_responses):
+        raise AssertionError(f"No successful Quill module response for {version}: {module_responses}")
     intro = page.get_by_role("dialog").get_by_role("button", name=re.compile(r"^(继续|Continue)$"))
     if intro.is_visible():
         intro.click()
     for _ in range(30):
         builds = {row.get("build") for row in read_rows(log) if row.get("stage") in ("module", "apply", "dock")}
         if builds == {version}:
+            if check_module:
+                print(f"PASS: {version} module responded, composer mounted and client build matched", flush=True)
             return
         page.wait_for_timeout(100)
     raise AssertionError(f"Loaded client builds {builds!r}; expected {version}")
@@ -234,40 +258,50 @@ def smoke_after_restart(page, log, live_model):
         print("Completion used a controlled SSE response; DSH startup and UI were live.", flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dsh", type=Path, required=True, help="Path to the DSH launcher")
-    parser.add_argument("--from", dest="prior", required=True, help="Previous npm version")
-    parser.add_argument("--to", dest="target", required=True, help="Expected updated version")
-    parser.add_argument("--package", type=Path, help="Optional local npm archive for the updated version")
-    parser.add_argument("--live-model", action="store_true", help="Use the configured model and record real model usage")
-    args = parser.parse_args()
-    if any(re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version) is None for version in (args.prior, args.target)):
-        parser.error("Use exact package versions")
-    launcher = args.dsh.resolve(strict=True)
-    archive = args.package.resolve(strict=True) if args.package else None
+def exact_version(version):
+    return re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version) is not None
 
+
+def verify_upgrade(launcher, prior, target, archive=None, live_model=False, check_module=False):
     with tempfile.TemporaryDirectory(prefix="quill-installed-", ignore_cleanup_errors=True) as temp, sync_playwright() as p:
         root = Path(temp).resolve()
         environment = {**os.environ, "DSH_HOME": str(root), "DSH_COMPOSER_QUILL_NO_CACHE": "1",
                        "npm_config_registry": "https://registry.npmjs.org"}
-        candidate = f"dsh-composer-quill@{args.target}"
+        environment.pop("DSH_PROFILE_DIR", None)
+        candidate = f"dsh-composer-quill@{target}"
         if archive is not None:
             local_package = root / "candidate.tgz"
             shutil.copyfile(archive, local_package)
             candidate = str(local_package)
         browser = p.chromium.launch(headless=True, executable_path=CHROME or None)
-        install(launcher, root, environment, f"dsh-composer-quill@{args.prior}", args.prior)
+        install(launcher, root, environment, f"dsh-composer-quill@{prior}", prior)
         with start_host(launcher, root, environment, "before") as (url, log):
             page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="zh-CN")
-            open_composer(page, url, log, args.prior)
+            open_composer(page, url, log, prior, check_module)
             page.close()
-        install(launcher, root, environment, candidate, args.target)
+        install(launcher, root, environment, candidate, target)
         with start_host(launcher, root, environment, "after") as (url, log):
             page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="zh-CN")
-            open_composer(page, url, log, args.target)
-            print(f"PASS: DSH restarted and loaded {args.prior} → {args.target}", flush=True)
-            smoke_after_restart(page, log, args.live_model)
+            open_composer(page, url, log, target, check_module)
+            print(f"PASS: DSH restarted and loaded {prior} → {target}", flush=True)
+            smoke_after_restart(page, log, live_model)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dsh", type=Path, default=shutil.which("dsh"), help="Path to the DSH launcher (default: dsh on PATH)")
+    parser.add_argument("--from", dest="prior", required=True, help="Previous npm version")
+    parser.add_argument("--to", dest="target", required=True, help="Expected updated version")
+    parser.add_argument("--package", type=Path, help="Optional local npm archive for the updated version")
+    parser.add_argument("--live-model", action="store_true", help="Use the configured model and record real model usage")
+    args = parser.parse_args()
+    if args.dsh is None:
+        parser.error("DSH launcher not found on PATH; pass --dsh")
+    if not all(map(exact_version, (args.prior, args.target))):
+        parser.error("Use exact package versions")
+    launcher = args.dsh.resolve(strict=True)
+    archive = args.package.resolve(strict=True) if args.package else None
+    verify_upgrade(launcher, args.prior, args.target, archive, args.live_model)
 
 
 if __name__ == "__main__":

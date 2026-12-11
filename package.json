@@ -88,6 +88,7 @@
     "check:client": "node dev/tools/build-client.mjs --check",
     "check:assets": "node dev/tools/check-assets.mjs",
     "check:version": "node dev/tools/check-version.mjs",
+    "check:compat": "python dev/verify/verify_compatibility.py",
     "harness:build": "node dev/harness/build.mjs",
     "harness:install": "npm ci --prefix dev/harness --no-audit --no-fund",
     "check:types": "tsc -p tsconfig.json",
