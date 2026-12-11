@@ -1,6 +1,6 @@
 # 接口与流式协议
 
-> 适用版本：0.33.29 ｜ 五条路由、两种响应形态（JSON / SSE）
+> 适用版本：0.33.30 ｜ 五条路由、两种响应形态（JSON / SSE）
 
 ## 1. 鉴权
 
@@ -139,6 +139,8 @@ start{full} → done{reason:'unchanged', cached:true}  // 缓存里记着「无�
 SSE 路径的状态码在 `flushHeaders()` 之前确定：会话不活会在发流之前就返回 409，而不是伪装成 200 + error 帧。
 
 `/composer-quill/usage` 的响应除 `today`/`session`/`lifetime`/`byModel` 外，还带 `sessions`（按 `lastAt` 降序，最多 20 行，每行 `sessionId/calls/adopted/lastAt`）与 `adoptedUnknown`（没有会话 id 的采纳数）。
+
+带令牌的 `POST /composer-quill/usage` 也接受 `{"diagnostics":true}`，返回 `{diagnostics:{dshVersion,hostVersion,source,clientBundle}}`。该查询只读，优先于同一请求中的 `reset`。无法识别的宿主版本为 `null`，无法确认的安装来源为 `unknown`。
 
 同一套映射也用在 `/composer-quill/history`、`/usage`、`/models`：4xx 保留原义（`invalid-request` / `body-too-large`），5xx 只回一句「see the composer-quill log for details」——provider 的原文（请求片段、配额数字、上游 host）只进本地日志，不进响应体。
 

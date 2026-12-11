@@ -3,7 +3,8 @@
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.33.29'
+    const BUILD = '0.33.30'
+    const CLIENT_REVISION = '@@CLIENT_REVISION@@'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -93,6 +94,10 @@ const COVERED_DEBOUNCE_MS = 1200
       'settings.section.keys': '快捷键',
       'settings.section.learning': '采纳反馈',
       'settings.section.usage': '用量',
+      'settings.diagnostics': '诊断信息',
+      'settings.diagnostics.copy': '复制诊断信息',
+      'settings.diagnostics.copied': '已复制',
+      'settings.diagnostics.manual': '可手动复制下方信息',
   'settings.section.model': '模型',
   'settings.model': '插件使用模型',
   'settings.model.follow': '跟随当前会话',
@@ -187,6 +192,10 @@ const COVERED_DEBOUNCE_MS = 1200
       'settings.section.keys': 'Shortcuts',
       'settings.section.learning': 'Feedback',
       'settings.section.usage': 'Usage',
+      'settings.diagnostics': 'Diagnostics',
+      'settings.diagnostics.copy': 'Copy diagnostics',
+      'settings.diagnostics.copied': 'Copied',
+      'settings.diagnostics.manual': 'Copy the details below',
   'settings.section.model': 'Model',
   'settings.model': 'Model used by the plugin',
   'settings.model.follow': 'Follow the current session',
@@ -637,6 +646,14 @@ const COVERED_DEBOUNCE_MS = 1200
     async function fetchUsage(sessionId, signal) {
       const body = await callRoute('/composer-quill/usage', { sessionId }, signal)
       return body !== null && typeof body === 'object' ? body : null
+    }
+
+    async function fetchDiagnostics() {
+      const response = await fetch('/composer-quill/usage', {
+        method: 'POST', headers: requestHeaders(), body: JSON.stringify({ diagnostics: true }),
+        credentials: 'same-origin', signal: AbortSignal.timeout(4000),
+      })
+      return response.ok ? (await response.json())?.diagnostics ?? null : null
     }
 
     /** Which providers and models this installation can reach (no model call). */

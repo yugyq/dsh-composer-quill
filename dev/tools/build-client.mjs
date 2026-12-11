@@ -21,6 +21,7 @@
  * Zero dependencies on purpose: `npm test` runs from a bare checkout.
  */
 import { readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -54,7 +55,9 @@ export function buildClient() {
     // instead of slowly accumulating blank lines at every boundary.
     .map((relative) => readFileSync(join(root, relative), 'utf8').replace(/\n$/, ''))
     .join('\n')
-  return wrapper.replace(BODY_MARKER, body)
+  const client = wrapper.replace(BODY_MARKER, body)
+  const revision = createHash('sha256').update(client.replace(/\r\n/g, '\n')).digest('hex').slice(0, 12)
+  return client.replace("const CLIENT_REVISION = '@@CLIENT_REVISION@@'", `const CLIENT_REVISION = '${revision}'`)
 }
 
 const target = join(root, 'client.js')

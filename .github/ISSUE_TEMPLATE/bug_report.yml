@@ -5,16 +5,23 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. The two log lines below settle most cases without any back-and-forth.
+        In DSH, open Settings → Quill → Diagnostics and choose Copy diagnostics.
+        If the plugin settings are missing, fill in the versions you know and describe the loading failure.
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Quill diagnostics
+      description: Paste the summary from Quill settings.
+      render: text
 
   - type: input
     id: version
     attributes:
       label: Plugin version
-      description: Settings → Quill shows it, or run `npm view dsh-composer-quill version`
-      placeholder: 0.31.56
+      description: Enter the installed version if you could not copy the diagnostic summary.
     validations:
-      required: true
+      required: false
 
   - type: input
     id: dsh
@@ -22,7 +29,7 @@ body:
       label: DSH version
       placeholder: 0.2.2-rc.5
     validations:
-      required: true
+      required: false
 
   - type: dropdown
     id: kind
@@ -52,14 +59,15 @@ body:
     attributes:
       label: The relevant log lines
       description: |
-        `~/.dsh/composer-quill.log`, one JSON object per line. The useful ones:
+        In the default desktop profile, the log is `~/.dsh/profiles/desktop/composer-quill.log`.
+        With a custom DSH home or profile, look for `composer-quill.log` in that profile's state directory.
 
         - `empty-reply` — the model returned nothing; shows the cap and finish reason
         - `result` — how many candidates came back and why they were dropped
         - `usage-call` — which model ran and how many tokens it used
         - `error` / `compose-stream-error` / `history-error` — the failures
 
-        Paste the lines around the moment it went wrong. They contain no drafts, prompts or credentials.
+        Paste only the relevant lines and review them for private details first.
       render: text
     validations:
       required: false

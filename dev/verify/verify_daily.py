@@ -1270,6 +1270,18 @@ def main() -> int:
                 })"""
         )
         unnamed = [key for key, name in names if not name]
+        page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', { configurable: true,
+            value: { writeText: async (text) => { window.__copiedDiagnostic = text; } } })""")
+        copy_button = page.locator('[data-composer-quill="settings-copy-diagnostics"]')
+        copy_button.click()
+        page.wait_for_function("typeof window.__copiedDiagnostic === 'string'")
+        copied = page.evaluate("window.__copiedDiagnostic")
+        diagnostics_ok = all(part in copied for part in ("DSH: 0.2.2-rc.5", "Install source: local-link", "client bundle registered"))
+        diagnostics_ok = diagnostics_ok and "private-fixture-path" not in copied
+        page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', { configurable: true,
+            value: { writeText: async () => { throw new Error('denied'); } } })""")
+        copy_button.click()
+        fallback = page.locator('[data-composer-quill="settings-diagnostics-text"]').input_value()
         narrow = page.evaluate("""() => {
             const host = document.getElementById('settings-host');
             host.style.width = '320px';
@@ -1283,8 +1295,8 @@ def main() -> int:
         }""")
         record(
             "S33 设置控件有可访问名且窄窗口可读",
-            not unnamed and not narrow["overflow"] and narrow["stacked"],
-            f"缺名: {unnamed} 窄窗口={narrow}",
+            not unnamed and not narrow["overflow"] and narrow["stacked"] and diagnostics_ok and fallback == copied,
+            f"缺名: {unnamed} 窄窗口={narrow} 诊断可复制={diagnostics_ok} 手动复制备用={fallback == copied}",
         )
         page.reload()
         page.wait_for_function("() => window.__harnessReady === true", timeout=30000)

@@ -1,18 +1,28 @@
 # Quill for DeepSeek Harness
 
-Pause while typing in DeepSeek Harness (DSH) to get a continuation. Quill can also rewrite a draft or suggest what to say after a conversation turn. [中文](README.md)
+Quill adds inline suggestions to the composer in DeepSeek Harness (DSH). Pause mid-draft to see a continuation in grey. **Press Tab to add it to the draft. Use Undo in the composer header to take it back.**
+
+[Install](#install) · [Quick start](#quick-start) · [Screenshot gallery](docs/DETAIL.md#界面预览) · [Changelog](CHANGELOG.md) · [中文](README.md)
 
 ![Quill in DSH, with the suggestion in the composer header and the continuation in grey](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/composer-completion.png)
 
 ## Install
 
-Requires DSH `>=0.2.1-rc.2 <0.3.0`. Enter `dsh-composer-quill` in **Settings → Plugins → Add plugin**, or run:
+Supports DSH 0.2.x starting with `0.2.1-rc.2`. On desktop, open **Plugins** in the sidebar, choose **Add plugin**, and enter `dsh-composer-quill`. You can also run the command below.
 
 ```bash
 dsh plugin --profile desktop add dsh-composer-quill
 ```
 
-After installation or an update, quit DSH fully and reopen it. Model-backed suggestions use the current session's model by default. Quill settings let you choose a model separately. Quill is a third-party plugin. [npm](https://www.npmjs.com/package/dsh-composer-quill) · [Changelog](CHANGELOG.md)
+After installation or an update, quit DSH fully and reopen it. Quill is a third-party plugin. [npm](https://www.npmjs.com/package/dsh-composer-quill)
+
+## Quick start
+
+1. Open a new session, select a configured model, and type “Help me sort through this build log. First list the failed steps, then”.
+2. Pause until grey text appears. Press `Tab` or click the accept action on the right side of the composer header to add it to your draft.
+3. Choose **Undo** in the header to restore the original draft. Review the draft and send it when you’re ready.
+
+With a draft in the composer, you can also press `Ctrl+Shift+Space` to request a continuation. Quill uses the current session’s model by default. You can choose a different model in Quill settings.
 
 ## Use it in the composer
 
@@ -23,7 +33,7 @@ After installation or an update, quit DSH fully and reopen it. Model-backed sugg
 | Ask a follow-up | An empty composer can offer candidates after a turn ends or when you return to a session with conversation history. | Puts your chosen candidate into the empty draft. |
 | Complete from history | Start typing the opening of an earlier message you sent in the current session. | Appends the remaining text from history without calling a model. |
 
-The composer header keeps its place and explains how to get a suggestion when idle. Loading, suggestions, retry, and undo appear in the same spot. Press Tab or click the action on the right to accept, then choose **Undo** to restore the original draft. You send the message yourself. [More screenshots](docs/DETAIL.md#界面预览)
+The composer header shows how to get started in a blank new session. Loading, suggestions, retry, and undo appear in the same spot.
 
 | Key | Effect |
 | --- | --- |
@@ -32,7 +42,7 @@ The composer header keeps its place and explains how to get a suggestion when id
 | `Esc` | Dismiss the current suggestion. Use the manual shortcut to ask again for the same draft. |
 | `Ctrl+Shift+Space` | Request a suggestion now. With an empty composer, it asks for the next message. With a draft, it asks for completion. |
 
-Change the three shortcuts in **Settings → Quill → Shortcuts**. Quill waits for the input method to finish composing. Dismiss a suggestion with Esc before using Tab for focus navigation.
+Change the accept, dismiss, and manual request shortcuts in **Settings → Quill → Shortcuts**. Quill waits for the input method to finish composing. Dismiss a suggestion with Esc before using Tab for focus navigation.
 
 ## Settings and usage
 
@@ -61,14 +71,16 @@ Open **Settings → Quill** to toggle Next message and Completion independently.
 
 ## Privacy and troubleshooting
 
+For bug reports, use **Settings → Quill → Diagnostics** to copy the versions, client revision, install source, and load status. If Quill settings are missing, include your DSH and Quill versions and how you installed the plugin.
+
 Model requests use the route configured in DSH and may include your draft, relevant conversation, and supported attachments. The suggestion cache, usage ledger, and diagnostic log are stored locally. The suggestion cache contains suggestion text. Remove private details before sharing logs. [Security notes](SECURITY.md) · [Logging and development](docs/DEVELOPMENT.md) · [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues)
 
 ## Develop
 
-CI runs 336 unit checks and 101 browser scenarios, covering streaming completion, keyboard acceptance, undo, session switching, and narrow layouts.
+CI runs offline unit tests and browser scenarios for streaming completion, keyboard acceptance, undo, session switching, and narrow layouts.
 
 ```bash
-npm test          # 336 offline unit checks
+npm test          # Offline unit tests
 npm run test:ui   # Browser regression scenarios
 ```
 

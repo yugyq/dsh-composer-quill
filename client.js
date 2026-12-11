@@ -29,7 +29,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.33.29'
+    const BUILD = '0.33.30'
+    const CLIENT_REVISION = '27875f49c346'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -119,6 +120,10 @@ const COVERED_DEBOUNCE_MS = 1200
       'settings.section.keys': '快捷键',
       'settings.section.learning': '采纳反馈',
       'settings.section.usage': '用量',
+      'settings.diagnostics': '诊断信息',
+      'settings.diagnostics.copy': '复制诊断信息',
+      'settings.diagnostics.copied': '已复制',
+      'settings.diagnostics.manual': '可手动复制下方信息',
   'settings.section.model': '模型',
   'settings.model': '插件使用模型',
   'settings.model.follow': '跟随当前会话',
@@ -213,6 +218,10 @@ const COVERED_DEBOUNCE_MS = 1200
       'settings.section.keys': 'Shortcuts',
       'settings.section.learning': 'Feedback',
       'settings.section.usage': 'Usage',
+      'settings.diagnostics': 'Diagnostics',
+      'settings.diagnostics.copy': 'Copy diagnostics',
+      'settings.diagnostics.copied': 'Copied',
+      'settings.diagnostics.manual': 'Copy the details below',
   'settings.section.model': 'Model',
   'settings.model': 'Model used by the plugin',
   'settings.model.follow': 'Follow the current session',
@@ -663,6 +672,14 @@ const COVERED_DEBOUNCE_MS = 1200
     async function fetchUsage(sessionId, signal) {
       const body = await callRoute('/composer-quill/usage', { sessionId }, signal)
       return body !== null && typeof body === 'object' ? body : null
+    }
+
+    async function fetchDiagnostics() {
+      const response = await fetch('/composer-quill/usage', {
+        method: 'POST', headers: requestHeaders(), body: JSON.stringify({ diagnostics: true }),
+        credentials: 'same-origin', signal: AbortSignal.timeout(4000),
+      })
+      return response.ok ? (await response.json())?.diagnostics ?? null : null
     }
 
     /** Which providers and models this installation can reach (no model call). */
@@ -5434,6 +5451,32 @@ const COVERED_DEBOUNCE_MS = 1200
       const ignoreLimit = settings.ignoreLimit ?? 1
       const keys = settings.keys ?? DEFAULT_KEYS
       const [pendingKey, setPendingKey] = React.useState(null)
+      const [diagnostics, setDiagnostics] = React.useState({ status: 'idle', text: '' })
+      const copyDiagnostics = async () => {
+        setDiagnostics({ status: 'loading', text: '' })
+        let host = null
+        try {
+          host = await fetchDiagnostics()
+        } catch { /* The client build is still useful when the host cannot answer. */ }
+        const validVersion = (value) => typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(value)
+          ? value : 'unknown'
+        const source = ['local-link', 'local-package', 'npm', 'other'].includes(host?.source) ? host.source : 'unknown'
+        const bundle = ['registered', 'missing', 'probe-failed', 'unchecked'].includes(host?.clientBundle)
+          ? host.clientBundle : 'unknown'
+        const text = [
+          `DSH: ${validVersion(host?.dshVersion)}`,
+          `Quill client: ${BUILD} (${CLIENT_REVISION})`,
+          `Quill host: ${validVersion(host?.hostVersion)}`,
+          `Install source: ${source}`,
+          `Load: settings mounted, host ${host ? 'reachable' : 'unavailable'}, client bundle ${bundle}`,
+        ].join('\n')
+        try {
+          await navigator.clipboard.writeText(text)
+          setDiagnostics({ status: 'copied', text: '' })
+        } catch {
+          setDiagnostics({ status: 'manual', text })
+        }
+      }
       const requestKeySave = React.useCallback((field, chord) => setPendingKey({ field, chord }), [])
       const cancelKeySave = React.useCallback(() => setPendingKey(null), [])
       const confirmKeySave = React.useCallback(() => {
@@ -5619,6 +5662,20 @@ const COVERED_DEBOUNCE_MS = 1200
             (next) => config.set({ timeoutMs: next })))),
 
           section(t('settings.section.usage'), h(UsagePanel, { t, sessionId: props.sessionId })),
+
+          section(t('settings.diagnostics'),
+            h('button', {
+              type: 'button', disabled: diagnostics.status === 'loading',
+              'data-composer-quill': 'settings-copy-diagnostics',
+              style: { ...fieldStyle, width: 'auto', cursor: 'pointer' }, onClick: copyDiagnostics,
+            }, t('settings.diagnostics.copy')),
+            h('span', { role: 'status', style: { ...hintStyle, marginInlineStart: '8px' } },
+              diagnostics.status === 'copied' ? t('settings.diagnostics.copied')
+                : diagnostics.status === 'manual' ? t('settings.diagnostics.manual') : ''),
+            diagnostics.status === 'manual' ? h('textarea', {
+              'aria-label': t('settings.diagnostics'), 'data-composer-quill': 'settings-diagnostics-text',
+              rows: 5, readOnly: true, value: diagnostics.text, style: { ...fieldStyle, marginTop: '8px' },
+            }) : null),
 
           section(t('settings.section.learning'),
             h('p', { style: { ...hintStyle, margin: '0', fontVariantNumeric: 'tabular-nums' } }, learningText))),

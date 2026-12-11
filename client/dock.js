@@ -1117,6 +1117,32 @@
       const ignoreLimit = settings.ignoreLimit ?? 1
       const keys = settings.keys ?? DEFAULT_KEYS
       const [pendingKey, setPendingKey] = React.useState(null)
+      const [diagnostics, setDiagnostics] = React.useState({ status: 'idle', text: '' })
+      const copyDiagnostics = async () => {
+        setDiagnostics({ status: 'loading', text: '' })
+        let host = null
+        try {
+          host = await fetchDiagnostics()
+        } catch { /* The client build is still useful when the host cannot answer. */ }
+        const validVersion = (value) => typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(value)
+          ? value : 'unknown'
+        const source = ['local-link', 'local-package', 'npm', 'other'].includes(host?.source) ? host.source : 'unknown'
+        const bundle = ['registered', 'missing', 'probe-failed', 'unchecked'].includes(host?.clientBundle)
+          ? host.clientBundle : 'unknown'
+        const text = [
+          `DSH: ${validVersion(host?.dshVersion)}`,
+          `Quill client: ${BUILD} (${CLIENT_REVISION})`,
+          `Quill host: ${validVersion(host?.hostVersion)}`,
+          `Install source: ${source}`,
+          `Load: settings mounted, host ${host ? 'reachable' : 'unavailable'}, client bundle ${bundle}`,
+        ].join('\n')
+        try {
+          await navigator.clipboard.writeText(text)
+          setDiagnostics({ status: 'copied', text: '' })
+        } catch {
+          setDiagnostics({ status: 'manual', text })
+        }
+      }
       const requestKeySave = React.useCallback((field, chord) => setPendingKey({ field, chord }), [])
       const cancelKeySave = React.useCallback(() => setPendingKey(null), [])
       const confirmKeySave = React.useCallback(() => {
@@ -1302,6 +1328,20 @@
             (next) => config.set({ timeoutMs: next })))),
 
           section(t('settings.section.usage'), h(UsagePanel, { t, sessionId: props.sessionId })),
+
+          section(t('settings.diagnostics'),
+            h('button', {
+              type: 'button', disabled: diagnostics.status === 'loading',
+              'data-composer-quill': 'settings-copy-diagnostics',
+              style: { ...fieldStyle, width: 'auto', cursor: 'pointer' }, onClick: copyDiagnostics,
+            }, t('settings.diagnostics.copy')),
+            h('span', { role: 'status', style: { ...hintStyle, marginInlineStart: '8px' } },
+              diagnostics.status === 'copied' ? t('settings.diagnostics.copied')
+                : diagnostics.status === 'manual' ? t('settings.diagnostics.manual') : ''),
+            diagnostics.status === 'manual' ? h('textarea', {
+              'aria-label': t('settings.diagnostics'), 'data-composer-quill': 'settings-diagnostics-text',
+              rows: 5, readOnly: true, value: diagnostics.text, style: { ...fieldStyle, marginTop: '8px' },
+            }) : null),
 
           section(t('settings.section.learning'),
             h('p', { style: { ...hintStyle, margin: '0', fontVariantNumeric: 'tabular-nums' } }, learningText))),

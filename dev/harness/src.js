@@ -39,6 +39,10 @@ window.fetch = async (url, init) => {
   // an aborted signal is counted at the same place, once.
   calls.push({ url: String(url), model: body.model ?? null, reasoning: body.reasoning ?? null, mode: body.mode ?? (String(url).includes('beacon') ? 'beacon' : String(url).includes('history') ? 'history' : 'next'), draft: body.draft ?? '', event: body.event ?? '', via: body.via ?? '', type: body.type ?? '', detail: body.detail ?? '', sessionId: body.sessionId ?? '', id: body.id ?? '', reason: body.reason ?? '', capture: body.capture === true })
   if (String(url).includes('/composer-quill/usage')) {
+    if (body.diagnostics === true) return { ok: true, status: 200, json: async () => ({
+      diagnostics: { dshVersion: '0.2.2-rc.5', hostVersion: '0.33.29', source: 'local-link', clientBundle: 'registered',
+        internalPath: 'private-fixture-path' },
+    }) }
     const zero = { calls: 0, void: 0, input: 0, output: 0, cacheRead: 0, costMicro: 0, uncosted: 0 }
     const snapshot = {
       lifetime: { ...zero, calls: 147, input: 118000, output: 7000, costMicro: 42000 },
