@@ -61,6 +61,8 @@ Open **Settings → Quill** to toggle Next message and Completion independently.
 
 ## Privacy and troubleshooting
 
+For bug reports, use **Settings → Quill → Diagnostics** to copy the versions, client revision, install source, and load status.
+
 Model requests use the route configured in DSH and may include your draft, relevant conversation, and supported attachments. The suggestion cache, usage ledger, and diagnostic log are stored locally. The suggestion cache contains suggestion text. Remove private details before sharing logs. [Security notes](SECURITY.md) · [Logging and development](docs/DEVELOPMENT.md) · [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues)
 
 ## Develop

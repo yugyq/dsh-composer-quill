@@ -15,10 +15,12 @@
  */
 
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
 import { appendFile, open as openAsync, readFile as readFileAsync, rename as renameAsync } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { createRequire } from 'node:module'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const name = 'composerQuill'
 export const inject = ['llm', 'agents']
@@ -3982,8 +3984,39 @@ async function handleModels(ctx, token, req, res) {
   }
 }
 
-/** Serve `/composer-quill/usage`: the ledger, and reset on request. */
-async function handleUsage(token, req, res) {
+function runtimeVersion() {
+  try {
+    if (!isAbsolute(process.argv[1] ?? '')) return null
+    const manifest = createRequire(process.argv[1])('@deepseek-ai/dsh-app-boot/package.json')
+    return /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(manifest.version) ? manifest.version : null
+  } catch {
+    return null
+  }
+}
+
+function pluginSource() {
+  const loaded = realpathSync(fileURLToPath(new URL('.', import.meta.url)))
+  const explicit = envDir(process.env.DSH_PROFILE_DIR)
+  const profiles = join(envDir(process.env.DSH_HOME) ?? join(homedir(), '.dsh'), 'profiles')
+  const dirs = explicit ? [explicit] : existsSync(profiles) ? readdirSync(profiles, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory()).map((entry) => join(profiles, entry.name)) : []
+  const sources = new Set()
+  for (const dir of dirs) {
+    try {
+      if (realpathSync(join(dir, 'node_modules', 'dsh-composer-quill')) !== loaded) continue
+      const spec = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).dependencies?.['dsh-composer-quill']
+      if (typeof spec !== 'string') continue
+      if (spec.startsWith('link:')) sources.add('local-link')
+      else if (spec.startsWith('file:')) sources.add('local-package')
+      else if (/^(?:npm:|[~^<>=*\dv])/.test(spec) || /^[a-z][\w.-]*$/.test(spec)) sources.add('npm')
+      else sources.add('other')
+    } catch { /* A profile may be removed or incomplete. */ }
+  }
+  return sources.size === 1 ? [...sources][0] : 'unknown'
+}
+
+/** Serve the ledger and the read-only diagnostics operation at `/composer-quill/usage`. */
+async function handleUsage(token, req, res, diagnostics) {
   trace('usage-route', { method: String(req.method ?? 'GET').toUpperCase() })
   if (!preflight(req, res, token, { tokenOnly: true, label: 'usage' })) return
   try {
@@ -4002,6 +4035,10 @@ async function handleUsage(token, req, res) {
       } finally {
         clearTimeout(timeout)
         res.off('close', onClose)
+      }
+      if (body?.diagnostics === true) {
+        respond(res, 200, { diagnostics: diagnostics?.() ?? null })
+        return
       }
       if (body?.reset === true) {
         const cleared = await flushUsage({ clear: true })
@@ -4127,6 +4164,7 @@ async function handleBeacon(token, req, res) {
  * @param ctx - plugin context.
  */
 export function apply(ctx) {
+  let clientBundle = 'unchecked'
   // Per process, not per apply(): an in-place plugin reload re-runs apply(), and the
   // Desktop shell hands out the boot payload it collected at start — a new token there
   // means every route 401s until the whole app restarts.
@@ -4162,6 +4200,7 @@ export function apply(ctx) {
         const path = scope.clientModules.clientPath?.('dsh-composer-quill') ?? null
         const graph = scope.clientModules.graph?.()
         const ids = Array.isArray(graph?.entries) ? graph.entries.map((entry) => entry?.id) : []
+        clientBundle = typeof path === 'string' || ids.includes('dsh-composer-quill') ? 'registered' : 'missing'
         trace('client-row', {
           bundlePath: typeof path === 'string' ? path : null,
           inGraph: ids.includes('dsh-composer-quill'),
@@ -4169,6 +4208,7 @@ export function apply(ctx) {
           ids: ids.slice(0, 40).join(','),
         })
       } catch (error) {
+        clientBundle = 'probe-failed'
         trace('client-row-probe-failed', { message: error instanceof Error ? error.message : String(error) })
       }
       return () => {}
@@ -4194,7 +4234,9 @@ export function apply(ctx) {
     scope.effect(() => scope.webServer.register({
       kind: 'exact',
       path: USAGE_PATH,
-      handler: (req, res) => handleUsage(token, req, res),
+      handler: (req, res) => handleUsage(token, req, res, () => ({
+        dshVersion: runtimeVersion(), hostVersion: PLUGIN_BUILD, source: pluginSource(), clientBundle,
+      })),
     }), 'composer-quill: usage route')
     scope.effect(() => scope.webServer.register({
       kind: 'exact',

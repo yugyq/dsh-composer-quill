@@ -140,6 +140,8 @@ SSE 路径的状态码在 `flushHeaders()` 之前确定：会话不活会在发�
 
 `/composer-quill/usage` 的响应除 `today`/`session`/`lifetime`/`byModel` 外，还带 `sessions`（按 `lastAt` 降序，最多 20 行，每行 `sessionId/calls/adopted/lastAt`）与 `adoptedUnknown`（没有会话 id 的采纳数）。
 
+带令牌的 `POST /composer-quill/usage` 也接受 `{"diagnostics":true}`，返回 `{diagnostics:{dshVersion,hostVersion,source,clientBundle}}`。该查询只读，优先于同一请求中的 `reset`。无法识别的宿主版本为 `null`，无法确认的安装来源为 `unknown`。
+
 同一套映射也用在 `/composer-quill/history`、`/usage`、`/models`：4xx 保留原义（`invalid-request` / `body-too-large`），5xx 只回一句「see the composer-quill log for details」——provider 的原文（请求片段、配额数字、上游 host）只进本地日志，不进响应体。
 
 ## 3. `POST /composer-quill/history`

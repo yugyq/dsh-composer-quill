@@ -4224,7 +4224,8 @@ group('host: usage')
     const { handleUsage } = host.__test
     // The route used to answer 500 for everything, so a client that sent broken JSON
     // could not tell its own mistake from the Host being down.
-    const askUsage = (chunks) => new Promise((resolve) => {
+    const diagnostics = { dshVersion: '0.2.2-rc.5', hostVersion: '0.33.29', source: 'npm', clientBundle: 'registered' }
+    const askUsage = (chunks, token = 'test-token') => new Promise((resolve) => {
       const req = new EventEmitter()
       req.method = 'POST'
       req.socket = { remoteAddress: '127.0.0.1' }
@@ -4233,7 +4234,7 @@ group('host: usage')
         'sec-fetch-site': 'same-origin',
         'x-composer-quill-client': '1',
         host: 'localhost',
-        'x-composer-quill-token': 'test-token',
+        'x-composer-quill-token': token,
       }
       const res = new EventEmitter()
       res.statusCode = 0
@@ -4241,7 +4242,7 @@ group('host: usage')
       res.destroyed = false
       res.setHeader = () => {}
       res.end = (payload) => { res.writableEnded = true; resolve({ status: res.statusCode, body: payload }) }
-      handleUsage('test-token', req, res)
+      handleUsage('test-token', req, res, () => diagnostics)
       for (const chunk of chunks) req.emit('data', Buffer.from(chunk))
       req.emit('end')
     })
@@ -4251,6 +4252,11 @@ group('host: usage')
     const error = JSON.parse(broken.body).error
     assert.equal(error.code, 'invalid-request')
     assert.ok(error.message.includes('not valid JSON'), error.message)
+    const request = ['{"diagnostics":true,"reset":true}']
+    const result = await askUsage(request)
+    assert.equal(result.status, 200)
+    assert.deepEqual(JSON.parse(result.body), { diagnostics })
+    assert.equal((await askUsage(request, 'invalid')).status, 401)
 
     const huge = await askUsage(['x'.repeat(30000), 'y'.repeat(30000)])
     assert.equal(huge.status, 413, 'a body past the cap keeps its status')

@@ -5,6 +5,7 @@ declare const React: any
 declare function h(type: any, props?: any, ...children: any[]): any
 declare const NS: string
 declare const BUILD: string
+declare const CLIENT_REVISION: string
 declare const ROUTE: string
 declare function report(stage: string, data?: Record<string, unknown>): void
 declare const NEXT_DEBOUNCE_MS: number
@@ -31,6 +32,7 @@ declare function streamRoute(route: string, body: Record<string, unknown>, signa
 declare function callRoute(route: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<any>
 declare function fetchUsage(sessionId: string, signal?: AbortSignal): Promise<any>
 declare function fetchModels(signal?: AbortSignal): Promise<any>
+declare function fetchDiagnostics(): Promise<any>
 declare function fetchHistory(sessionId: string, signal?: AbortSignal): Promise<any>
 declare function resetUsageTotals(): Promise<any>
 declare function nextVisible(input: any): boolean

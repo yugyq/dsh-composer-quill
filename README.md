@@ -61,6 +61,8 @@ dsh plugin --profile desktop add dsh-composer-quill
 
 ## 隐私与排障
 
+反馈问题前，可在 **设置 → 续笔 → 诊断信息** 复制版本、构建标识、安装来源和加载状态。
+
 模型请求走 DSH 配置的路由，可能包含草稿、相关对话和模型支持的附件。建议缓存、用量账本和诊断日志保存在本机，建议缓存含正文。分享日志前请移除私密内容。[安全说明](SECURITY.md) · [日志与开发指南](docs/DEVELOPMENT.md) · [反馈问题](https://github.com/yugyq/dsh-composer-quill/issues)
 
 ## 开发
