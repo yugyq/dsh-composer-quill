@@ -326,6 +326,14 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 
 ## 5. 发布清单
 
+把本次变更写入 `docs/releases/UNRELEASED.md`，然后准备候选包。
+
+```powershell
+npm run release:prepare -- 0.33.30 --dsh (Get-Command dsh).Source
+```
+
+脚本同步版本和构建标记，生成版本说明，重建客户端，检查打包图片，并把候选包安装到临时 DSH profile。验证通过后，终端会显示归档位置，待发布说明会进入对应版本的文件。验证失败时恢复脚本修改的文件。默认从当前版本升级，使用受控流式响应。省略 `--dsh` 时从 npm 脚本的 PATH 查找启动器，装有多个 DSH 时可像示例一样显式指定。可用 `--from` 指定对照版本、`--notes` 指定说明文件，或用 `--live-model` 验证真实模型。
+
 更新界面截图时，在装有目标版本的 DSH 中使用测试草稿取景。两份 README 使用 `docs/assets/` 现行截图的 GitHub 原图地址，供 GitHub 和 npm 页面显示。完整图集在 [界面预览](DETAIL.md#界面预览)，插件市场从 `screenshots.json` 读取图片路径。CI 用 `npm run check:assets` 检查 README 和市场详情引用的文件是否随 npm 包发布，也检查旧版本引用的图片路径是否仍可用。
 
 从 npm 升级并重启的实机验证使用临时 DSH 配置。先安装旧版，再安装新版并检查空白新会话、补写、Tab 采纳和撤销。
@@ -348,7 +356,7 @@ npm run check:compat -- --from 0.33.28 --to 0.33.29
 
 ### 提交与发布
 
-1. 改 `client/prelude.js` 的 `BUILD` 与 `package.json` 的 `version`（必须同步，`build` 是排障时的版本凭证），再 `npm run build:client`。
+1. 跑 `npm run release:prepare` 并传入目标版本。检查生成的发布说明和 Git diff。
 2. `npm test` 全绿（或 `node test/smoke-test.mjs`）。
 3. `npm run test:ui` 全绿（改过 `client/` 先 `npm run build:client`；改过 `dev/harness/src.js` 会由脚本重建 bundle）。
 4. 相关真机脚本跑一遍，确认没有回归。涉及插件加载、升级或输入框集成时，用 `npm run check:compat` 验证候选包。
