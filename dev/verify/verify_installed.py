@@ -235,10 +235,12 @@ def smoke_after_restart(page, log, live_model):
             page.wait_for_timeout(100)
         else:
             raise AssertionError("The host did not record Tab as shortcut adoption")
-    assert frame.evaluate("el => el.isConnected") and abs(card.bounding_box()["y"] - y) <= 1
+    assert frame.evaluate("el => el.isConnected"), "Tab replaced the visible suggestion header"
+    after_y = card.bounding_box()["y"]
+    assert abs(after_y - y) <= 1, f"Composer moved {after_y - y:+.1f} CSS px after Tab ({y:.1f} → {after_y:.1f})"
     transitions = page.evaluate("index => window.quillSmokeStates.slice(index)", first_state)
     if persistent_header:
-        assert blank_frame.evaluate("el => el.isConnected")
+        assert blank_frame.evaluate("el => el.isConnected"), "The original idle header was detached during completion"
     active = transitions[next(i for i, state in enumerate(transitions) if state["frame"]):]
     assert all(state["frame"] == active[0]["frame"] for state in active), transitions
     assert [state["kind"] for state in active][-2:] == ["suggestion", "undo"], transitions

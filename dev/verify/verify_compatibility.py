@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import traceback
 
 from verify_installed import command, exact_version, verify_upgrade
 
@@ -54,6 +55,9 @@ def main():
         except Exception as error:
             # Navigation errors can include the token in the local bootstrap URL.
             message = re.sub(r"https?://127\.0\.0\.1:\d+[^\s\"']*", "[local DSH]", str(error))
+            if not message.strip():
+                site = traceback.extract_tb(error.__traceback__)[-1]
+                message = f"{type(error).__name__} at {Path(site.filename).name}:{site.lineno} ({site.name})"
             print(f"FAIL: DSH {version}: {message}", file=sys.stderr, flush=True)
             failed.append(version)
         else:
