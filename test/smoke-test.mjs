@@ -1808,6 +1808,40 @@ check('a draft and its attachments make one signature', () => {
   assert.notEqual(requestSignature('你好', ''), requestSignature('你好', 'image:r1:1'))
 })
 
+check('upload transitions invalidate the same attachment without a receipt', () => {
+  const port = moduleExports.__test.attachmentPort(null)
+  const stamps = ['missing', 'uploading', 'error'].map(status => {
+    const items = [{ kind: 'file', name: 'notes.txt', bytes: 12, receiptId: '', status }]
+    assert.equal(port.key(items), host.__test.attachmentStamp(items))
+    return port.key(items)
+  })
+  assert.equal(new Set(stamps).size, 3)
+})
+
+check('upload notifications reach the dock until it unsubscribes', () => {
+  const subscribers = new Set()
+  const fileUploads = { subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn) } }
+  const port = moduleExports.__test.attachmentPort({ conversation: { fileUploads } })
+  let renders = 0
+  const stop = port.subscribe(() => { renders++ })
+  subscribers.forEach(fn => fn())
+  assert.equal(renders, 1)
+  stop()
+  assert.equal(subscribers.size, 0)
+})
+
+check('negative suggestion entries expire and share the storage limit', () => {
+  window.localStorage.clear()
+  const { markNoSuggestion, saidNothing, readSuggestions } = moduleExports.__test
+  for (let i = 0; i < 65; i++) markNoSuggestion('none-' + i, 'next', '')
+  assert.equal(Object.keys(readSuggestions()).length, 60)
+  assert.equal(saidNothing('none-64', 'next', ''), true)
+  for (const entry of Object.values(readSuggestions())) entry.at -= 60_000
+  assert.equal(saidNothing('none-64', 'next', ''), false)
+  markNoSuggestion('fresh', 'next', '')
+  assert.equal(Object.keys(readSuggestions()).length, 1)
+})
+
 check('the attachment fingerprint changes when the picture does', () => {
   const { key } = moduleExports.__test.attachmentPort(null)
   const shot = [{ kind: 'image', name: 'shot.png', bytes: 2048, receiptId: 'r1', status: 'ready' }]

@@ -27,6 +27,16 @@
           return null
         }
       }
+      const subscribe = (notify) => {
+        try {
+          const uploads = conversationOf()?.fileUploads
+          const stop = uploads?.subscribe?.(notify)
+          if (typeof stop === 'function') return stop
+        } catch {
+          // Older hosts only expose snapshots through the conversation service.
+        }
+        return () => {}
+      }
       const uploadsOf = (conversation) => {
         try {
           const store = conversation?.fileUploads
@@ -85,12 +95,12 @@
       const key = (described, count = 0) => {
         const list = Array.isArray(described) ? described : []
         const stamp = list
-          .map((item) => `${item?.kind === 'image' ? 'image' : 'file'}:${item?.receiptId ? item.receiptId : (item?.name ?? '')}:${Number.isFinite(item?.bytes) ? item.bytes : 0}`)
+          .map((item) => `${item?.kind === 'image' ? 'image' : 'file'}:${item?.receiptId ? item.receiptId : (item?.name ?? '')}:${Number.isFinite(item?.bytes) ? item.bytes : 0}${item?.status === 'uploading' || item?.status === 'error' ? `:${item.status}` : ''}`)
           .join(',')
         // Same convention as the Host's stamp: dropping the tenth file must read as a
         // different question than dropping none.
         const total = Number.isFinite(count) ? Math.floor(count) : 0
         return total > list.length ? `${stamp}+${total}` : stamp
       }
-      return { describe, probe, total, key }
+      return { describe, probe, total, key, subscribe }
     }

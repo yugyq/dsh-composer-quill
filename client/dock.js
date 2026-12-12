@@ -79,6 +79,16 @@
       // must reach the same request path a keystroke does.
       const attachmentTotal = typeof attachments?.total === 'function' ? attachments.total() : attached.length
       const attachmentKey = typeof attachments?.key === 'function' ? attachments.key(attached, attachmentTotal) : ''
+      // The upload store can change without the Host replacing attachmentIds.
+      const [, refreshUploads] = React.useReducer((n) => n + 1, 0)
+      const hasAttachments = attachmentTotal > 0
+      React.useEffect(() => {
+        if (!hasAttachments || !attachments?.subscribe) return
+        const stop = attachments.subscribe(refreshUploads)
+        // Catch a transition between render and subscription.
+        if (attachments.key(attachments.describe(input), attachmentTotal) !== attachmentKey) refreshUploads()
+        return stop
+      }, [attachments, hasAttachments, attachmentKey])
       latest.current = { sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
       const layer = React.useRef(null)
       if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '')

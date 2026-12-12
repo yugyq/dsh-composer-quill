@@ -118,11 +118,12 @@
      */
     const SUGGEST_KEY = 'dsh.composer-quill.suggestions'
     // The key carries the Session and the turn counter, so "unchanged" is decidable
-    // without a clock. Expiry only guards storage; the 40-entry cap bounds it.
+    // without a clock. Expiry only guards storage; the 60-entry cap bounds it.
     const SUGGEST_TTL_MS = 24 * 60 * 60_000
     // A rolling list of the most recent results: three kinds per draft (a tail, a
     // rewrite, a next message) across a handful of drafts.
     const SUGGEST_MAX = 60
+    const NO_SUGGESTION_TTL_MS = 10_000
     /** Records are only meaningful while the same build is writing and reading them. */
     const BUILD_TAG = typeof BUILD === 'string' ? BUILD : ''
 
@@ -150,7 +151,24 @@
       }
     }
 
+    function currentSuggestion(entry, now) {
+      if (entry?.build !== BUILD_TAG || !Array.isArray(entry.items) || !Number.isFinite(entry.at)) return false
+      const ttl = entry.items.length === 0 ? NO_SUGGESTION_TTL_MS : SUGGEST_TTL_MS
+      return now - entry.at <= ttl
+    }
+
     function writeSuggestions(map) {
+      const now = Date.now()
+      for (const key of Object.keys(map)) {
+        if (!currentSuggestion(map[key], now)) delete map[key]
+      }
+      const keys = Object.keys(map)
+      if (keys.length > SUGGEST_MAX) {
+        keys
+          .sort((left, right) => (map[left]?.at ?? 0) - (map[right]?.at ?? 0))
+          .slice(0, keys.length - SUGGEST_MAX)
+          .forEach((stale) => { delete map[stale] })
+      }
       try {
         const raw = JSON.stringify(map)
         window.localStorage.setItem(SUGGEST_KEY, raw)
@@ -239,13 +257,6 @@
         build: BUILD_TAG,
         scope: configScope(),
       }
-      const keys = Object.keys(map)
-      if (keys.length > SUGGEST_MAX) {
-        keys
-          .sort((left, right) => (map[left]?.at ?? 0) - (map[right]?.at ?? 0))
-          .slice(0, keys.length - SUGGEST_MAX)
-          .forEach((stale) => { delete map[stale] })
-      }
       writeSuggestions(map)
     }
 
@@ -272,19 +283,13 @@
       if (sessionId === null) return false
       const map = readSuggestions()
       const entry = map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)]
-      return entry !== undefined && entry.build === BUILD_TAG
+      return currentSuggestion(entry, Date.now()) && entry.items.length === 0
     }
 
     function loadSuggestion(sessionId, kind, draft, attachmentKey = '') {
       if (sessionId === null) return null
       const entry = readSuggestions()[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)]
-      if (entry === null || typeof entry !== 'object' || !Array.isArray(entry.items)) return null
-      // A suggestion written by another build was written by other rules: the
-      // prompt, the trimming and the shape of a candidate all change between
-      // releases, so replaying one is replaying a stranger's answer. Records
-      // without a build predate this check and are treated the same way.
-      if (entry.build !== BUILD_TAG) return null
-      if (Date.now() - Number(entry.at ?? 0) > SUGGEST_TTL_MS) return null
+      if (!currentSuggestion(entry, Date.now())) return null
       // The key already carries the Session and the turn counter, so "the
       // conversation has not advanced" is decided there. Comparing the raw message
       // count as well refused perfectly good results right after a Session switch

@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'composer-quill'
     const BUILD = '0.33.30'
-    const CLIENT_REVISION = 'c86b674a29cf'
+    const CLIENT_REVISION = '3ffc4d81fb98'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -757,6 +757,16 @@ const COVERED_DEBOUNCE_MS = 1200
           return null
         }
       }
+      const subscribe = (notify) => {
+        try {
+          const uploads = conversationOf()?.fileUploads
+          const stop = uploads?.subscribe?.(notify)
+          if (typeof stop === 'function') return stop
+        } catch {
+          // Older hosts only expose snapshots through the conversation service.
+        }
+        return () => {}
+      }
       const uploadsOf = (conversation) => {
         try {
           const store = conversation?.fileUploads
@@ -815,14 +825,14 @@ const COVERED_DEBOUNCE_MS = 1200
       const key = (described, count = 0) => {
         const list = Array.isArray(described) ? described : []
         const stamp = list
-          .map((item) => `${item?.kind === 'image' ? 'image' : 'file'}:${item?.receiptId ? item.receiptId : (item?.name ?? '')}:${Number.isFinite(item?.bytes) ? item.bytes : 0}`)
+          .map((item) => `${item?.kind === 'image' ? 'image' : 'file'}:${item?.receiptId ? item.receiptId : (item?.name ?? '')}:${Number.isFinite(item?.bytes) ? item.bytes : 0}${item?.status === 'uploading' || item?.status === 'error' ? `:${item.status}` : ''}`)
           .join(',')
         // Same convention as the Host's stamp: dropping the tenth file must read as a
         // different question than dropping none.
         const total = Number.isFinite(count) ? Math.floor(count) : 0
         return total > list.length ? `${stamp}+${total}` : stamp
       }
-      return { describe, probe, total, key }
+      return { describe, probe, total, key, subscribe }
     }
 // --- store.js — concatenated into client.js by dev/tools/build-client.mjs ---
 
@@ -1825,11 +1835,12 @@ const COVERED_DEBOUNCE_MS = 1200
      */
     const SUGGEST_KEY = 'dsh.composer-quill.suggestions'
     // The key carries the Session and the turn counter, so "unchanged" is decidable
-    // without a clock. Expiry only guards storage; the 40-entry cap bounds it.
+    // without a clock. Expiry only guards storage; the 60-entry cap bounds it.
     const SUGGEST_TTL_MS = 24 * 60 * 60_000
     // A rolling list of the most recent results: three kinds per draft (a tail, a
     // rewrite, a next message) across a handful of drafts.
     const SUGGEST_MAX = 60
+    const NO_SUGGESTION_TTL_MS = 10_000
     /** Records are only meaningful while the same build is writing and reading them. */
     const BUILD_TAG = typeof BUILD === 'string' ? BUILD : ''
 
@@ -1857,7 +1868,24 @@ const COVERED_DEBOUNCE_MS = 1200
       }
     }
 
+    function currentSuggestion(entry, now) {
+      if (entry?.build !== BUILD_TAG || !Array.isArray(entry.items) || !Number.isFinite(entry.at)) return false
+      const ttl = entry.items.length === 0 ? NO_SUGGESTION_TTL_MS : SUGGEST_TTL_MS
+      return now - entry.at <= ttl
+    }
+
     function writeSuggestions(map) {
+      const now = Date.now()
+      for (const key of Object.keys(map)) {
+        if (!currentSuggestion(map[key], now)) delete map[key]
+      }
+      const keys = Object.keys(map)
+      if (keys.length > SUGGEST_MAX) {
+        keys
+          .sort((left, right) => (map[left]?.at ?? 0) - (map[right]?.at ?? 0))
+          .slice(0, keys.length - SUGGEST_MAX)
+          .forEach((stale) => { delete map[stale] })
+      }
       try {
         const raw = JSON.stringify(map)
         window.localStorage.setItem(SUGGEST_KEY, raw)
@@ -1946,13 +1974,6 @@ const COVERED_DEBOUNCE_MS = 1200
         build: BUILD_TAG,
         scope: configScope(),
       }
-      const keys = Object.keys(map)
-      if (keys.length > SUGGEST_MAX) {
-        keys
-          .sort((left, right) => (map[left]?.at ?? 0) - (map[right]?.at ?? 0))
-          .slice(0, keys.length - SUGGEST_MAX)
-          .forEach((stale) => { delete map[stale] })
-      }
       writeSuggestions(map)
     }
 
@@ -1979,19 +2000,13 @@ const COVERED_DEBOUNCE_MS = 1200
       if (sessionId === null) return false
       const map = readSuggestions()
       const entry = map[suggestionKey(sessionId, `none-${kind}`, draft, syncEpoch(sessionId), attachmentKey)]
-      return entry !== undefined && entry.build === BUILD_TAG
+      return currentSuggestion(entry, Date.now()) && entry.items.length === 0
     }
 
     function loadSuggestion(sessionId, kind, draft, attachmentKey = '') {
       if (sessionId === null) return null
       const entry = readSuggestions()[suggestionKey(sessionId, kind, draft, syncEpoch(sessionId), attachmentKey)]
-      if (entry === null || typeof entry !== 'object' || !Array.isArray(entry.items)) return null
-      // A suggestion written by another build was written by other rules: the
-      // prompt, the trimming and the shape of a candidate all change between
-      // releases, so replaying one is replaying a stranger's answer. Records
-      // without a build predate this check and are treated the same way.
-      if (entry.build !== BUILD_TAG) return null
-      if (Date.now() - Number(entry.at ?? 0) > SUGGEST_TTL_MS) return null
+      if (!currentSuggestion(entry, Date.now())) return null
       // The key already carries the Session and the turn counter, so "the
       // conversation has not advanced" is decided there. Comparing the raw message
       // count as well refused perfectly good results right after a Session switch
@@ -4412,6 +4427,16 @@ const COVERED_DEBOUNCE_MS = 1200
       // must reach the same request path a keystroke does.
       const attachmentTotal = typeof attachments?.total === 'function' ? attachments.total() : attached.length
       const attachmentKey = typeof attachments?.key === 'function' ? attachments.key(attached, attachmentTotal) : ''
+      // The upload store can change without the Host replacing attachmentIds.
+      const [, refreshUploads] = React.useReducer((n) => n + 1, 0)
+      const hasAttachments = attachmentTotal > 0
+      React.useEffect(() => {
+        if (!hasAttachments || !attachments?.subscribe) return
+        const stop = attachments.subscribe(refreshUploads)
+        // Catch a transition between render and subscription.
+        if (attachments.key(attachments.describe(input), attachmentTotal) !== attachmentKey) refreshUploads()
+        return stop
+      }, [attachments, hasAttachments, attachmentKey])
       latest.current = { sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
       const layer = React.useRef(null)
       if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '')
