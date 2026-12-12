@@ -1,6 +1,7 @@
 // Live deltas are a provisional preview. Buffer a possible REWRITE marker
 // until its mode is known, then reconcile with the authoritative parsed reply.
 export function createComposeStream({ send, suggestionId, sessionId, receivedAt, progress, trace, isSentinel }) {
+  let path = 'main'
   let head = ''
   let mode = null
   const marker = /^rewrite\s*:\s*/i
@@ -19,7 +20,8 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
     head = ''
   }
 
-  function start(path) {
+  function start(branch) {
+    path = branch
     const startedAt = Date.now()
     let logged = false
     if (progress) progress.path = path
@@ -44,7 +46,7 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
     }
   }
 
-  function finishFirst(path, reply) {
+  function finishFirst(reply) {
     if (progress) {
       progress.finish = reply.finish?.kind ?? null
       progress.chars = Array.from(reply.text ?? '').length
@@ -75,7 +77,7 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
     send('done', result.fallback ? { fallback: result.fallback } : { mode: finalMode })
   }
 
-  return { start, finishFirst, fallback, finish }
+  return { start, finishFirst, fallback, finish, get path() { return path } }
 }
 
 /** Replay a cached compose result as the stream the browser expects. */

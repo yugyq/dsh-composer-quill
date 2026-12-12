@@ -2810,9 +2810,8 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
 
 // Both transports run the same model plan. Only the streaming caller observes
 // intermediate tokens. All paths return an answer for the current draft window.
-async function computeCompose(ctx, options, lead, stream) {
+async function computeCompose(ctx, options, lead, stream, plan) {
   const { session, events, sessionId, cleanDraft: draft, locale, forced, signal, route } = options
-  const plan = composePlan(draft)
   const path = plan.short ? 'short' : 'main'
   const language = resolveLanguage({ locale, forced })
   const context = transcriptOf(events, { ...plan.context, focus: draft }) || '[]'
@@ -2823,7 +2822,7 @@ async function computeCompose(ctx, options, lead, stream) {
   const override = plan.short ? { ...route, reasoningEffort: REASONING_EFFORT_OFF } : route
   const first = await ask(ctx, session, events, plan.short ? SHORT_RULES : COMPOSE_RULES,
     prompt, signal, stream?.start(path), plan.mode, override, lead)
-  stream?.finishFirst(path, first)
+  stream?.finishFirst(first)
   const note = {}
   const parsed = parseComposeReply(first.text, draft, { language, allowTail: plan.allowTail, minTail: plan.minTail, note })
   const kind = 'compose'
@@ -2861,7 +2860,7 @@ async function produceCompose(ctx, options) {
   try {
     const result = await computePrediction(ctx, { ...options, kind: 'compose', cleanDraft: draft }, stream)
     if (typeof result.text === 'string') {
-      const path = result.fallback ?? (composePlan(draft).short ? 'short' : 'main')
+      const path = result.fallback ?? stream.path
       captureSuggestion(options.capture === true, {
         sessionId, path, mode: result.mode ?? 'append', draft, text: result.text,
         verbs: assistantVerbs(options.events), progress, id: suggestionId,
@@ -2942,7 +2941,10 @@ async function computePrediction(ctx, options, stream = null) {
   const lead = attached.note === '' ? attached.blocks : [...attached.blocks, { type: 'text', text: attached.note }]
   if (kind === 'next') return computeNext(ctx, options, lead)
 
-  const result = await computeCompose(ctx, options, lead, stream)
+  const plan = composePlan(cleanDraft)
+  const result = await computeCompose(ctx, options, lead, stream, plan)
+  // An incomplete short stream has always allowed an immediate fresh retry.
+  if (stream && plan.short && result.text === null) return result
   if (result.reason !== 'echo') {
     const shortLived = result.text === null || result.fallback === 'sentence'
     rememberCompose(key, cleanDraft, result, shortLived ? NEGATIVE_TTL_MS : undefined)

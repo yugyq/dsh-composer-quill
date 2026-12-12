@@ -3458,7 +3458,7 @@ group('host: one question for both transports')
       assert.equal(final[0].data.text, answer.text)
       assert.equal(final[0].data.mode, answer.fallback === 'sentence' ? 'append' : answer.mode)
     }
-    return { answer, frames, sse: sse.calls, json: json.calls }
+    return { answer, frames, cachedStream: api.cached(`parity-sse-${sessionId}`, draft), sse: sse.calls, json: json.calls }
   }
 
   await checkAsync('the same long draft gets the same question and budget over SSE and JSON', async () => {
@@ -3490,6 +3490,8 @@ group('host: one question for both transports')
     assert.equal(both.answer.fallback, 'sentence')
     assert.equal(both.frames.at(-1).data.fallback, 'sentence')
     const empty = await askBoth('帮我整理构建日志', ['', ''])
+    const short = await askBoth('帮', [''])
+    assert.equal(short.cachedStream, undefined, 'a silent short stream should allow a fresh retry')
     assert.equal(empty.answer.reason, 'unchanged')
     assert.equal(empty.frames.at(-1).data.reason, 'unchanged')
   })
@@ -7301,6 +7303,27 @@ check('short automatic drafts wait for a real typing pause', () => {
   assert.equal(requestDelay('compose', '好', 120, 0), 0, 'preserve the undo follow-up')
   assert.equal(requestDelay('compose', '好', 120, null, true), 120, 'manual requests keep their configured delay')
   assert.equal(requestDelay('next', '', 120), 320)
+})
+
+group('host: prediction lifecycle')
+
+await checkAsync('abandoned work cannot evict a replacement with the same key', async () => {
+  const { createRequestPool } = await import('../host/requests.js')
+  const run = createRequestPool({ timeoutMs: 5000, cancelWhenEmpty: true })
+  const first = new AbortController()
+  const next = new AbortController()
+  let finishOld, finishNew
+  const old = run('k', first.signal, () => new Promise(resolve => { finishOld = resolve }))
+  await Promise.resolve()
+  first.abort()
+  await assert.rejects(old, { name: 'AbortError' })
+  const replacement = run('k', next.signal, () => new Promise(resolve => { finishNew = resolve }))
+  finishOld('stale')
+  await new Promise(resolve => setImmediate(resolve))
+  const joined = run('k', next.signal, () => 'duplicate')
+  finishNew('fresh')
+  assert.deepEqual(await replacement, { shared: false, result: 'fresh' })
+  assert.deepEqual(await joined, { shared: true, result: 'fresh' })
 })
 
 await checkAsync('long-draft transports and funnel date regressions', async () => {
