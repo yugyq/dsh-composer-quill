@@ -150,6 +150,17 @@ def mock_completion(route):
 
 
 def smoke_after_restart(page, log, live_model):
+    # DSH can reload the entire module graph during first-use startup. We saw
+    # a second module/apply/dock sequence 4.9 s after the first. Establish a
+    # stable baseline before opening the test session, never during the checks.
+    for _ in range(3):
+        dock = page.locator(DOCK).element_handle(timeout=5000)
+        page.wait_for_timeout(6000)
+        if dock.evaluate("el => el.isConnected"):
+            break
+    else:
+        raise AssertionError("DSH kept remounting Quill during startup")
+
     # Track frame identity in every DOM transition, including nodes that appear
     # and disappear between a pair of screenshots.
     page.evaluate("""() => {
