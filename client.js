@@ -29,8 +29,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.33.31'
-    const CLIENT_REVISION = '449a0144e841'
+    const BUILD = '0.34.0'
+    const CLIENT_REVISION = '3ec4c66dd203'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -2494,6 +2494,35 @@ const COVERED_DEBOUNCE_MS = 1200
         return rest.toString().trim() === '' ? 'end' : 'inside'
       }
 
+    // Resolve once per user action. A pane can change its DOM node between
+    // renders, but selection, insertion and undo must all target the same node.
+    function composerEditor(sessionId, actions) {
+      const node = /** @type {HTMLElement | null} */ (composerForDock(sessionId))
+      if (node === null) return null
+      const readDraft = () => domDraft(node)
+      const focus = () => node.focus()
+      const replace = (text) => typeof actions?.setDraft === 'function' && actions.setDraft(text) !== false
+      const insert = (text) => typeof actions?.insertText === 'function'
+        && actions.insertText(text, actions.captureInsertion?.()) !== false
+      const append = (full, before, accepted) => {
+        const chunk = followRemainder(full, before.trimEnd())
+        if (chunk === '') return false
+        const after = before + chunk
+        // A completion always belongs at the end, even with the caret inside.
+        if (caretPlacement(node) === 'inside' && typeof actions?.setDraft === 'function') {
+          return replace(after) && accepted(after, 'setDraft')
+        }
+        return insert(chunk) && accepted(after, 'insert')
+      }
+      const restore = (offer) => {
+        if (offer.path === 'insert') {
+          try { focus(); document.execCommand('undo') } catch { /* older engines */ }
+          if (readDraft() === offer.before) return true
+        }
+        return replace(offer.before)
+      }
+      return { readDraft, focus, replace, insert, append, restore }
+    }
 // --- ghost-layer.js — concatenated into client.js by dev/tools/build-client.mjs ---
     /**
      * View-only inline ghost layer. It lives on <body> as a fixed layer, so the
@@ -4703,13 +4732,10 @@ const COVERED_DEBOUNCE_MS = 1200
         // A keystroke reaches the editor one frame before React sees it, so trimming
         // against the draft this render was handed would put the character the user
         // just typed on screen a second time.
-        const editor = /** @type {HTMLElement | null} */ (composerForDock(live.sessionId))
+        const editor = composerEditor(live.sessionId, inputActions)
         if (editor === null) return false
-        const editorNow = domDraft(editor)
-        const editorBase = editorNow.trimEnd()
+        const editorNow = editor.readDraft()
         reportShown()
-        const insert = (text) => typeof inputActions?.insertText === 'function'
-          && inputActions.insertText(text, inputActions.captureInsertion?.()) !== false
         const afterInsert = (applied, path) => {
           const shown = learnedShown.current
           if (shown !== null && shown.consumed !== true) {
@@ -4735,12 +4761,6 @@ const COVERED_DEBOUNCE_MS = 1200
             }
           }
           sendDock({ type: 'undismissed' })
-          // Clear the "already asked" marker instead of claiming the applied draft was
-          // asked. It was not: the Host answered the draft *before* the insert, so
-          // asking about the text now in the composer is a new question — and the chip
-          // would otherwise stay empty until the next keystroke (issue #12). The
-          // request is fire-and-forget: the keystroke has already been consumed, and a
-          // late answer only becomes a candidate on the chip, never an insertion.
           // Claim the applied draft so the typing effect does not fire while the undo
           // chip is up: the chip has one slot, and a request would put "补写中…" there
           // (issue #12). The question is asked when the window closes — see the undo
@@ -4761,42 +4781,16 @@ const COVERED_DEBOUNCE_MS = 1200
           // the first keystroke reached the DOM, and a next sentence belongs in an
           // empty composer.
           if (editorNow.trim() !== '') return false
-          return insert(current) ? afterInsert(current, 'insert') : false
+          return editor.insert(current) && afterInsert(current, 'insert')
         }
         if (!composeActive) {
-          if (historyActive && historyMatch !== null) {
-            const chunk = followRemainder(`${live.draft}${historyMatch.tail}`, editorBase)
-            if (chunk === '') return false
-            // The tail was measured against the end of the draft. With the caret parked
-            // mid-sentence, inserting it would split the user's own words: replace the draft
-            // with the whole suggestion instead.
-            if (caretPlacement(editor) === 'inside' && typeof inputActions?.setDraft === 'function') {
-              const whole = editorNow + chunk
-              return inputActions.setDraft(whole) !== false ? afterInsert(whole, 'setDraft') : false
-            }
-            return insert(chunk) ? afterInsert(editorNow + chunk, 'insert') : false
-          }
-          return false
+          return historyActive && historyMatch !== null
+            && editor.append(live.draft + historyMatch.tail, editorNow, afterInsert)
         }
-        if (!proposalIsTail) {
-          // The DOM can be ahead of the Host's draft when Tab arrives.
-          if (editorNow.replace(/\u200b/g, '').trimEnd() !== forDraft.trimEnd()) return false
-          const done = typeof inputActions?.setDraft === 'function' && inputActions.setDraft(proposal) !== false
-          return done ? afterInsert(proposal, 'setDraft') : false
-        }
-        // Tab inserts exactly what the ghost shows: the remainder measured against the
-        // editor text at this instant. When that is empty nothing is on screen, so
-        // nothing is inserted.
-        const chunk = followRemainder(current, editorBase)
-        if (chunk === '') return false
-        // The tail was measured against the end of the draft. With the caret parked
-        // mid-sentence, inserting it would split the user's own words: replace the draft
-        // with the whole suggestion instead.
-        if (caretPlacement(editor) === 'inside' && typeof inputActions?.setDraft === 'function') {
-          const whole = editorNow + chunk
-          return inputActions.setDraft(whole) !== false ? afterInsert(whole, 'setDraft') : false
-        }
-        return insert(chunk) ? afterInsert(editorNow + chunk, 'insert') : false
+        if (proposalIsTail) return editor.append(current, editorNow, afterInsert)
+        // A rewrite belongs only to the exact draft it was computed for.
+        if (editorNow.replace(/\u200b/g, '').trimEnd() !== forDraft.trimEnd()) return false
+        return editor.replace(proposal) && afterInsert(proposal, 'setDraft')
       }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer, reportShown])
 
         const [undoOffer, setUndoOffer] = React.useState(null)
@@ -4846,31 +4840,22 @@ const COVERED_DEBOUNCE_MS = 1200
          */
         const undo = React.useCallback(() => {
           const offer = undoOffer
-          const editor = /** @type {HTMLElement | null} */ (composerForDock(sessionId))
+          const editor = composerEditor(sessionId, inputActions)
           if (offer === null || offer.sessionId !== sessionId || editor === null) return false
           // The chip may still be on screen for a render after the draft moved (a Host
           // that reports late, an attachment that changed). Refuse rather than write
           // `before` over text this offer never described.
-          if (!undoStillValid(offer, { domText: domDraft(composerForDock(sessionId)), draft, attachmentKey })) {
+          if (!undoStillValid(offer, { domText: editor.readDraft(), draft, attachmentKey })) {
             setUndoOffer(null)
             return false
           }
-          const finish = () => {
-            setUndoOffer(null)
-            lastRequested.current = null
-            ghost.clear(sessionId ?? undefined)
-            ghostLayer.clear()
-            editor.focus()
-            return true
-          }
-          if (offer.path === 'insert') {
-            try { editor.focus(); document.execCommand('undo') } catch { /* older engines */ }
-            // Read this dock's composer, never the focused one.
-            if (domDraft(editor) === offer.before) return finish()
-          }
-          if (typeof inputActions?.setDraft === "function" && inputActions.setDraft(offer.before) !== false) return finish()
-          // Neither path worked: keep the offer so the user can try again.
-          return false
+          if (!editor.restore(offer)) return false
+          setUndoOffer(null)
+          lastRequested.current = null
+          ghost.clear(sessionId ?? undefined)
+          ghostLayer.clear()
+          editor.focus()
+          return true
         }, [undoOffer, sessionId, inputActions, ghost, ghostLayer, draft, attachmentKey])
 
         /**

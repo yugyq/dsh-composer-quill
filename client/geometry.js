@@ -265,3 +265,32 @@
         return rest.toString().trim() === '' ? 'end' : 'inside'
       }
 
+    // Resolve once per user action. A pane can change its DOM node between
+    // renders, but selection, insertion and undo must all target the same node.
+    function composerEditor(sessionId, actions) {
+      const node = /** @type {HTMLElement | null} */ (composerForDock(sessionId))
+      if (node === null) return null
+      const readDraft = () => domDraft(node)
+      const focus = () => node.focus()
+      const replace = (text) => typeof actions?.setDraft === 'function' && actions.setDraft(text) !== false
+      const insert = (text) => typeof actions?.insertText === 'function'
+        && actions.insertText(text, actions.captureInsertion?.()) !== false
+      const append = (full, before, accepted) => {
+        const chunk = followRemainder(full, before.trimEnd())
+        if (chunk === '') return false
+        const after = before + chunk
+        // A completion always belongs at the end, even with the caret inside.
+        if (caretPlacement(node) === 'inside' && typeof actions?.setDraft === 'function') {
+          return replace(after) && accepted(after, 'setDraft')
+        }
+        return insert(chunk) && accepted(after, 'insert')
+      }
+      const restore = (offer) => {
+        if (offer.path === 'insert') {
+          try { focus(); document.execCommand('undo') } catch { /* older engines */ }
+          if (readDraft() === offer.before) return true
+        }
+        return replace(offer.before)
+      }
+      return { readDraft, focus, replace, insert, append, restore }
+    }

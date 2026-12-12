@@ -1,6 +1,6 @@
 {
   "name": "dsh-composer-quill",
-  "version": "0.33.31",
+  "version": "0.34.0",
   "type": "module",
   "description": "续笔是 DeepSeek Harness 的输入框插件，提供灰字补全、草稿改写、下一句建议和历史续写。",
   "license": "MIT",
