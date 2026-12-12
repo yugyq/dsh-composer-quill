@@ -354,6 +354,8 @@ python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.33
 npm run check:compat -- --from 0.33.28 --to 0.33.29
 ```
 
+Linux 下先检查 `xdg-user-dir DOCUMENTS` 是否返回可写的绝对路径，且不同于主目录。DSH 在首次启动时用它创建默认工作区。若只看到「选择工作区」，插件即使已加载，输入框也可能尚未挂载。受控响应模式无需登录，脚本会关闭首次启动时可选的登录提示。
+
 测试候选包时加 `--package` 并传入归档路径。核对新宿主时，用可重复的 `--runtime` 传入确切版本。
 
 ### 提交与发布

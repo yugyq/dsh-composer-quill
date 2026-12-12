@@ -119,6 +119,11 @@ def open_composer(page, url, log, version, check_module=False):
     intro = page.get_by_role("dialog").get_by_role("button", name=re.compile(r"^(继续|Continue)$"))
     if intro.is_visible():
         intro.click()
+    # Fresh Web profiles may offer sign-in after the preview notice. Dismiss
+    # only that optional prompt, even if it appears after the dock has mounted.
+    welcome = page.get_by_role("dialog").filter(has_text="API Key")
+    close = welcome.get_by_role("button", name=re.compile(r"^(关闭|Close)$"))
+    page.add_locator_handler(close, lambda: close.click())
     for _ in range(30):
         builds = {row.get("build") for row in read_rows(log) if row.get("stage") in ("module", "apply", "dock")}
         if builds == {version}:
