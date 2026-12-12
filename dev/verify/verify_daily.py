@@ -675,12 +675,18 @@ def main() -> int:
         reset("")
         h("typeLive('这段日志', {delay: 60})")
         page.wait_for_timeout(1600)
+        # The remounted dock may ask again for the same text (S53). Its
+        # identical first delta must not race the check for a stale layer.
+        previous_ghost = (h("snapshot()")["text"] or {}).get("text", "")
+        h("setComposeTiming({first: 1500, step: 220})")
         page.evaluate("() => window.__harness.setSession('s-other')")
         page.wait_for_timeout(300)
         snap = h("snapshot()")
         chip = proposal_of(snap)
         ghost = snap["text"]["text"] if snap["text"] else ""
-        record("S12 切会话后不显示旧会话建议", chip == "" and ghost == "", f"chip={chip!r} ghost={ghost!r}")
+        h("setComposeTiming({first: 0, step: 220})")
+        record("S12 切会话后不显示旧会话建议", bool(previous_ghost) and chip == "" and ghost == "",
+               f"before={previous_ghost!r} chip={chip!r} ghost={ghost!r}")
         page.evaluate("() => window.__harness.setSession('s-harness')")
 
         # ---- S48 切会话立刻清灰字（issue #5 的第 1 条）
