@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -14,6 +14,11 @@ const gallery = new Set()
 const problems = []
 const pages = new Set(['README.md', 'README.en.md'])
 const rawRepo = 'https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/'
+
+// The installed entry point imports these files directly, without a host build.
+for (const file of readdirSync(new URL('host/', root))) {
+  if (file.endsWith('.js') && !packed.has('host/' + file)) problems.push('Missing host module: ' + file)
+}
 
 for (const language of ['zh', 'en']) {
   const { meta } = JSON.parse(read(`locale/${language}.json`))
