@@ -20,7 +20,9 @@ After installation or an update, quit DSH fully and reopen it. Quill is a third-
 
 1. Open a new session, select a configured model, and type “Help me sort through this build log. First list the failed steps, then”.
 2. Pause until grey text appears. Press `Tab` or click the accept action on the right side of the composer header to add it to your draft.
-3. Choose **Undo** in the header to restore the original draft. Review the draft and send it when you’re ready.
+3. Choose **Undo** in the header to restore the draft as it was just before acceptance, including line breaks and your latest keystrokes. Review the draft and send it when you’re ready.
+
+When several panes are open, clicking a suggestion applies it to the composer in that pane.
 
 With a draft in the composer, you can also press `Ctrl+Shift+Space` to request a continuation. Quill uses the current session’s model by default. You can choose a different model in Quill settings.
 

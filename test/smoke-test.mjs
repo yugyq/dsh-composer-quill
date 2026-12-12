@@ -7343,9 +7343,10 @@ if (filterArg === undefined) {
   const backoff = (JSON.parse(/const HISTORY_RETRY_DELAYS = (\[[^\]]+\])/.exec(readDoc('client/prelude.js'))?.[1] ?? 'null') ?? [])
 
   const facts = [
-    ['docs/ARCHITECTURE.md', '超 (\\d+) 条按插入序淘汰最旧', cacheCapacity],
+    ['docs/ARCHITECTURE.md', '超过 (\\d+) 条淘汰最近最少使用的条目', cacheCapacity],
     ['docs/ARCHITECTURE.md', '异步写最近 (\\d+) 条', cacheCapacity],
-    ['docs/ARCHITECTURE.md', "composer-quill\\.suggestions'\\][^\\n]*\\| (\\d+) 小时 \\|", suggestTtlMinutes / 60],
+    ['docs/ARCHITECTURE.md', "composer-quill\\.suggestions'\\][^\\n]*\\| 建议 (\\d+) 小时，无建议", suggestTtlMinutes / 60],
+    ['docs/ARCHITECTURE.md', "无建议 (\\d+) 秒 \\|", numberFrom(config, 'const NO_SUGGESTION_TTL_MS = (\\d+)_000')],
     ['docs/ARCHITECTURE.md', "上限 (\\d+) 条 \\|", suggestMax],
     ['docs/DEVELOPMENT.md', '浏览器源码（(\\d+) 段', fragments.length],
     ['docs/DEVELOPMENT.md', '纯拼接（(\\d+) 段共用同一个闭包', fragments.length],
