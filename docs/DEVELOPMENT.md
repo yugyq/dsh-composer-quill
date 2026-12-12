@@ -1,6 +1,6 @@
 # 开发与验证
 
-> 适用版本：0.34.2 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
+> 适用版本：0.34.3 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
 
 
 ## 1. 目录结构
@@ -353,7 +353,7 @@ npm run release:prepare -- 0.34.3 --dsh (Get-Command dsh).Source
 从 npm 升级并重启的实机验证使用临时 DSH 配置。先安装旧版，再安装新版并检查空白新会话、补写、Tab 采纳和撤销。
 
 ```powershell
-python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.34.1 --to 0.34.2
+python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.34.2 --to 0.34.3
 ```
 
 默认给补写使用可重复的流式响应。用 `--live-model` 走 DSH 实际配置的模型。验证待发布的本地包时，可通过 `--package` 指定 `npm pack` 生成的归档。
@@ -363,7 +363,7 @@ python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.34
 在仓库根目录用 `npm pack` 生成本地候选包。准备 Node.js 24.22.3 或兼容版本，以及 Python Playwright 和 Chromium。下面的命令从 npm 下载固定的 DSH `0.2.2-rc.5` 和 `0.2.3-alpha.4`，为每个宿主创建独立的临时 profile。验证分两次启动，检查浏览器实际请求的模块、页面挂载和客户端版本，再验证组字、补写、Tab 采纳与撤销。补写使用受控流式响应。
 
 ```powershell
-npm run check:compat -- --from 0.34.1 --to 0.34.2 --package ./dsh-composer-quill-0.34.2.tgz
+npm run check:compat -- --from 0.34.2 --to 0.34.3 --package ./dsh-composer-quill-0.34.3.tgz
 ```
 
 Linux 下先检查 `xdg-user-dir DOCUMENTS` 是否返回可写的绝对路径，且不同于主目录。DSH 在首次启动时用它创建默认工作区。若只看到「选择工作区」，插件即使已加载，输入框也可能尚未挂载。受控响应模式无需登录，脚本会关闭首次启动时可选的登录提示。
