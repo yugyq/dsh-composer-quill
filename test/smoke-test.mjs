@@ -917,6 +917,34 @@ check('model commentary is never offered as a completion', () => {
   assert.equal(looksLikeMeta('，把报错行和时间一起贴上来。'), false)
 })
 
+check('digest and style stop reading history outside their user windows', () => {
+  const { sessionDigest, styleProfile } = host.__test
+  const user = text => ({ type: 'user/message', data: { content: text } })
+  const recent = Array.from({ length: 12 }, (_, i) => user('第' + i + '条'))
+  const events = [{ get type() { throw new Error('read obsolete history') } },
+    ...recent, user('  '), { type: 'assistant/message' }, { type: 'tool' }]
+  assert.deepEqual(sessionDigest(events), { latestUserMessages: ['第9条', '第10条', '第11条'] })
+  assert.deepEqual(styleProfile(events), styleProfile(recent))
+  assert.equal(sessionDigest(recent.slice(0, 8)).openingRequest, '第0条')
+  assert.equal(sessionDigest(recent.slice(0, 9)).openingRequest, undefined)
+})
+
+check('bounded text windows preserve code points at both cut boundaries', () => {
+  const { tailOfDraft, shorten, clipForPrompt, MAX_DRAFT_CHARS } = host.__test
+  const marker = '\n[… omitted …]\n'
+  for (const text of ['😀中ab'.repeat(7000), '😀'.repeat(15000), 'a\ud800b\udc00'.repeat(7000)]) {
+    const points = Array.from(text)
+    assert.equal(tailOfDraft(text), points.slice(-MAX_DRAFT_CHARS).join(''))
+    for (const limit of [0, 1, 16, 17, 60, 101, points.length - 1, points.length]) {
+      assert.equal(clipForPrompt(text, limit), points.slice(0, limit).join('') + (limit < points.length ? '…' : ''))
+      const budget = Math.max(1, limit - marker.length)
+      const left = Math.floor(budget * 0.7)
+      const expected = points.slice(0, left).join('') + marker + points.slice(left - budget).join('')
+      assert.equal(shorten(text, limit), limit >= points.length ? text : expected)
+    }
+  }
+})
+
 check('styleProfile describes how this user writes', () => {
   const { styleProfile } = host.__test
   const events = [
@@ -3575,6 +3603,15 @@ group('host: cache window')
     assert.equal(api.fresh({ at: now - 3 * 60_000 }, now), false)
     // A negative result sets its own, shorter window.
     assert.equal(api.fresh({ at: now - 20_000, ttl: 10_000 }, now), false)
+  })
+
+  check('refreshing a full cache retains other entries and promotes the updated key', () => {
+    for (let i = 0; i < api.CACHE_CAPACITY; i++) api.remember('refresh-' + i, { text: String(i) })
+    api.remember('refresh-1', { text: 'new' })
+    assert.equal(api.cached('refresh-0')?.text, '0')
+    api.remember('refresh-extra', { text: 'extra' })
+    assert.equal(api.cached('refresh-1')?.text, 'new')
+    assert.equal(api.cached('refresh-2'), undefined)
   })
 
   check('a hit survives the next eviction', () => {

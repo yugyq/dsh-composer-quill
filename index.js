@@ -65,14 +65,32 @@ const MAX_DRAFT_CHARS = 6000
 // at 40, so every client-side row lost its last four characters and could no longer
 // be joined to the host-side rows that carry the same event.
 const MAX_SESSION_ID_CHARS = 64
-// The draft is what the completion appends to, so a clipped draft must keep its tail:
-// cutting the head leaves the model writing into a sentence it never saw.
-const tailOfDraft = (draft) => (typeof draft === 'string' ? Array.from(draft).slice(-MAX_DRAFT_CHARS).join('') : '')
-// Anything quoted into a prompt says so when it was cut: a reply that stops mid-sentence
-// without a mark reads as a finished reply.
-const clipForPrompt = (text, max) => {
-  const chars = Array.from(typeof text === 'string' ? text : String(text ?? ''))
-  return chars.length <= max ? chars.join('') : `${chars.slice(0, max).join('')}…`
+// Scan only the requested edge. String offsets are UTF-16 units, while the
+// prompt limits count code points, including an unpaired surrogate as one.
+function prefixEnd(text, count) {
+  let end = 0
+  while (end < text.length && count-- > 0) end += text.codePointAt(end) > 0xffff ? 2 : 1
+  return end
+}
+
+function suffixOf(text, count) {
+  if (text.length <= count) return text
+  let start = text.length
+  while (start > 0 && count-- > 0) {
+    start--
+    if (start > 0 && text.codePointAt(start - 1) > 0xffff) start--
+  }
+  return text.slice(start)
+}
+
+// Keep the end of the draft, where the user is typing.
+const tailOfDraft = draft => typeof draft === 'string' ? suffixOf(draft, MAX_DRAFT_CHARS) : ''
+
+function clipForPrompt(text, max) {
+  const value = String(text ?? '')
+  if (value.length <= max) return value
+  const end = prefixEnd(value, max)
+  return end === value.length ? value : value.slice(0, end) + '…'
 }
 const clampSessionId = (value) => (typeof value === 'string' ? value.slice(0, MAX_SESSION_ID_CHARS) : null)
 /** Cap one history entry so `/history` cannot return a multi-megabyte body. */
@@ -537,18 +555,12 @@ function textOfBlocks(content) {
 }
 
 function shorten(text, limit) {
-  // Count code points, not UTF-16 units: an emoji is two units but one point, and
-  // a length check in units against a budget in points makes the output LONGER
-  // than the input, which turned the shrink loop in row() into an OOM.
-  const points = Array.from(text)
-  if (points.length <= limit) return text
+  // Two units per point at most. Only an ambiguous length needs a scan.
+  if (text.length <= limit || (text.length <= 2 * limit && prefixEnd(text, limit) === text.length)) return text
   const marker = '\n[… omitted …]\n'
   const budget = Math.max(1, limit - marker.length)
-  const headChars = Math.min(points.length, Math.floor(budget * 0.7))
-  const tailChars = Math.max(0, Math.min(points.length - headChars, budget - headChars))
-  const head = points.slice(0, headChars).join('')
-  const tail = tailChars > 0 ? points.slice(points.length - tailChars).join('') : ''
-  return head + marker + tail
+  const headChars = Math.floor(budget * 0.7)
+  return text.slice(0, prefixEnd(text, headChars)) + marker + suffixOf(text, budget - headChars)
 }
 
 /**
@@ -767,50 +779,53 @@ function transcriptOf(events, options = {}) {
   return JSON.stringify(trimmed.map((entry) => entry.value))
 }
 
+function recentUserTexts(events, limit) {
+  const users = []
+  if (!Array.isArray(events)) return users
+  for (let i = events.length - 1; i >= 0 && users.length < limit; i--) {
+    const event = events[i]
+    if (event?.type !== 'user/message') continue
+    const text = textOfBlocks(event.data?.content ?? event.data?.message?.content)
+    if (text !== '') users.push(text)
+  }
+  return users.reverse()
+}
+
 /**
  * The thread of the conversation in two lines: what it started with and what the
  * user asked for most recently. Cheap, and it survives a small transcript window.
  */
 function sessionDigest(events) {
-  const users = []
-  for (const event of Array.isArray(events) ? events : []) {
-    if (event?.type !== 'user/message') continue
-    const text = textOfBlocks(event.data?.content ?? event.data?.message?.content).trim()
-    if (text !== '') users.push(text)
-  }
+  // One extra user message distinguishes a complete short thread from a long one.
+  const users = recentUserTexts(events, DIGEST_OPENING_MAX_USER_MESSAGES + 1)
   if (users.length === 0) return null
-  const shortenTo = (text, limit) => {
-    const points = Array.from(text)
-    return points.length <= limit ? text : `${points.slice(0, limit).join('')}…`
-  }
   // Field order carries the weight: the newest messages first, the opening request
   // last, so a model that skims the JSON still starts from the current topic.
-  const digest = { latestUserMessages: users.slice(-3).map((text) => shortenTo(maskSecrets(text), 100)) }
+  const digest = { latestUserMessages: users.slice(-3).map((text) => clipForPrompt(maskSecrets(text), 100)) }
   // The opening request is the first thing said in the session — hours old in a long
   // conversation, and a reliable way to drag the model back to the opening topic.
   if (users.length <= DIGEST_OPENING_MAX_USER_MESSAGES) {
-    digest.openingRequest = shortenTo(maskSecrets(users[0]), 160)
+    digest.openingRequest = clipForPrompt(maskSecrets(users[0]), 160)
   }
   return digest
 }
 
 /** How the user actually writes: length, language, whether they open with greetings. */
 function styleProfile(events) {
-  const userTexts = []
-  for (const event of Array.isArray(events) ? events : []) {
-    if (event?.type !== 'user/message') continue
-    const text = textOfBlocks(event.data?.content ?? event.data?.message?.content)
-    if (text.trim() !== '') userTexts.push(text.trim())
-  }
-  const recent = userTexts.slice(-12)
+  const recent = recentUserTexts(events, 12)
   if (recent.length === 0) return { count: 0 }
-  const lengths = recent.map((text) => Array.from(text).length)
-  const average = Math.round(lengths.reduce((sum, value) => sum + value, 0) / lengths.length)
-  // Aggregate share over the whole window: a handful of identifiers inside
-  // Chinese sentences used to tip the profile to "en", which then dropped every
-  // Chinese candidate (a real outage).
-  const cjk = recent.join('').match(/[\u3000-\u9fff]/g)?.length ?? 0
-  const latin = recent.join('').match(/[A-Za-z]/g)?.length ?? 0
+  // Count across messages without joining their bodies or retaining regex matches.
+  let chars = 0, cjk = 0, latin = 0
+  for (const text of recent) {
+    for (let i = 0; i < text.length; i++) {
+      const point = text.codePointAt(i)
+      chars++
+      if (point > 0xffff) i++
+      else if (point >= 0x3000 && point <= 0x9fff) cjk++
+      else if ((point >= 65 && point <= 90) || (point >= 97 && point <= 122)) latin++
+    }
+  }
+  const average = Math.round(chars / recent.length)
   const share = cjk + latin === 0 ? 0 : latin / (cjk + latin)
   const language = share > 0.6 ? 'en' : share < 0.2 ? 'zh' : 'mixed'
   const greetings = /^(好的|好(?=[，,！!=\s]|$)|嗯|谢谢|收到|ok|okay|sure|hi|hello|thanks)(?:[，,。.!！?：:\s]|$)/i

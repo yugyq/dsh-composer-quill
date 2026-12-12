@@ -110,6 +110,12 @@ npm run test:all                  # 两个都跑
 npm run test:log -- 1             # 汇总最近 1 小时的诊断日志
 ```
 
+在仓库根目录运行 `npm run bench:host`，可离线测量长会话和长文本的处理开销。脚本使用临时目录与模拟模型，不读取真实会话。比较两个提交时使用同一份脚本、同一 Node.js 版本和同一台机器。
+
+- 每项预热 5 次，再报告 15 次测量的中位数。堆增量取单次操作前后的 `heapUsed` 差值，包含临时分配，可能受垃圾回收影响，不能用作常驻内存或峰值。
+- 预测准备时间从调用 `predict` 开始，到模拟模型开始处理请求为止。每次切换 `epoch` 以避开缓存。该指标不包含输入去抖、网络、模型生成或浏览器绘制时间。
+- 最后用同一新键并发请求 100 次，完成后重试一次。结果必须一致，模拟模型只能调用一次。
+
 ### 3.1 单测（`npm test`）
 
 不依赖 DSH，直接用假的 `ctx` / 假 `res` 驱动真实代码。
@@ -117,7 +123,7 @@ npm run test:log -- 1             # 汇总最近 1 小时的诊断日志
 PROTOCOL 的退避阶梯、client 片段数，以及 `docs/*.md` 里的链接是否还能解析；还会核对**接口**：
 文档里出现的每个 `npm run x` 必须真的是脚本、写在某条探针命令后面的每个 `--flag` 必须真被那个脚本解析、
 `config.set({ key })` 的 key 必须在 `DEFAULT_CONFIG` 里（拼错就是静默无效）、每个配置项都必须在设置面板里有控件。
-任一处与代码不符就判失败。342 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
+任一处与代码不符就判失败。345 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
 
 - **host: pure helpers** — 解析器、`transcriptOf`、`sessionDigest`、语言闸、输入清洗、缓存开关
 - **host: compose prompt / one question for both transports** — `composePlan()` 的判定；同一个草稿走 SSE 与走 JSON 时系统提示词、用户提示词、`maxTokens`、`reasoningEffort` 必须逐字相同；JSON 重试并入正在跑的流

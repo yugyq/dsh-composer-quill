@@ -94,6 +94,7 @@
     "harness:build": "node dev/harness/build.mjs",
     "harness:install": "npm ci --prefix dev/harness --no-audit --no-fund",
     "check:types": "tsc -p tsconfig.json",
+    "bench:host": "node --expose-gc dev/probes/measure-host-prep.mjs",
     "check:funnel": "node dev/probes/funnel.mjs --check",
     "check:comments": "node dev/tools/lint-comments.mjs",
     "check:scratch": "node dev/tools/check-scratch.mjs"

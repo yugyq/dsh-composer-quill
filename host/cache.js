@@ -158,6 +158,8 @@ export function createSuggestionCache({ build, stateDirectory, writeFileDurable,
     for (const [entryKey, entry] of cache) {
       if (!fresh(entry, now)) cache.delete(entryKey)
     }
+    // Refreshing an existing key takes no extra slot and makes it most recent.
+    cache.delete(key)
     // With a hit moving its entry to the back, insertion order is recency order:
     // the first key is the least recently used one.
     for (const entryKey of cache.keys()) {
