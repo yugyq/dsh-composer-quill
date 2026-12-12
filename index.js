@@ -14,7 +14,7 @@
  * browser half can be diagnosed without DevTools.
  */
 
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
 import { appendFile, open as openAsync, readFile as readFileAsync, rename as renameAsync } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -1841,7 +1841,9 @@ async function attachmentContent(ctx, sessionId, attachments, total = 0) {
 }
 
 function cacheKey(sessionId, mode, draft, events, route, language = '', epoch = 0, effort = '', attachments = '') {
-  const last = Array.isArray(events) && events.length > 0 ? events[events.length - 1] : null
+  // Redaction is deliberately many-to-one. A cache identity must still distinguish
+  // two edits that only differ inside a redacted value, including in-flight work.
+  const digest = createHash('sha256').update(draft ?? '', 'utf16le').digest('hex')
   // Switching the model produces no Session event: without the route in the key
   // an answer from the previous model would be replayed for up to two minutes.
   const model = route === undefined ? '' : `${route.provider}/${route.model}`
@@ -1851,10 +1853,10 @@ function cacheKey(sessionId, mode, draft, events, route, language = '', epoch = 
   // or jitter (a Session switching in loads its events a moment later), which made
   // identical situations miss each other. The turn counter is the authoritative
   // answer to "has anything happened", so it carries that job alone.
-  return `${sessionId}|${mode}|${maskSecrets(draft)}|${transcriptStamp(events)}|${model}|${language}|${epoch}|${effort}|${attachments}|${PLUGIN_BUILD}`
+  return `${sessionId}|${mode}|${digest}|${transcriptStamp(events)}|${model}|${language}|${epoch}|${effort}|${attachments}|${PLUGIN_BUILD}`
 }
 
-function cached(key) {
+function cached(key, cleanDraft = '') {
   const hit = cache.get(key)
   if (hit === undefined) return undefined
   if (!fresh(hit)) { cache.delete(key); return undefined }
@@ -1862,7 +1864,21 @@ function cached(key) {
   // No save is scheduled — reordering is not new information.
   cache.delete(key)
   cache.set(key, hit)
-  return hit.value
+  if (typeof hit.value?.suffix !== 'string') return hit.value
+  const { suffix, ...value } = hit.value
+  return { ...value, text: cleanDraft.trimEnd() + suffix }
+}
+
+// Store the exact suffix (including joinSentence punctuation and spacing).
+// Full rewrites have no reusable prefix and retain their original representation.
+function rememberCompose(key, draft, value, ttl = undefined) {
+  if (value.mode === 'append' || value.fallback === 'sentence') {
+    const base = draft.trimEnd()
+    const { text, ...rest } = value
+    if (text.startsWith(base)) remember(key, { ...rest, suffix: text.slice(base.length) }, ttl)
+    return
+  }
+  remember(key, value, ttl)
 }
 
 /** Where the suggestion cache lives between runs. */
@@ -2890,7 +2906,7 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
       override?.reasoningEffort ?? '',
       stamp,
     )
-    const hit = cached(key)
+    const hit = cached(key, cleanDraft)
     if (hit !== undefined) {
       // "Nothing changed" is now the normal case: record it so the reuse is visible.
       trace('cache-hit', { sessionId, mode: 'compose', kind: hit.kind ?? null, negative: typeof hit.text !== 'string' })
@@ -2932,7 +2948,7 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
         res.end()
         return
       }
-      const landed = cached(key)
+      const landed = cached(key, cleanDraft)
       if (landed !== undefined) {
         status = 'cached'
         replayCompose(send, landed, cleanDraft)
@@ -3140,7 +3156,7 @@ async function composeShortDraft(ctx, session, events, options) {
         send('start', { mode })
         captureSuggestion(capture, { sessionId, path: 'short', mode, draft: cleanDraft, text: parsedShort.text, verbs: assistantVerbs(events), progress, id: suggestionId })
         send('final', { text: parsedShort.text, mode, id: suggestionId })
-        remember(key, { kind: 'compose', text: parsedShort.text, mode, model: short.route })
+        rememberCompose(key, cleanDraft, { kind: 'compose', text: parsedShort.text, mode, model: short.route })
         send('done', { mode })
         return true
       }
@@ -3266,7 +3282,7 @@ async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, 
       }
       captureSuggestion(capture, { sessionId, path: 'main', mode: parsed.mode, draft: cleanDraft, text: parsed.text, verbs: assistantVerbs(events), progress, id: suggestionId })
       send('final', { text: parsed.text, mode: parsed.mode, id: suggestionId })
-      remember(key, { kind: 'compose', text: parsed.text, mode: parsed.mode, model: first.route })
+      rememberCompose(key, cleanDraft, { kind: 'compose', text: parsed.text, mode: parsed.mode, model: first.route })
       send('done', { mode: parsed.mode })
       return
     }
@@ -3319,7 +3335,7 @@ async function produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, 
       send('done', { reason: 'unchanged' })
       return
     }
-    remember(key, {
+    rememberCompose(key, cleanDraft, {
       kind: 'compose',
       text: joinSentence(cleanDraft, sentence),
       fallback: 'sentence',
@@ -3386,7 +3402,7 @@ async function predict(ctx, { sessionId, draft, mode, locale, forced, epoch = 0,
     override?.reasoningEffort ?? '',
     stamp,
   )
-  const hit = cached(key)
+  const hit = cached(key, cleanDraft)
   if (hit !== undefined) {
     trace('cache-hit', { sessionId, mode: kind, kind: hit.kind ?? null, negative: typeof hit.text !== 'string' })
     return completeDraftResult(hit, draft, cleanDraft)
@@ -3413,18 +3429,19 @@ async function predict(ctx, { sessionId, draft, mode, locale, forced, epoch = 0,
   // The browser retries, the safety net and typing jitter can all land on the
   // same draft at once; one model call is enough for all of them.
   const running = inflight.get(key)
-  if (running !== undefined) return running
+  if (running !== undefined) return withAbort(running, signal)
   const workController = new AbortController()
   const workTimer = setTimeout(() => workController.abort(cancelled()), REQUEST_TIMEOUT_MS)
   workTimer.unref?.()
   const work = computePrediction(ctx, { session, events, hasTurns, kind, cleanDraft, key, locale, forced, route: override, signal: workController.signal, attachments: attached, attachmentTotal: attachmentCount, capture })
-    .finally(() => clearTimeout(workTimer))
+    .finally(() => {
+      // The model call owns the map entry. A caller may leave and retry while
+      // this same next-message prediction is still running under its deadline.
+      clearTimeout(workTimer)
+      inflight.delete(key)
+    })
   inflight.set(key, work)
-  try {
-    return await withAbort(work, signal)
-  } finally {
-    inflight.delete(key)
-  }
+  return withAbort(work, signal)
 }
 
 /**
@@ -3447,7 +3464,7 @@ async function composePrediction(ctx, options, signal) {
     } finally {
       leaveInFlight(key, shared)
     }
-    const landed = cached(key)
+    const landed = cached(key, cleanDraft)
     if (landed !== undefined) return landed
     // The producer was a stream that failed: it already sent its own error frame and
     // logged it, and a failed call leaves no cache entry. Report "nothing to change"
@@ -3508,7 +3525,7 @@ async function computeShortPrediction(ctx, session, events, options) {
     if (parsedShort !== null) {
       const mode = parsedShort.mode === 'append' ? 'append' : 'full'
       const value = { kind, text: parsedShort.text, mode, model: short.route }
-      remember(key, value)
+      rememberCompose(key, cleanDraft, value)
       return value
     }
     const empty = { kind, text: null, reason: 'unchanged', model: short.route }
@@ -3629,7 +3646,7 @@ async function computePrediction(ctx, { session, events, hasTurns, kind, cleanDr
     return { kind, text: null, reason: 'echo' }
   }
   if (parsed !== null) {
-    remember(key, { kind, text: parsed.text, mode: parsed.mode, model: route })
+    rememberCompose(key, cleanDraft, { kind, text: parsed.text, mode: parsed.mode, model: route })
     return { kind, text: parsed.text, mode: parsed.mode, model: route }
   }
 
@@ -3660,7 +3677,7 @@ async function computePrediction(ctx, { session, events, hasTurns, kind, cleanDr
       fallback: 'sentence',
       model: sentenceReply.route,
     }
-    remember(key, value, NEGATIVE_TTL_MS)
+    rememberCompose(key, cleanDraft, value, NEGATIVE_TTL_MS)
     return value
   }
   const value = { kind, text: null, reason: 'unchanged', model: route }

@@ -3235,10 +3235,11 @@ group('host: fixes')
     assert.deepEqual(api.parseCandidates('{"candidates":["先固定 auth 最不稳'), [])
   })
 
-  check('the cache key carries the masked draft, not the raw one', () => {
+  check('the cache key contains only a digest of the draft', () => {
     const key = api.cacheKey('session-1', 'next', '我的 key 是 sk-abcdef1234567890', [], { provider: 'p', model: 'm' }, 'zh', 1)
     assert.equal(key.includes('sk-abcdef'), false)
-    assert.equal(key.includes('[redacted'), true)
+    assert.equal(key.includes('我的 key'), false)
+    assert.match(key.split('|')[2], /^[a-f0-9]{64}$/)
   })
 }
 
@@ -4139,6 +4140,61 @@ group('host: usage')
     // And the same preference twice is still one call: the cache works.
     await predict(ctx, { ...base, key: 'k1', route: { provider: 'a', model: 'm2', reasoningEffort: 'high' } }, new AbortController().signal)
     assert.equal(calls.length, 3, 'the identical preference should have been a cache hit')
+  })
+
+  await checkAsync('masked lookalikes cannot replay another draft or persist its prefix', async () => {
+    const session = { id: 'masked-pair', requestHeader: () => ({ config: { provider: 'p', model: 'm' } }), snapshotEvents: () => [] }
+    let calls = 0
+    const ctx = {
+      agents: { get: () => ({ session }) },
+      llm: { async *stream() {
+        calls++
+        yield { type: 'text-delta', text: '，并说明下一步怎么操作。' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      } },
+    }
+    for (const letter of ['A', 'B', 'A']) {
+      const draft = `帮我检查配置 sk-${letter.repeat(24)} 是否正确`
+      const answer = await host.__test.predict(ctx, { sessionId: session.id, mode: 'compose', draft, locale: 'zh-CN' }, new AbortController().signal)
+      assert.equal(answer.text, draft + '，并说明下一步怎么操作。')
+    }
+    assert.equal(calls, 2)
+    const rows = host.__test.cacheEntries().filter(row => row.key.startsWith(session.id + '|'))
+    assert.equal(rows.length, 2)
+    assert.ok(!JSON.stringify(rows).includes('sk-'))
+  })
+
+  await checkAsync('next retries share pending work after the first caller leaves', async () => {
+    const session = {
+      id: 'next-retry', requestHeader: () => ({ config: { provider: 'p', model: 'm' } }),
+      snapshotEvents: () => [{ type: 'user/message', data: { content: [{ type: 'text', text: '整理日志' }] } }],
+    }
+    let calls = 0
+    let release
+    const waiting = new Promise(resolve => { release = resolve })
+    const ctx = {
+      agents: { get: () => ({ session }) },
+      llm: { async *stream() {
+        calls++
+        await waiting
+        yield { type: 'text-delta', text: '{"candidates":[]}' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      } },
+    }
+    const predict = controller => host.__test.predict(ctx, { sessionId: session.id, mode: 'next', draft: '' }, controller.signal)
+    const first = new AbortController()
+    const work = predict(first)
+    await new Promise(resolve => setImmediate(resolve))
+    first.abort()
+    await assert.rejects(work, { name: 'AbortError' })
+    const retry = predict(new AbortController())
+    const other = new AbortController()
+    const joined = predict(other)
+    other.abort()
+    release()
+    await assert.rejects(joined, { name: 'AbortError' })
+    assert.equal((await retry).kind, 'next')
+    assert.equal(calls, 1)
   })
 
   await checkAsync('an empty next-message set is not cached for two minutes', async () => {
