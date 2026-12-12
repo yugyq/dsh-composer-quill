@@ -14,6 +14,7 @@
  * browser half can be diagnosed without DevTools.
  */
 
+import { ABORTED, cancelled, createRequestPool, withAbort } from './host/requests.js'
 import { createSuggestionCache, CACHE_CAPACITY, CACHE_TTL_MS, NEGATIVE_TTL_MS, fresh } from './host/cache.js'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
@@ -164,7 +165,7 @@ function capFor(mode, effort) {
 }
 const REQUEST_TIMEOUT_MS = 30_000
 const MAX_BODY_BYTES = 48 * 1024
-const ABORTED = Symbol('composer-quill.aborted')
+
 
 const NEXT_RULES = [
   'You predict the message the user of this chat will send next.',
@@ -1499,10 +1500,6 @@ function parseSentence(reply) {
   return line
 }
 
-function cancelled() {
-  return Object.assign(new Error('prediction cancelled'), { [ABORTED]: true })
-}
-
 function httpError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode })
 }
@@ -1540,18 +1537,6 @@ function readJson(req, signal) {
     req.on('end', onEnd)
     req.on('error', onError)
     signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
-function withAbort(promise, signal) {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      signal.removeEventListener('abort', onAbort)
-      reject(signal.reason ?? cancelled())
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    Promise.resolve(promise).then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
-    if (signal.aborted) onAbort()
   })
 }
 
@@ -1803,13 +1788,13 @@ async function attachmentContent(ctx, sessionId, attachments, total = 0) {
 const { cacheKey, cached, remember, rememberCompose, cacheFile, loadCache, cacheEntries, cancelSave, size } =
   createSuggestionCache({ build: PLUGIN_BUILD, stateDirectory, writeFileDurable, textOfBlocks })
 
-/**
- * One model call per distinct request: the browser retries, the safety net and
- * typing jitter can all land on the same draft at once.
- */
-const inflight = new Map()
+const runCompose = createRequestPool({
+  timeoutMs: REQUEST_TIMEOUT_MS,
+  cancelWhenEmpty: true,
+  onAbandon: metadata => trace('compose-abandoned', metadata),
+})
+const runNext = createRequestPool({ timeoutMs: REQUEST_TIMEOUT_MS, cancelWhenEmpty: false })
 
-/** Run one auxiliary model call and return its raw text; optional delta tap. */
 // ---------------------------------------------------------------------- usage ledger
 // What the model actually charged us, per call. The stream carries a `usage` chunk
 // ({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
@@ -2762,29 +2747,12 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
       language: resolveLanguage({ locale, forced }),
       draftChars: cleanDraft.length,
     })
-    // An identical request is already streaming: wait for it and reuse its
-    // result instead of paying for a second model call.
-    const inFlight = composeInFlight.get(key)
-    if (inFlight !== undefined) {
-      inFlight.waiters += 1
-      let shared
-      try {
-        shared = await withAbort(inFlight.work.catch((error) => error), signal)
-      } finally {
-        leaveInFlight(key, inFlight)
-      }
-      // A failed producer leaves the cache empty. Reporting that as "unchanged" told
-      // the client to drop the suggestion with no reason and no retry; say what happened.
-      if (shared instanceof Error) {
-        trace('compose-stream-error', { message: shared.message.slice(0, 120) })
-        status = 'error'
-        // The producer's error text is provider prose: request fragments, quota
-        // numbers, sometimes the upstream URL. It goes to the log above, never to a
-        // browser that was not even the one that paid for the call.
-        send('error', { message: shared?.[ABORTED] === true ? 'cancelled' : 'prediction failed' })
-        res.end()
-        return
-      }
+    const { shared } = await runCompose(key, signal, workSignal => produceCompose(ctx, {
+      sessionId, draft: cleanDraft, key, events, session, send, locale, forced, route: override,
+      receivedAt, signal: workSignal, progress, attachments: attached, attachmentTotal: attachmentCount,
+      capture, suggestionId,
+    }), { sessionId, draftChars: cleanDraft.length })
+    if (shared) {
       const landed = cached(key, cleanDraft)
       if (landed !== undefined) {
         status = 'cached'
@@ -2796,38 +2764,6 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
       }
       res.end()
       return
-    }
-    // One model call, one waiter list. The browser aborts its stream on every new
-    // keystroke, so the call must survive one waiter leaving — but only while
-    // another waiter is still there to receive it. Waiting for nobody is spending
-    // for nothing: the key carries the draft and the epoch, so the next keystroke
-    // would not have reused the text anyway.
-    const entry = {
-      work: null,
-      controller: new AbortController(),
-      waiters: 1,
-      sessionId,
-      draftChars: cleanDraft.length,
-      settled: false,
-    }
-    const workTimer = setTimeout(() => entry.controller.abort(cancelled()), REQUEST_TIMEOUT_MS)
-    workTimer.unref?.()
-    entry.work = produceCompose(ctx, { sessionId, draft: cleanDraft, key, events, session, send, locale, forced, route: override, receivedAt, signal: entry.controller.signal, progress, attachments: attached, attachmentTotal: attachmentCount, capture, suggestionId })
-    // A producer can still reject if writing its own frame throws (a socket that closed
-    // under it). Nobody may be waiting by then, and an unhandled rejection takes the
-    // whole Host process down in Electron: settle and mark it handled here, while the
-    // waiters below still receive the rejection.
-    entry.work
-      .finally(() => {
-        entry.settled = true
-        clearTimeout(workTimer)
-      })
-      .catch(() => {})
-    composeInFlight.set(key, entry)
-    try {
-      await withAbort(entry.work, signal)
-    } finally {
-      leaveInFlight(key, entry)
     }
     status = progress.painted || progress.delivered ? 'painted' : 'silent'
     res.end()
@@ -2905,23 +2841,6 @@ function replayCompose(send, hit, cleanDraft) {
   }
   send('final', { text: hit.text, mode: appendMode ? 'append' : 'full', cached: true })
   send('done', { fallback: hit.fallback ?? null, cached: true })
-}
-
-/** Requests that are already paying for a model call, keyed like the cache. */
-const composeInFlight = new Map()
-
-/**
- * One waiter fewer. While somebody is still waiting the call keeps running; the
- * last one out stops it, because an answer nobody is left to receive is just
- * tokens being billed.
- */
-function leaveInFlight(key, entry) {
-  entry.waiters -= 1
-  if (entry.waiters > 0) return
-  composeInFlight.delete(key)
-  if (entry.settled === true) return
-  trace('compose-abandoned', { sessionId: entry.sessionId, draftChars: entry.draftChars })
-  entry.controller.abort(cancelled())
 }
 
 /** Do the model work for one compose request and emit its frames. */
@@ -3254,81 +3173,20 @@ async function predict(ctx, { sessionId, draft, mode, locale, forced, epoch = 0,
     language: resolveLanguage({ locale, forced }),
     draftChars: cleanDraft.length,
   })
-  // Compose shares ONE in-flight call with the SSE route: the cache key is the same,
-  // so a JSON retry landing while a stream is running must wait for that stream
-  // instead of paying for a second call. Next-message keeps its own map — it has no
-  // streaming transport, so there is nothing to share with.
-  if (kind === 'compose') {
-    const result = await composePrediction(ctx, { session, events, hasTurns, kind, cleanDraft, key, locale, forced, route: override, attachments: attached, attachmentTotal: attachmentCount, capture }, signal)
-    return completeDraftResult(result, draft, cleanDraft)
+  const options = {
+    session, events, hasTurns, kind, cleanDraft, key, locale, forced, route: override,
+    attachments: attached, attachmentTotal: attachmentCount, capture,
   }
+  const produce = workSignal => computePrediction(ctx, { ...options, signal: workSignal })
+  if (kind === 'next') return (await runNext(key, signal, produce)).result
 
-  // The browser retries, the safety net and typing jitter can all land on the
-  // same draft at once; one model call is enough for all of them.
-  const running = inflight.get(key)
-  if (running !== undefined) return withAbort(running, signal)
-  const workController = new AbortController()
-  const workTimer = setTimeout(() => workController.abort(cancelled()), REQUEST_TIMEOUT_MS)
-  workTimer.unref?.()
-  const work = computePrediction(ctx, { session, events, hasTurns, kind, cleanDraft, key, locale, forced, route: override, signal: workController.signal, attachments: attached, attachmentTotal: attachmentCount, capture })
-    .finally(() => {
-      // The model call owns the map entry. A caller may leave and retry while
-      // this same next-message prediction is still running under its deadline.
-      clearTimeout(workTimer)
-      inflight.delete(key)
-    })
-  inflight.set(key, work)
-  return withAbort(work, signal)
-}
-
-/**
- * One compose prediction as a settled answer, sharing the SSE route's in-flight map.
- * Whichever transport got there first pays; the other waits and reads the cache the
- * producer wrote. Leaving is symmetric: the last waiter stops the call.
- */
-async function composePrediction(ctx, options, signal) {
-  // `capture` rides along with the options the caller already threads through.
-  const { capture = false } = options
-  const { key, session, cleanDraft } = options
-  const sessionId = session?.id ?? session?.sessionId ?? null
-  const shared = composeInFlight.get(key)
-  if (shared !== undefined) {
-    shared.waiters += 1
-    trace('compose-shared', { transport: 'json', sessionId, draftChars: cleanDraft.length })
-    try {
-      const answered = await withAbort(shared.work.catch((error) => error), signal)
-      if (answered instanceof Error) throw answered
-    } finally {
-      leaveInFlight(key, shared)
-    }
-    const landed = cached(key, cleanDraft)
-    if (landed !== undefined) return landed
-    // The producer was a stream that failed: it already sent its own error frame and
-    // logged it, and a failed call leaves no cache entry. Report "nothing to change"
-    // rather than inventing a second error path for a transport nobody is watching.
-    return { kind: 'compose', text: null, reason: 'unchanged' }
-  }
-  const entry = {
-    work: null,
-    controller: new AbortController(),
-    waiters: 1,
-    sessionId,
-    draftChars: cleanDraft.length,
-    settled: false,
-  }
-  const workTimer = setTimeout(() => entry.controller.abort(cancelled()), REQUEST_TIMEOUT_MS)
-  workTimer.unref?.()
-  entry.work = computePrediction(ctx, { ...options, signal: entry.controller.signal })
-    .finally(() => {
-      entry.settled = true
-      clearTimeout(workTimer)
-    })
-  composeInFlight.set(key, entry)
-  try {
-    return await withAbort(entry.work, signal)
-  } finally {
-    leaveInFlight(key, entry)
-  }
+  const metadata = { sessionId, draftChars: cleanDraft.length }
+  const { shared, result } = await runCompose(key, signal, produce, metadata)
+  if (shared) trace('compose-shared', { transport: 'json', ...metadata })
+  // A stream producer delivers frames to its own socket, so a JSON waiter
+  // restores the settled answer with its own draft window and prefix.
+  const answer = shared ? cached(key, cleanDraft) : result
+  return completeDraftResult(answer ?? { kind, text: null, reason: 'unchanged' }, draft, cleanDraft)
 }
 
 /** The model work behind one cache key. */
