@@ -187,12 +187,10 @@
        * 让输入框长到装得下灰字：只改 min-height，宿主自己的高度规则不动。
        * 抬了一次没长（宿主把高度钉死）就不再试，退回按可见框截断。
        */
-      const growEditor = (wanted) => {
+      const growEditor = (wanted, box, style) => {
         if (target === null || target === undefined) return false
         const want = Math.ceil(wanted)
         if (!(want > 0)) return false
-        const style = getComputedStyle(target)
-        const box = target.getBoundingClientRect()
         const chrome = px(style.paddingTop) + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth)
         const have = Math.max(0, box.height - chrome)
         // 只差几个像素不算「装不下」：这时候去抬 min-height 只会把卡片越撑越大。
@@ -235,7 +233,7 @@
         restoreFullText()
         const style = getComputedStyle(target)
         const rect = target.getBoundingClientRect()
-        const clip = clipBox()
+        const clip = clipBox(rect)
         const px = (value) => Number.parseFloat(value) || 0
         const left = Math.max(rect.left + px(style.borderLeftWidth) + px(style.paddingLeft), clip.left)
         const top = Math.max(rect.top + px(style.borderTopWidth) + px(style.paddingTop), clip.top)
@@ -251,7 +249,7 @@
         )
         copyFont(style)
         const padBox = px(style.paddingBottom) + px(style.borderBottomWidth)
-        const grewBox = growEditor(top - rect.top + (textEl === null ? 0 : textEl.scrollHeight) + padBox)
+        const grewBox = growEditor(top - rect.top + (textEl === null ? 0 : textEl.scrollHeight) + padBox, rect, style)
         fitToHeight(grewBox ? limit : Math.max(24, Math.round(clip.bottom - top)))
       }
 
@@ -260,10 +258,10 @@
        * (overflow) or draws the composer card. The editor itself is not a limit —
        * it grows taller than the visible card and scrolls.
        */
-      const clipBox = () => {
+      const clipBox = (measured = null) => {
         // 测试桩里可能还没有编辑器：没有目标就没有裁切框。
         if (target === null || target === undefined) return { left: 0, right: 0, top: 0, bottom: 0 }
-        const targetRect = target.getBoundingClientRect()
+        const targetRect = measured ?? target.getBoundingClientRect()
         let node = target.parentElement
         for (let depth = 0; node !== null && depth < 8; depth += 1) {
           const style = getComputedStyle(node)
@@ -301,7 +299,7 @@
         const style = getComputedStyle(target)
         const px = (value) => Number.parseFloat(value) || 0
         const box = target.getBoundingClientRect()
-        const clip = clipBox()
+        const clip = clipBox(box)
         // A fixed layer is not clipped by the editor. The composer's visible box still
         // decides the wrapping width, but the height budget comes from the viewport.
         const contentLeft = Math.max(box.left + px(style.borderLeftWidth) + px(style.paddingLeft), clip.left)
@@ -340,7 +338,7 @@
         // 先把输入框撑到装得下灰字：灰字留在输入区里，不再另铺一层底板。
         const startTop = lineTop + origin.top
         const padBottom = px(style.paddingBottom) + px(style.borderBottomWidth)
-        const grew = growEditor(startTop - box.top + (textEl === null ? 0 : textEl.scrollHeight) + padBottom)
+        const grew = growEditor(startTop - box.top + (textEl === null ? 0 : textEl.scrollHeight) + padBottom, box, style)
         fitToHeight(grew ? limit : Math.max(24, Math.round(clip.bottom - startTop)))
         return true
       }

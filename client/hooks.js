@@ -481,34 +481,32 @@
       // or the row and the ghost disagree for a frame about which tail they describe.
       paintData.paintNow = paint
       paint()
-    const onFocusChange = () => {
-      if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(paint)
-      else paint()
-    }
-    document.addEventListener('focusin', onFocusChange, true)
-    document.addEventListener('focusout', onFocusChange, true)
-      if (typeof ResizeObserver !== 'function' || typeof MutationObserver !== 'function') return undefined
+      // Focus transfers can fire both focus events and selectionchange together.
+      // Share one cancellable frame. Input still paints synchronously above.
       let frame = null
       const schedulePaint = () => {
         if (frame !== null) return
+        if (typeof window.requestAnimationFrame !== 'function') return paint()
         frame = window.requestAnimationFrame(() => {
           frame = null
           paint()
         })
       }
+      document.addEventListener('focusin', schedulePaint, true)
+      document.addEventListener('focusout', schedulePaint, true)
       // Streamed text changes the proposal without changing visibility: without
       // this subscription the ghost stopped at its first delta.
       const unsubscribe = typeof ghost.subscribe === 'function' ? ghost.subscribe(schedulePaint) : () => {}
-      const resize = new ResizeObserver(schedulePaint)
+      const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(schedulePaint) : null
       const editor = editorEl()
       if (editor !== null) {
-        resize.observe(editor)
-        if (editor.parentElement !== null) resize.observe(editor.parentElement)
+        resize?.observe(editor)
+        if (editor.parentElement !== null) resize?.observe(editor.parentElement)
       }
       // Only the composer can move the caret: watching the whole document woke
       // this up for every streamed token elsewhere on the page.
-      const mutations = new MutationObserver(schedulePaint)
-      if (editor !== null) mutations.observe(editor, { childList: true, subtree: true, characterData: true })
+      const mutations = typeof MutationObserver === 'function' ? new MutationObserver(schedulePaint) : null
+      if (editor !== null) mutations?.observe(editor, { childList: true, subtree: true, characterData: true })
       // No tree observer here on purpose: the slow DOM poll below already notices a
       // rebuilt field and re-queues the request, so a second mechanism would only
       // add mutations to react to without a case of its own to prove it.
@@ -517,13 +515,13 @@
       document.addEventListener('selectionchange', schedulePaint)
       return () => {
         unsubscribe()
-        mutations.disconnect()
-        resize.disconnect()
+        mutations?.disconnect()
+        resize?.disconnect()
         window.removeEventListener('resize', schedulePaint)
         window.removeEventListener('scroll', schedulePaint, true)
         document.removeEventListener('selectionchange', schedulePaint)
-        document.removeEventListener('focusin', onFocusChange, true)
-        document.removeEventListener('focusout', onFocusChange, true)
+        document.removeEventListener('focusin', schedulePaint, true)
+        document.removeEventListener('focusout', schedulePaint, true)
         if (frame !== null) window.cancelAnimationFrame(frame)
         if (paintData.paintNow === paint) paintData.paintNow = null
         // The layer lives exactly as long as this effect: when the Session pane goes

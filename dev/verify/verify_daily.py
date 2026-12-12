@@ -145,6 +145,31 @@ def main() -> int:
         ghost = snap["text"]["text"] if snap["text"] else ""
         ok = bool(chip) and ("按 Tab" in chip) and bool(ghost)
         record("S1 逐字输入后给出建议", ok, f"chip={chip[:28]!r} ghost={ghost!r}")
+        # A focus transfer also fires selectionchange. Count editor geometry reads
+        # during one frame without including the harness snapshot itself.
+        reads = page.evaluate("""async () => {
+            const editor = document.querySelector('[data-composer-input]')
+            const original = editor.getBoundingClientRect
+            let calls = 0
+            editor.getBoundingClientRect = function () {
+                calls++
+                return original.call(this)
+            }
+            try {
+                editor.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+                editor.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+                document.dispatchEvent(new Event('selectionchange'))
+                await new Promise(resolve => requestAnimationFrame(resolve))
+                return calls
+            } finally {
+                delete editor.getBoundingClientRect
+            }
+        }""")
+        # One alignment read plus one ghost placement on a stable editor.
+        after_focus = h("snapshot()")["text"]
+        record("S105 焦点与选区同帧变化合并灰字重绘",
+               0 < reads <= 2 and bool(ghost) and after_focus and after_focus["text"] == ghost,
+               f"editor rect reads={reads}")
         # The real host centers the input card inside a wider dock slot.
         alignment = """() => {
             const preview = document.querySelector('[data-composer-quill="proposal-preview"]');
@@ -2533,7 +2558,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 104
+EXPECTED_SCENARIOS = 105
 
 
 if __name__ == "__main__":
