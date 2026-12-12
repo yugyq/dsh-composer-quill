@@ -385,7 +385,8 @@ async function main() {
       inputActions: {
         insertText: (text) => {
         window.__harnessInserted = text
-        const next = (editor.textContent || '') + text
+        // A real insertion preserves existing hard breaks in contenteditable.
+        const next = (editor.querySelector('br') ? editor.innerText : editor.textContent || '') + text
         editor.textContent = next
         caretToEnd()
         const flush = () => {

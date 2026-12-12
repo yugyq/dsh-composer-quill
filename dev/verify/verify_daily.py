@@ -83,6 +83,38 @@ def _use_utf8_stdout():
             pass
 
 
+def verify_editor_snapshots(browser, errors):
+    for case in ("lag", "break", "pane"):
+        page = browser.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(URL)
+        page.wait_for_function("window.__harnessReady === true")
+        draft = "帮我看下\n这个报错" if case == "break" else "帮我看下这个报错"
+        page.evaluate("text => __harness.type(text)", draft)
+        page.wait_for_function("__harness.store()?.phase === 'ready' && document.querySelector('[data-composer-quill=proposal-preview]')?.textContent.includes('找出报错的那几行。')")
+        field = page.locator("[data-composer-input]").first
+        if case == "lag":
+            field.evaluate("node => { node.textContent += '，找' }")
+        elif case == "break":
+            field.evaluate("node => { node.innerHTML = '帮我看下<br>这个报错' }")
+        else:
+            page.evaluate("__harness.secondComposer('另一个面板')")
+        page.evaluate("document.querySelector('[data-composer-quill=proposal-action]').click()")
+        page.wait_for_timeout(150)
+        after = page.evaluate("__harness.draft()")
+        completed = after == draft + "，找出报错的那几行。"
+        if case == "lag":
+            page.evaluate("document.querySelector('[data-composer-quill=undo-action]')?.click()")
+            restored = page.evaluate("__harness.draft()")
+            record("S102 撤销保留尚未同步的输入", completed and restored == draft + "，找", repr(restored))
+        elif case == "break":
+            record("S103 采纳保留真实换行", completed, repr(after))
+        else:
+            other = page.locator("#second-composer").text_content()
+            record("S104 采纳只操作所属面板", completed and other == "另一个面板", repr((after, other)))
+        page.close()
+
+
 def main() -> int:
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, executable_path=CHROME or None)
@@ -2486,6 +2518,7 @@ def main() -> int:
             f"建议={hidden_id!r} 隐藏期展示={len(before_reveal)} 恢复后展示={len(after_reveal)}",
         )
 
+        verify_editor_snapshots(browser, errors)
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
         page.screenshot(path="daily-final.png")
 
@@ -2500,7 +2533,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 101
+EXPECTED_SCENARIOS = 104
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'composer-quill'
     const BUILD = '0.33.30'
-    const CLIENT_REVISION = '27875f49c346'
+    const CLIENT_REVISION = 'c86b674a29cf'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -2313,7 +2313,7 @@ const COVERED_DEBOUNCE_MS = 1200
       // The node is the composer this dock owns. Falling back to `editorEl()` here
       // meant "whichever field has focus", and a second pane's unsent draft was
       // sent as this Session's draft (and painted into an empty field).
-      const editor = node ?? editorEl()
+      const editor = node
       if (editor === null || editor === undefined) return ''
       let out = ''
       const walk = (node) => {
@@ -2464,12 +2464,11 @@ const COVERED_DEBOUNCE_MS = 1200
        * measured. 'unknown' behaves like 'end' — a measurement failure must never
        * disable Tab.
        */
-      function caretPlacement() {
-        const root = editorEl()
+      function caretPlacement(root) {
         const selection = window.getSelection?.()
         if (root === null || selection === null || selection === undefined || selection.rangeCount === 0) return 'unknown'
         const range = selection.getRangeAt(0)
-        if (!range.collapsed) return 'unknown'
+        if (!range.collapsed || !root.contains(range.endContainer)) return 'unknown'
         const rest = range.cloneRange()
         try {
           rest.selectNodeContents(root)
@@ -4416,15 +4415,6 @@ const COVERED_DEBOUNCE_MS = 1200
       latest.current = { sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
       const layer = React.useRef(null)
       if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '')
-      /**
-     * The text of a composer element. `textarea`/`input` carry `.value`; the
-     * contenteditable the Host uses carries text nodes instead.
-     */
-    function composerText(node) {
-      const field = /** @type {any} */ (node)
-      return typeof field.value === 'string' ? field.value : String(field.textContent ?? '')
-    }
-
       const ghostLayer = layer.current
       const dockRef = React.useRef(null)
       const suggestionRef = React.useRef(null)
@@ -4595,7 +4585,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // made a suggestion built from another pane's draft look publishable here.
           const node = composerForDock(sessionId)
           if (node === null || node === undefined) return draftBase
-          return composerText(node)
+          return domDraft(node)
         } catch {
           return draftBase
         }
@@ -4614,7 +4604,7 @@ const COVERED_DEBOUNCE_MS = 1200
         const node = composerForDock(sessionId)
         if (node === null || node === undefined) return undefined
         const onInput = () => {
-          const now = composerText(node)
+          const now = domDraft(node)
           if (now === seenEditor.current) return
           // Same task as the keystroke: repaint the ghost now, then let the row
           // re-render behind it, so the two never describe different tails.
@@ -4688,12 +4678,10 @@ const COVERED_DEBOUNCE_MS = 1200
         // A keystroke reaches the editor one frame before React sees it, so trimming
         // against the draft this render was handed would put the character the user
         // just typed on screen a second time.
-        const editorNow = (() => {
-          const editor = editorEl()
-          if (editor === null) return ''
-          return typeof editor.value === 'string' ? editor.value : (editor.textContent ?? '')
-        })()
-        const editorBase = editorNow === '' ? live.draft : editorNow.replace(/\s+$/, '')
+        const editor = /** @type {HTMLElement | null} */ (composerForDock(live.sessionId))
+        if (editor === null) return false
+        const editorNow = domDraft(editor)
+        const editorBase = editorNow.trimEnd()
         reportShown()
         const insert = (text) => typeof inputActions?.insertText === 'function'
           && inputActions.insertText(text, inputActions.captureInsertion?.()) !== false
@@ -4738,8 +4726,8 @@ const COVERED_DEBOUNCE_MS = 1200
           ghostLayer.clear()
           // Keep what it took to get here: the chip offers undo for a few seconds, and the
           // native undo stack only covers the insertText path.
-          setUndoOffer({ before: live.draft, after: applied, at: Date.now(), sessionId: live.sessionId, path, attachmentKey })
-          editorEl()?.focus()
+          setUndoOffer({ before: editorNow, after: applied, at: Date.now(), sessionId: live.sessionId, path, attachmentKey: live.attachmentKey })
+          editor.focus()
           return true
         }
 
@@ -4757,11 +4745,11 @@ const COVERED_DEBOUNCE_MS = 1200
             // The tail was measured against the end of the draft. With the caret parked
             // mid-sentence, inserting it would split the user's own words: replace the draft
             // with the whole suggestion instead.
-            if (caretPlacement() === 'inside' && typeof inputActions?.setDraft === 'function') {
-              const whole = `${editorBase}${chunk}`
+            if (caretPlacement(editor) === 'inside' && typeof inputActions?.setDraft === 'function') {
+              const whole = editorNow + chunk
               return inputActions.setDraft(whole) !== false ? afterInsert(whole, 'setDraft') : false
             }
-            return insert(chunk) ? afterInsert(editorBase + chunk, 'insert') : false
+            return insert(chunk) ? afterInsert(editorNow + chunk, 'insert') : false
           }
           return false
         }
@@ -4779,11 +4767,11 @@ const COVERED_DEBOUNCE_MS = 1200
         // The tail was measured against the end of the draft. With the caret parked
         // mid-sentence, inserting it would split the user's own words: replace the draft
         // with the whole suggestion instead.
-        if (caretPlacement() === 'inside' && typeof inputActions?.setDraft === 'function') {
-          const whole = `${editorBase}${chunk}`
+        if (caretPlacement(editor) === 'inside' && typeof inputActions?.setDraft === 'function') {
+          const whole = editorNow + chunk
           return inputActions.setDraft(whole) !== false ? afterInsert(whole, 'setDraft') : false
         }
-        return insert(chunk) ? afterInsert(editorBase + chunk, 'insert') : false
+        return insert(chunk) ? afterInsert(editorNow + chunk, 'insert') : false
       }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer, reportShown])
 
         const [undoOffer, setUndoOffer] = React.useState(null)
@@ -4833,7 +4821,8 @@ const COVERED_DEBOUNCE_MS = 1200
          */
         const undo = React.useCallback(() => {
           const offer = undoOffer
-          if (offer === null) return false
+          const editor = /** @type {HTMLElement | null} */ (composerForDock(sessionId))
+          if (offer === null || offer.sessionId !== sessionId || editor === null) return false
           // The chip may still be on screen for a render after the draft moved (a Host
           // that reports late, an attachment that changed). Refuse rather than write
           // `before` over text this offer never described.
@@ -4846,13 +4835,13 @@ const COVERED_DEBOUNCE_MS = 1200
             lastRequested.current = null
             ghost.clear(sessionId ?? undefined)
             ghostLayer.clear()
-            editorEl()?.focus()
+            editor.focus()
             return true
           }
           if (offer.path === 'insert') {
-            try { document.execCommand('undo') } catch { /* older engines */ }
+            try { editor.focus(); document.execCommand('undo') } catch { /* older engines */ }
             // Read this dock's composer, never the focused one.
-            if (domDraft(composerForDock(sessionId)) === offer.before) return finish()
+            if (domDraft(editor) === offer.before) return finish()
           }
           if (typeof inputActions?.setDraft === "function" && inputActions.setDraft(offer.before) !== false) return finish()
           // Neither path worked: keep the offer so the user can try again.

@@ -99,7 +99,7 @@
       // The node is the composer this dock owns. Falling back to `editorEl()` here
       // meant "whichever field has focus", and a second pane's unsent draft was
       // sent as this Session's draft (and painted into an empty field).
-      const editor = node ?? editorEl()
+      const editor = node
       if (editor === null || editor === undefined) return ''
       let out = ''
       const walk = (node) => {
@@ -250,12 +250,11 @@
        * measured. 'unknown' behaves like 'end' — a measurement failure must never
        * disable Tab.
        */
-      function caretPlacement() {
-        const root = editorEl()
+      function caretPlacement(root) {
         const selection = window.getSelection?.()
         if (root === null || selection === null || selection === undefined || selection.rangeCount === 0) return 'unknown'
         const range = selection.getRangeAt(0)
-        if (!range.collapsed) return 'unknown'
+        if (!range.collapsed || !root.contains(range.endContainer)) return 'unknown'
         const rest = range.cloneRange()
         try {
           rest.selectNodeContents(root)
