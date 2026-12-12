@@ -8,7 +8,7 @@
 
 ## 安装
 
-适用于 DSH 0.2.x，最低版本为 `0.2.1-rc.2`。在桌面端左侧打开「插件」，点「添加插件」，输入 `dsh-composer-quill`。也可以运行以下命令。
+适用于 DSH 0.2.x（最低 `0.2.1-rc.2`）、`0.3.0-alpha.1` 和 `0.3.0-rc.1`。在桌面端左侧打开「插件」，点「添加插件」，输入 `dsh-composer-quill`。也可以运行以下命令。
 
 ```bash
 dsh plugin --profile desktop add dsh-composer-quill
