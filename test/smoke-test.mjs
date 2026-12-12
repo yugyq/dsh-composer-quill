@@ -152,6 +152,10 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // ---------------------------------------------------------------- Host half
 group('host: pure helpers')
 const host = await import(new URL('../index.js', import.meta.url).href)
+function hostSources(read) {
+  const files = readdirSync(new URL('../host/', import.meta.url)).filter(file => file.endsWith('.js'))
+  return [read('index.js'), ...files.map(file => read('host/' + file))].join('\n')
+}
 
 check('host exports name/inject/apply', () => {
   assert.equal(host.name, 'composerQuill')
@@ -6638,7 +6642,7 @@ group('the pages that describe the wire and the store')
 
 {
   const readDoc = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
-  const hostText = readDoc('index.js')
+  const hostText = hostSources(readDoc)
 
   check('every store method the architecture page names exists, and every stream method has a row', () => {
     const store = moduleExports.__test.createGhostStore()
@@ -6717,7 +6721,7 @@ group('the timing table, the trigger table and the anchors they name')
   const readDoc = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
   const prelude = readDoc('client/prelude.js')
   const hooks = readDoc('client/hooks.js')
-  const hostText = readDoc('index.js')
+  const hostText = hostSources(readDoc)
   const numberIn = (text, pattern) => Number(new RegExp(pattern).exec(text)?.[1] ?? Number.NaN)
 
   check('the request parameters are the five the table lists, in order', () => {
@@ -7332,11 +7336,10 @@ if (filterArg === undefined) {
 // A filtered run cannot speak for the whole suite: only part of it ran.
 if (filterArg === undefined) {
   const readDoc = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
-  const host = readDoc('index.js')
   const config = readDoc('client/config.js')
   const numberFrom = (text, pattern) => Number(new RegExp(pattern).exec(text)?.[1] ?? Number.NaN)
 
-  const cacheCapacity = numberFrom(host, 'const CACHE_CAPACITY = (\\d+)')
+  const cacheCapacity = numberFrom(readDoc('host/cache.js'), 'const CACHE_CAPACITY = (\\d+)')
   const suggestMax = numberFrom(config, 'const SUGGEST_MAX = (\\d+)')
   const suggestTtlMinutes = numberFrom(config, 'const SUGGEST_TTL_MS = (\\d+) \\* 60 \\* 60_000') * 60
   const fragments = readdirSync(new URL('../client/', import.meta.url)).filter((entry) => entry.endsWith('.js'))
@@ -7387,7 +7390,7 @@ if (filterArg === undefined) {
 // compared against the thing that would break if the row were stale.
 if (filterArg === undefined) {
   const readDoc = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
-  const hostText = readDoc('index.js')
+  const hostText = hostSources(readDoc)
   const budget = host.__test.CONTEXT_BUDGET
   const drift = []
   const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
