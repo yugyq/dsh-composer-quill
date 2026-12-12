@@ -14,19 +14,23 @@
 
 ## 2. 两个半边
 
-**宿主侧（`index.js`，Cordis 加载）**
+**宿主侧（Cordis 加载 `index.js`，由入口导入 `host/`）**
 
 - `POST /composer-quill/predict` —— JSON 或 SSE（`compose` 走 SSE）
 - `POST /composer-quill/history` —— 用户自己的历史消息，零模型调用
 - `POST /composer-quill/beacon` —— 浏览器侧诊断，只收受限字段
-- 内存缓存（TTL 120s），异步落盘到 `composer-quill-cache.json`
-- `composeInFlight` / `inflight` —— 同键并发只调一次模型的单飞机制
+- `host/attachments.js` 用上传回执获取图片和文件摘录，生成附件指纹。
+- `host/cache.js` 管理缓存键、过期、淘汰及磁盘读写。
+- `host/requests.js` 管理共享调用和等待者。补写使用 `runCompose`，下一句使用 `runNext`。
+- `host/stream.js` 处理 SSE 分帧、改写标记和缓存回放。
+- `POST /composer-quill/usage` 与 `POST /composer-quill/models` 分别提供用量和模型列表。
 
 **浏览器侧（`client.js`，由 `__ModuleLoader__` 注入）**
 
 - `conversation.input.dock` —— 常驻状态行
 - `settings.section` —— 设置页里独立的一节（`id: composer-quill`，`order: 30`，导航名走 `nav` 文案）
 - `settings.section.icon` —— 那一行的图标（id 必须与分节 id 一致，否则不渲染）
+- `composerEditor()` 在每次采纳或撤销时定位当前面板，统一读取草稿、追加、替换与恢复。
 - `createGhostStore()` —— 建议状态机
 - `createGhostLayer()` —— 建议层，嵌在输入框内，随宿主裁切
 - `localStorage` —— 建议持久化与设置（含三个可录制的按键和「忽略次数」）
@@ -64,11 +68,11 @@
 
 1. 命中缓存 → `replayCompose()` 直接回放（`cached:true`，零模型调用）。
 2. 同 key 已有在跑 → 等它落地后从缓存回放（**单飞**，不重复计费）。这张表对两种传输是同一份：JSON 重试会并入正在跑的流，反之亦然。
-3. 否则 `produceCompose()` 起模型调用：
+3. 未命中时，JSON 和 SSE 都调用 `computePrediction()`。其中 `computeCompose()` 统一处理补写，`computeNext()` 处理下一句。SSE 通过 `produceCompose()` 传入分帧接口。
    - 边收边判 Case A / Case B（见 PROTOCOL 的 `decide()` 规则）；
    - 成功 → `final{整条, mode}` + `done` + 写缓存；
    - 认为「无需修改」→ `retract` 后改问一句可追加的话（sentence 兜底）；
-   - 兜底也失败 → `retract` + `done{reason:'unchanged'}`。
+   - 兜底没有可用建议 → `start{full}` + `done{reason:'unchanged'}`。
 
 ## 4. 状态机
 
@@ -139,7 +143,7 @@
 | 打字去抖 | 客户端 | 120ms（可配 80–2000） | 每次停顿只请求一次，1–3 字的自动补全至少等待 450 ms |
 | 覆盖区间延长 | 客户端 | 1200ms | 草稿仍在建议内时复用旧尾巴 |
 | 同键去抖 | 客户端 | 900ms | 安全网/重试/按键撞车只发一次 |
-| 单飞 | 宿主 | — | 同键并发只调一次模型；SSE 与 JSON 共用 `composeInFlight` |
+| 单飞 | 宿主 | — | 同键并发只调一次模型；SSE 与 JSON 共用 `runCompose` |
 | 请求超时 | 宿主 | 30s + 5s 看门狗 | 保证响应一定结束 |
 | 客户端超时 | 客户端 | 20s（可配） | UI 不会无限等 |
 

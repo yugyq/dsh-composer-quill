@@ -7,14 +7,19 @@
 
 ```
 dsh-composer-quill/
-├── index.js            宿主：五条路由、缓存、模型调用、SSE
+├── index.js            宿主入口、五条路由、统一预测逻辑和用量账本
+├── host/               宿主 ESM 模块，随 npm 包发布，无需构建
+│   ├── attachments.js  附件描述、上传回执和内容读取
+│   ├── cache.js        缓存键、过期、回放数据和持久化
+│   ├── requests.js     共享请求、取消和超时
+│   └── stream.js       SSE 帧、改写标记识别和缓存回放
 ├── client.js           浏览器产物（自动生成，不要手改）
 ├── client/             浏览器源码（10 段，共用同一个闭包）
 │   ├── wrapper.js      `__ModuleLoader__.load({...})` 外壳 + `/* @@CLIENT_BODY@@ */`
 │   ├── prelude.js      常量、文案、token、HTTP 与 SSE 客户端
 │   ├── store.js        快照 store、闸门、dock 记账、建议状态机
 │   ├── config.js       设置、建议持久化、回合计数、采纳学习
-│   ├── geometry.js     建议失效判断、DOM 草稿、光标/行盒测量
+│   ├── geometry.js     编辑器操作、DOM 草稿、光标/行盒测量
 │   ├── ghost-layer.js  灰字层（`createGhostLayer`）
 │   ├── hooks.js        九个 hook：记账、播报、历史、画灰字、按键、请求、会话边界、打字、beacon
 │   ├── dock.js         GhostDock、用量面板、模型选择、设置卡片、图标
@@ -331,7 +336,7 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 把本次变更写入 `docs/releases/UNRELEASED.md`，然后准备候选包。
 
 ```powershell
-npm run release:prepare -- 0.33.31 --dsh (Get-Command dsh).Source
+npm run release:prepare -- 0.34.1 --dsh (Get-Command dsh).Source
 ```
 
 脚本同步版本和构建标记，生成版本说明，重建客户端，检查打包图片，并把候选包安装到临时 DSH profile。验证通过后，终端会显示归档位置，待发布说明会进入对应版本的文件。验证失败时恢复脚本修改的文件。默认从当前版本升级，使用受控流式响应。省略 `--dsh` 时从 npm 脚本的 PATH 查找启动器，装有多个 DSH 时可像示例一样显式指定。可用 `--from` 指定对照版本、`--notes` 指定说明文件，或用 `--live-model` 验证真实模型。
@@ -341,17 +346,17 @@ npm run release:prepare -- 0.33.31 --dsh (Get-Command dsh).Source
 从 npm 升级并重启的实机验证使用临时 DSH 配置。先安装旧版，再安装新版并检查空白新会话、补写、Tab 采纳和撤销。
 
 ```powershell
-python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.33.30 --to 0.33.31
+python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.33.31 --to 0.34.0
 ```
 
 默认给补写使用可重复的流式响应。用 `--live-model` 走 DSH 实际配置的模型。验证待发布的本地包时，可通过 `--package` 指定 `npm pack` 生成的归档。
 
 ### 宿主兼容性回归
 
-准备 Node.js 24.22.3 或兼容版本，以及 Python Playwright 和 Chromium。下面的命令从 npm 下载固定的 DSH `0.2.2-rc.5` 和 `0.2.3-alpha.4`，为每个宿主创建独立的临时 profile。验证分两次启动，检查浏览器实际请求的模块、页面挂载和客户端版本，再验证组字、补写、Tab 采纳与撤销。补写使用受控流式响应。
+在仓库根目录用 `npm pack` 生成本地候选包。准备 Node.js 24.22.3 或兼容版本，以及 Python Playwright 和 Chromium。下面的命令从 npm 下载固定的 DSH `0.2.2-rc.5` 和 `0.2.3-alpha.4`，为每个宿主创建独立的临时 profile。验证分两次启动，检查浏览器实际请求的模块、页面挂载和客户端版本，再验证组字、补写、Tab 采纳与撤销。补写使用受控流式响应。
 
 ```powershell
-npm run check:compat -- --from 0.33.28 --to 0.33.29
+npm run check:compat -- --from 0.33.31 --to 0.34.0 --package ./dsh-composer-quill-0.34.0.tgz
 ```
 
 Linux 下先检查 `xdg-user-dir DOCUMENTS` 是否返回可写的绝对路径，且不同于主目录。DSH 在首次启动时用它创建默认工作区。若只看到「选择工作区」，插件即使已加载，输入框也可能尚未挂载。受控响应模式无需登录，脚本会关闭首次启动时可选的登录提示。
