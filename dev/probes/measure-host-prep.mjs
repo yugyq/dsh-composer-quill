@@ -74,3 +74,25 @@ assert.ok(results.every(({ text }) => text && text === results[0].text))
 assert.equal((await predict(20)).text, results[0].text)
 assert.equal(calls, 1)
 console.log('100 overlapping predictions and one retry, model calls:', calls)
+
+// Keep the producer pending throughout. Sampling only after it settles hides
+// retention of cancelled callers during a long-running prediction.
+const { createRequestPool } = await import('../../host/requests.js')
+const pool = createRequestPool({ timeoutMs: 60000, cancelWhenEmpty: false })
+let complete
+const keeper = pool('pending', new AbortController().signal, () => new Promise(resolve => { complete = resolve }))
+const reason = new Error('left')
+for (let count = 0; count <= 10000; count++) {
+  if (count % 5000 === 0) {
+    await new Promise(resolve => setImmediate(resolve))
+    global.gc()
+    console.log('cancelled waiters', count, 'heap KiB', Math.round(process.memoryUsage().heapUsed / 1024))
+  }
+  if (count === 10000) break
+  const caller = new AbortController()
+  const waiting = pool('pending', caller.signal, () => assert.fail('unexpected producer'))
+  caller.abort(reason)
+  await assert.rejects(waiting, error => error === reason)
+}
+complete('done')
+assert.deepEqual(await keeper, { shared: false, result: 'done' })

@@ -152,7 +152,7 @@ export async function readFileInsight(store, ref) {
  * that says what the model can and cannot see. The prompt stays last so the
  * provider's prefix cache still covers everything above the draft.
  */
-export async function attachmentContent(ctx, sessionId, attachments, total = 0) {
+export async function attachmentContent(ctx, sessionId, attachments, total = 0, signal) {
   if (!Array.isArray(attachments) || attachments.length === 0) return { blocks: [], note: '', seen: 0, unseen: 0 }
   let agent = null
   try {
@@ -166,6 +166,7 @@ export async function attachmentContent(ctx, sessionId, attachments, total = 0) 
   const lines = []
   let unresolved = 0
   for (const item of attachments) {
+    signal?.throwIfAborted()
     let staged
     if (agent !== null && uploads !== null && item.receiptId !== '') {
       try {
@@ -182,7 +183,9 @@ export async function attachmentContent(ctx, sessionId, attachments, total = 0) 
         continue
       }
       const ref = staged.attachment
+      signal?.throwIfAborted()
       const insight = await readFileInsight(store, ref)
+      signal?.throwIfAborted()
       const fileName = safeName(ref?.name ?? item.name)
       const named = fileName === '' ? 'The user attached a file' : `The user attached a file "${fileName}"`
       const label = `${named} (${formatBytes(ref?.bytes ?? item.bytes)}).`

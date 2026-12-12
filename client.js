@@ -29,8 +29,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.34.1'
-    const CLIENT_REVISION = '9ba4d30aaec8'
+    const BUILD = '0.34.2'
+    const CLIENT_REVISION = 'e1785f99b44c'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -1703,6 +1703,22 @@ const COVERED_DEBOUNCE_MS = 1200
           return true
         },
       }
+    }
+
+    // Detect two successive single-code-point additions, not a paste or edit.
+    // Only the default pause adapts. Fast bursts already fit inside that pause.
+    function typingCadence(previous, current) {
+      const { draft, at, sessionId, attachmentKey, debounceMs } = current
+      const elapsed = previous ? at - previous.at : 0
+      const offset = previous?.draft.length ?? 0
+      const continuous = previous && previous.sessionId === sessionId && previous.attachmentKey === attachmentKey
+        && elapsed > 0 && elapsed <= 240 && draft.length > offset
+        && draft.length - offset === (draft.codePointAt(offset) > 0xffff ? 2 : 1)
+        && draft.startsWith(previous.draft)
+      const gap = continuous ? elapsed : 0
+      const delay = debounceMs === COMPOSE_DEBOUNCE_MS && gap >= 100 && previous?.gap >= 100
+        ? Math.max(gap, previous.gap) + 60 : null
+      return { draft, at, sessionId, attachmentKey, gap, delay }
     }
 
     /**
@@ -4242,6 +4258,7 @@ const COVERED_DEBOUNCE_MS = 1200
       const signature = requestSignature(draft, attachmentKey)
       // What the composer held when this hook last looked. The Session effect asks
       // on mount; only a later change is a new question.
+      const cadence = React.useRef(null)
       const seenAttachmentKey = React.useRef(attachmentKey)
       React.useEffect(() => {
         const prior = seenAttachmentKey.current
@@ -4256,6 +4273,9 @@ const COVERED_DEBOUNCE_MS = 1200
       const askedKey = signatureAttachmentKey(lastRequested.current)
       const sameAttachments = askedKey === (attachmentKey ?? '')
         React.useEffect(() => {
+          cadence.current = composeEnabled && !running && !composing.current && settings.mode !== 'manual'
+            ? typingCadence(cadence.current, { draft, sessionId, attachmentKey, debounceMs: settings.debounceMs, at: Date.now() })
+            : null
           if (draft.trim() !== '') sendDock({ type: 'typed' })
           // A suggestion the user typed past never became accepted or dismissed; with
           // no record of it the funnel shows silence, indistinguishable from a closed
@@ -4342,7 +4362,9 @@ const COVERED_DEBOUNCE_MS = 1200
           if (!covered) sendDock({ type: 'not-covered' })
           // Reuse the stored answer only for this draft and attachment set.
           if (hydrateStored('compose', draft)) return
-          request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : undefined)
+          const pause = cadence.current?.delay
+          const adaptive = pause != null && requestDelay('compose', draft, settings.debounceMs) < pause ? pause : null
+          request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : adaptive)
           // eslint-disable-next-line react-hooks/exhaustive-deps
         }, [draft, attachmentKey, composeEnabled, sessionId, running])
     }
@@ -5782,6 +5804,6 @@ const COVERED_DEBOUNCE_MS = 1200
     }
 
     report('module', { detail: String((window.location && window.location.pathname) || '') })
-    return { inject, apply, __test: { zh, en, labelLine, requestDelay, attachmentPort, requestSignature, signatureAttachmentKey, nextAskForAttachments, nextVisible, ownsCompose, composeVisible, composerForDock, token, report, beaconTally, closeOnEscape, undoStillValid, boundedNumber, historyRetryDelay, learningMatches, layerStats, pickEditor, formatTokens, formatCost, isAcceptKey, restoredSuggestionId, claimBlocksRetrigger, statusChipKind, gateFor, createGhostStore, createGhostLayer, dockReducer, createDockBooking, describeAnnouncement, usableItems, followRemainder, bestHistoryMatch, normalizeConfig, saveSuggestion, loadSuggestion, readSuggestions, clearSessionSuggestions, markNoSuggestion, saidNothing, streamRoute, featuresOf, rankByLearning, recordOutcome, learningSummary, proposalIsStale, inFlightCovers, transcriptVersion, epochOf, bumpEpoch, syncEpoch, DEFAULT_KEYS, DEFAULT_CONFIG, normalizeKeys, normalizeHotkey, parseHotkey, hotkeyFromEvent, eventMatchesHotkey, isSafeHotkey, manualAsk } }
+    return { inject, apply, __test: { zh, en, labelLine, typingCadence, requestDelay, attachmentPort, requestSignature, signatureAttachmentKey, nextAskForAttachments, nextVisible, ownsCompose, composeVisible, composerForDock, token, report, beaconTally, closeOnEscape, undoStillValid, boundedNumber, historyRetryDelay, learningMatches, layerStats, pickEditor, formatTokens, formatCost, isAcceptKey, restoredSuggestionId, claimBlocksRetrigger, statusChipKind, gateFor, createGhostStore, createGhostLayer, dockReducer, createDockBooking, describeAnnouncement, usableItems, followRemainder, bestHistoryMatch, normalizeConfig, saveSuggestion, loadSuggestion, readSuggestions, clearSessionSuggestions, markNoSuggestion, saidNothing, streamRoute, featuresOf, rankByLearning, recordOutcome, learningSummary, proposalIsStale, inFlightCovers, transcriptVersion, epochOf, bumpEpoch, syncEpoch, DEFAULT_KEYS, DEFAULT_CONFIG, normalizeKeys, normalizeHotkey, parseHotkey, hotkeyFromEvent, eventMatchesHotkey, isSafeHotkey, manualAsk } }
   },
 })

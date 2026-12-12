@@ -1085,6 +1085,7 @@
       const signature = requestSignature(draft, attachmentKey)
       // What the composer held when this hook last looked. The Session effect asks
       // on mount; only a later change is a new question.
+      const cadence = React.useRef(null)
       const seenAttachmentKey = React.useRef(attachmentKey)
       React.useEffect(() => {
         const prior = seenAttachmentKey.current
@@ -1099,6 +1100,9 @@
       const askedKey = signatureAttachmentKey(lastRequested.current)
       const sameAttachments = askedKey === (attachmentKey ?? '')
         React.useEffect(() => {
+          cadence.current = composeEnabled && !running && !composing.current && settings.mode !== 'manual'
+            ? typingCadence(cadence.current, { draft, sessionId, attachmentKey, debounceMs: settings.debounceMs, at: Date.now() })
+            : null
           if (draft.trim() !== '') sendDock({ type: 'typed' })
           // A suggestion the user typed past never became accepted or dismissed; with
           // no record of it the funnel shows silence, indistinguishable from a closed
@@ -1185,7 +1189,9 @@
           if (!covered) sendDock({ type: 'not-covered' })
           // Reuse the stored answer only for this draft and attachment set.
           if (hydrateStored('compose', draft)) return
-          request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : undefined)
+          const pause = cadence.current?.delay
+          const adaptive = pause != null && requestDelay('compose', draft, settings.debounceMs) < pause ? pause : null
+          request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : adaptive)
           // eslint-disable-next-line react-hooks/exhaustive-deps
         }, [draft, attachmentKey, composeEnabled, sessionId, running])
     }

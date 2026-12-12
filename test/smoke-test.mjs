@@ -14,6 +14,7 @@ process.env.DSH_COMPOSER_QUILL_NO_CACHE = '1'
 process.env.DSH_COMPOSER_QUILL_STATE_DIR = mkdtempSync(join(tmpdir(), 'quill-state-'))
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { rm } from 'node:fs/promises'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -4632,7 +4633,8 @@ group('host: stream telemetry')
         if (value === undefined) delete process.env[key]
         else process.env[key] = value
       }
-      rmSync(dir, { recursive: true, force: true })
+      // A final asynchronous trace append can create the probe log during removal.
+      await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 })
     }
   }
 
@@ -7342,7 +7344,108 @@ check('short automatic drafts wait for a real typing pause', () => {
   assert.equal(requestDelay('next', '', 120), 320)
 })
 
+check('typing cadence only extends automatic default pauses for consecutive additions', () => {
+  const { typingCadence } = moduleExports.__test
+  const step = (prev, draft, at, options = {}) => typingCadence(prev, {
+    draft, at, sessionId: 'a', attachmentKey: '', debounceMs: 120, ...options,
+  })
+  const start = step(null, '请帮', 0)
+  const once = step(start, '请帮我', 150)
+  const twice = step(once, '请帮我😀', 300)
+  assert.equal(once.delay, null)
+  assert.equal(twice.delay, 210)
+  assert.equal(step(twice, '请帮我😀看', 540).delay, 300)
+  for (const options of [{ debounceMs: 80 }, { debounceMs: 600 }, { sessionId: 'b' }, { attachmentKey: 'new' }]) {
+    assert.equal(step(once, '请帮我看', 300, options).delay, null)
+  }
+  for (const draft of ['请帮', '请帮我看日志', '请换个词']) assert.equal(step(once, draft, 300).delay, null)
+  assert.equal(step(once, '请帮我看', 900).delay, null)
+  assert.equal(step(step(start, '请帮我', 40), '请帮我看', 80).delay, null)
+})
+
 group('host: prediction lifecycle')
+
+await checkAsync('same-turn retry never joins a compose request whose last waiter left', async () => {
+  const { createRequestPool } = await import('../host/requests.js')
+  const run = createRequestPool({ timeoutMs: 5000, cancelWhenEmpty: true })
+  const controller = new AbortController()
+  let calls = 0
+  const first = run('draft', controller.signal, () => ++calls)
+  controller.abort()
+  const retry = run('draft', new AbortController().signal, () => ++calls)
+  await assert.rejects(first, { name: 'AbortError' })
+  assert.deepEqual(await retry, { shared: false, result: 1 })
+  assert.equal(calls, 1)
+})
+
+await checkAsync('shared deadline releases a stuck producer and permits a fresh request', async () => {
+  const { createRequestPool } = await import('../host/requests.js')
+  const run = createRequestPool({ timeoutMs: 20, cancelWhenEmpty: false })
+  const caller = new AbortController()
+  const fallback = setTimeout(() => caller.abort(), 500)
+  let workSignal
+  try {
+    const first = run('k', caller.signal, signal => {
+      workSignal = signal
+      return new Promise(() => {})
+    })
+    const joined = run('k', caller.signal, () => 'wrong')
+    await Promise.all([first, joined].map(promise => assert.rejects(promise, { statusCode: 504 })))
+    assert.ok(workSignal.aborted)
+    assert.deepEqual(await run('k', caller.signal, () => 'fresh'), { shared: false, result: 'fresh' })
+  } finally { clearTimeout(fallback) }
+})
+
+await checkAsync('aborting during attachment resolution skips further lookups and model work', async () => {
+  const controller = new AbortController()
+  const sessionId = 'attachment-cancel'
+  const reads = []
+  let calls = 0
+  const ctx = {
+    agents: { get: () => ({ session: { id: sessionId, requestHeader: () => ({ config: { provider: 'p', model: 'm' } }) } }) },
+    get: name => name === 'fileUploads' ? { resolve(agent, receipt) {
+      reads.push(receipt)
+      controller.abort()
+      return { type: 'file', attachment: { name: 'note.txt', bytes: 1 } }
+    } } : null,
+    llm: { async *stream() { calls++; yield { type: 'text-delta', text: '迟到的补全' } } },
+  }
+  const attachments = ['first', 'second'].map(receiptId => ({ kind: 'file', name: 'note.txt', receiptId }))
+  const pending = host.__test.predict(ctx, { sessionId, draft: '请查看附件内容', mode: 'compose', attachments }, controller.signal)
+  await assert.rejects(pending, { name: 'AbortError' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(reads, ['first'])
+  assert.equal(calls, 0)
+})
+
+await checkAsync('cancelled stream cleanup cannot retry the model or cache a late reply', async () => {
+  for (const reason of ['max-tokens', 'stop']) {
+    const controller = new AbortController()
+    const key = 'cancel-at-return-' + reason
+    let calls = 0
+    const frames = []
+    const ctx = { llm: { stream() {
+      calls++
+      const chunks = [
+        { type: 'text-delta', text: '，请标出错误行。' },
+        { type: 'finish', reason: { kind: reason } },
+      ]
+      return {
+        [Symbol.asyncIterator]() { return this },
+        async next() { return chunks.length ? { value: chunks.shift(), done: false } : { done: true } },
+        async return() { controller.abort(); return { done: true } },
+      }
+    } } }
+    await host.__test.produceCompose(ctx, {
+      sessionId: key, session: { id: key }, key, events: [], draft: '请帮我看一下日志',
+      signal: controller.signal, route: { provider: 'test', model: 'cancel' },
+      send: event => frames.push(event), receivedAt: Date.now(),
+    })
+    assert.equal(calls, 1)
+    assert.equal(host.__test.cached(key), undefined)
+    assert.equal(frames.includes('final'), false)
+  }
+})
 
 await checkAsync('abandoned work cannot evict a replacement with the same key', async () => {
   const { createRequestPool } = await import('../host/requests.js')

@@ -1,6 +1,6 @@
 # 开发与验证
 
-> 适用版本：0.34.1 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
+> 适用版本：0.34.2 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
 
 
 ## 1. 目录结构
@@ -114,7 +114,8 @@ npm run test:log -- 1             # 汇总最近 1 小时的诊断日志
 
 - 每项预热 5 次，再报告 15 次测量的中位数。堆增量取单次操作前后的 `heapUsed` 差值，包含临时分配，可能受垃圾回收影响，不能用作常驻内存或峰值。
 - 预测准备时间从调用 `predict` 开始，到模拟模型开始处理请求为止。每次切换 `epoch` 以避开缓存。该指标不包含输入去抖、网络、模型生成或浏览器绘制时间。
-- 最后用同一新键并发请求 100 次，完成后重试一次。结果必须一致，模拟模型只能调用一次。
+- 用同一新键并发请求 100 次，完成后重试一次。结果必须一致，模拟模型只能调用一次。
+- 在同一个未结束的共享任务上反复加入并取消等待者。每取消 5000 次，强制回收后采样一次堆占用，观察等待者是否随取消次数持续积累。
 
 ### 3.1 单测（`npm test`）
 
@@ -123,7 +124,7 @@ npm run test:log -- 1             # 汇总最近 1 小时的诊断日志
 PROTOCOL 的退避阶梯、client 片段数，以及 `docs/*.md` 里的链接是否还能解析；还会核对**接口**：
 文档里出现的每个 `npm run x` 必须真的是脚本、写在某条探针命令后面的每个 `--flag` 必须真被那个脚本解析、
 `config.set({ key })` 的 key 必须在 `DEFAULT_CONFIG` 里（拼错就是静默无效）、每个配置项都必须在设置面板里有控件。
-任一处与代码不符就判失败。345 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
+任一处与代码不符就判失败。350 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
 
 - **host: pure helpers** — 解析器、`transcriptOf`、`sessionDigest`、语言闸、输入清洗、缓存开关
 - **host: compose prompt / one question for both transports** — `composePlan()` 的判定；同一个草稿走 SSE 与走 JSON 时系统提示词、用户提示词、`maxTokens`、`reasoningEffort` 必须逐字相同；JSON 重试并入正在跑的流
@@ -147,7 +148,7 @@ PROTOCOL 的退避阶梯、client 片段数，以及 `docs/*.md` 里的链接是
 node dev/harness/build.mjs        # esbuild JS API，产出 dev/harness/bundle.js
 ```
 
-105 条场景（编号 S1–S105，中间有已废弃的编号）覆盖：采纳前输入尚未同步时的撤销、真实换行、跨面板焦点、逐字输入、快速连打、Esc 抑制、失败重试、长草稿、切会话、超短草稿、空行锚点、历史补全、整条采纳、清空重弹、建议条随输入框对齐、行常驻、覆盖区间零调用、流式增长、采纳反馈重排、切回会话复用，以及几条按真实使用节奏写的回归：
+106 条场景（编号 S1–S106，中间有已废弃的编号）覆盖：采纳前输入尚未同步时的撤销、真实换行、跨面板焦点、逐字输入、快速连打、Esc 抑制、失败重试、长草稿、切会话、超短草稿、空行锚点、历史补全、整条采纳、清空重弹、建议条随输入框对齐、行常驻、覆盖区间零调用、流式增长、采纳反馈重排、切回会话复用，以及几条按真实使用节奏写的回归：
 
 - **S23 快速连打期间的取消上限** — 打字速度超过模型首字节时，取消次数不得超过「时长 ÷ 重触发间隔 + 2」
 - **S24 停手后灰字稳定** — 停手后必须出灰字，且 2.4 秒内既不消失也不再发请求
@@ -342,7 +343,7 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 把本次变更写入 `docs/releases/UNRELEASED.md`，然后准备候选包。
 
 ```powershell
-npm run release:prepare -- 0.34.2 --dsh (Get-Command dsh).Source
+npm run release:prepare -- 0.34.3 --dsh (Get-Command dsh).Source
 ```
 
 脚本同步版本和构建标记，生成版本说明，重建客户端，检查打包图片，并把候选包安装到临时 DSH profile。验证通过后，终端会显示归档位置，待发布说明会进入对应版本的文件。验证失败时恢复脚本修改的文件。默认从当前版本升级，使用受控流式响应。省略 `--dsh` 时从 npm 脚本的 PATH 查找启动器，装有多个 DSH 时可像示例一样显式指定。可用 `--from` 指定对照版本、`--notes` 指定说明文件，或用 `--live-model` 验证真实模型。
@@ -352,7 +353,7 @@ npm run release:prepare -- 0.34.2 --dsh (Get-Command dsh).Source
 从 npm 升级并重启的实机验证使用临时 DSH 配置。先安装旧版，再安装新版并检查空白新会话、补写、Tab 采纳和撤销。
 
 ```powershell
-python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.34.0 --to 0.34.1
+python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.34.1 --to 0.34.2
 ```
 
 默认给补写使用可重复的流式响应。用 `--live-model` 走 DSH 实际配置的模型。验证待发布的本地包时，可通过 `--package` 指定 `npm pack` 生成的归档。
@@ -362,7 +363,7 @@ python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.34
 在仓库根目录用 `npm pack` 生成本地候选包。准备 Node.js 24.22.3 或兼容版本，以及 Python Playwright 和 Chromium。下面的命令从 npm 下载固定的 DSH `0.2.2-rc.5` 和 `0.2.3-alpha.4`，为每个宿主创建独立的临时 profile。验证分两次启动，检查浏览器实际请求的模块、页面挂载和客户端版本，再验证组字、补写、Tab 采纳与撤销。补写使用受控流式响应。
 
 ```powershell
-npm run check:compat -- --from 0.34.0 --to 0.34.1 --package ./dsh-composer-quill-0.34.1.tgz
+npm run check:compat -- --from 0.34.1 --to 0.34.2 --package ./dsh-composer-quill-0.34.2.tgz
 ```
 
 Linux 下先检查 `xdg-user-dir DOCUMENTS` 是否返回可写的绝对路径，且不同于主目录。DSH 在首次启动时用它创建默认工作区。若只看到「选择工作区」，插件即使已加载，输入框也可能尚未挂载。受控响应模式无需登录，脚本会关闭首次启动时可选的登录提示。

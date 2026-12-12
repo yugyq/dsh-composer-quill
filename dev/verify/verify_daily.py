@@ -2549,6 +2549,17 @@ def main() -> int:
             f"建议={hidden_id!r} 隐藏期展示={len(before_reveal)} 恢复后展示={len(after_reveal)}",
         )
 
+        # Each interval exceeds the default pause. Do not start a stream for
+        # every prefix when the user is still adding one character at a time.
+        page.reload()
+        page.wait_for_function("() => window.__harnessReady === true")
+        burst = "请帮我整理这段日志和报错"
+        h(f"typeLive({json.dumps(burst)}, {{delay: 150}})")
+        page.wait_for_timeout(1200)
+        sent = [c["draft"] for c in h("calls") if c["mode"] == "compose"]
+        record("S106 逐字连续输入只请求最终草稿", sent == [burst] and bool(proposal_of(h("snapshot()"))),
+               f"请求的草稿长度={[len(text) for text in sent]}")
+
         verify_editor_snapshots(browser, errors)
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
         page.screenshot(path="daily-final.png")
@@ -2564,7 +2575,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 105
+EXPECTED_SCENARIOS = 106
 
 
 if __name__ == "__main__":

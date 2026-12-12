@@ -869,6 +869,22 @@
       }
     }
 
+    // Detect two successive single-code-point additions, not a paste or edit.
+    // Only the default pause adapts. Fast bursts already fit inside that pause.
+    function typingCadence(previous, current) {
+      const { draft, at, sessionId, attachmentKey, debounceMs } = current
+      const elapsed = previous ? at - previous.at : 0
+      const offset = previous?.draft.length ?? 0
+      const continuous = previous && previous.sessionId === sessionId && previous.attachmentKey === attachmentKey
+        && elapsed > 0 && elapsed <= 240 && draft.length > offset
+        && draft.length - offset === (draft.codePointAt(offset) > 0xffff ? 2 : 1)
+        && draft.startsWith(previous.draft)
+      const gap = continuous ? elapsed : 0
+      const delay = debounceMs === COMPOSE_DEBOUNCE_MS && gap >= 100 && previous?.gap >= 100
+        ? Math.max(gap, previous.gap) + 60 : null
+      return { draft, at, sessionId, attachmentKey, gap, delay }
+    }
+
     /**
      * Short drafts use the Host's one-shot rewrite path. Give the writer a little
      * longer to continue typing before starting that call.

@@ -66,7 +66,7 @@ Open **Settings → Quill** to toggle Next message and Completion independently.
 | Language | follow system | Sets the suggestion language. A draft in another language may receive a whole-draft translation. |
 | Model used by the plugin | follow the session | Select a separate model from the routes configured in DSH. |
 | Thinking | off | A higher level may raise latency and cost. |
-| Pause | 120 ms | Pause before an automatic completion, 80–2000 ms. Drafts of 1–3 characters wait at least 450 ms. |
+| Pause | 120 ms | Pause before an automatic completion, 80–2000 ms. Drafts of 1–3 characters wait at least 450 ms. With the default setting, steady typing on longer drafts can extend the pause to 300 ms to avoid requesting each partial draft. |
 | Timeout | 20000 ms | Per-request timeout, 3000–60000 ms. |
 
 </details>

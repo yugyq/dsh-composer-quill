@@ -2242,6 +2242,7 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
     // the whole answer: a stream can spend 4 seconds thinking and never paint. Count
     // them so "silent" can be told apart from "the model said nothing useful".
     const out = { text: '', finish: undefined, usage: null, reasoning: 0 }
+    signal.throwIfAborted()
     const stream = ctx.llm.stream({
       provider: route.provider,
       model: route.model,
@@ -2294,6 +2295,7 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
       signal.removeEventListener('abort', onAbort)
       try { await iterator.return?.() } catch { /* already closed */ }
     }
+    signal.throwIfAborted()
     return out
   }
 
@@ -2716,7 +2718,8 @@ async function predict(ctx, { sessionId, draft, mode, locale, forced, epoch = 0,
 
 async function computePrediction(ctx, options, stream = null) {
   const { sessionId, attachments = [], attachmentTotal = 0, kind, key, cleanDraft, progress } = options
-  const attached = await attachmentContent(ctx, sessionId, attachments, attachmentTotal)
+  const attached = await attachmentContent(ctx, sessionId, attachments, attachmentTotal, options.signal)
+  options.signal.throwIfAborted()
   if (progress) {
     progress.attachmentsSeen = attached.seen
     progress.attachmentsUnseen = attached.unseen
@@ -2726,6 +2729,7 @@ async function computePrediction(ctx, options, stream = null) {
 
   const plan = composePlan(cleanDraft)
   const result = await computeCompose(ctx, options, lead, stream, plan)
+  options.signal.throwIfAborted()
   // An incomplete short stream has always allowed an immediate fresh retry.
   if (stream && plan.short && result.text === null) return result
   if (result.reason !== 'echo') {
@@ -2801,6 +2805,7 @@ async function computeNext(ctx, options, lead) {
       // A failed top-up must not lose the candidate we already have.
     }
   }
+  signal.throwIfAborted()
   const value = { kind, candidates, model: route }
   if (candidates.length === 0) {
     value.reason = 'skipped'
