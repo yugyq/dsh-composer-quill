@@ -3436,21 +3436,29 @@ group('host: one question for both transports')
       snapshotEvents: () => events,
     }
     const sse = makeCtx(session, replies)
+    const frames = []
     await api.produceCompose(sse.ctx, {
       sessionId,
       session,
       events,
       draft,
       key: `parity-sse-${sessionId}`,
-      send: () => {},
+      send: (event, data) => frames.push({ event, data }),
       locale: 'zh-CN',
       forced: '',
       signal: new AbortController().signal,
       route,
     })
     const json = makeCtx(session, replies)
-    await api.predict(json.ctx, { sessionId, draft, mode: 'compose', locale: 'zh-CN', forced: '', route }, new AbortController().signal)
-    return { sse: sse.calls, json: json.calls }
+    const answer = await api.predict(json.ctx, { sessionId, draft, mode: 'compose', locale: 'zh-CN', forced: '', route }, new AbortController().signal)
+    const final = frames.filter(frame => frame.event === 'final')
+    assert.equal(frames.at(-1).event, 'done')
+    assert.equal(final.length, answer.text === null ? 0 : 1)
+    if (answer.text !== null) {
+      assert.equal(final[0].data.text, answer.text)
+      assert.equal(final[0].data.mode, answer.fallback === 'sentence' ? 'append' : answer.mode)
+    }
+    return { answer, frames, sse: sse.calls, json: json.calls }
   }
 
   await checkAsync('the same long draft gets the same question and budget over SSE and JSON', async () => {
@@ -3479,6 +3487,11 @@ group('host: one question for both transports')
     // The style profile and the digest used to be missing on the JSON route.
     assert.equal(both.sse[1].prompt.includes('Style profile of this user'), true)
     assert.equal(both.sse[1].prompt.includes('Conversation digest'), true)
+    assert.equal(both.answer.fallback, 'sentence')
+    assert.equal(both.frames.at(-1).data.fallback, 'sentence')
+    const empty = await askBoth('帮我整理构建日志', ['', ''])
+    assert.equal(empty.answer.reason, 'unchanged')
+    assert.equal(empty.frames.at(-1).data.reason, 'unchanged')
   })
 
   await checkAsync('a JSON retry joins the stream already paying for the same draft', async () => {
