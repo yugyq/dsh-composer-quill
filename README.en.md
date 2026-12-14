@@ -35,7 +35,7 @@ With a draft in the composer, you can also press `Ctrl+Shift+Space` to request a
 | Ask a follow-up | An empty composer can offer candidates after a turn ends or when you return to a session with conversation history. | Puts your chosen candidate into the empty draft. |
 | Complete from history | Start typing the opening of an earlier message you sent in the current session. | Appends the remaining text from history without calling a model. |
 
-The composer header shows how to get started in a blank new session. Loading, suggestions, retry, and undo appear in the same spot.
+The composer header shows how to get started in a blank new session. Loading, suggestions, retry, and undo appear in the same spot. It stays attached to the top of the composer even when host items such as task progress appear above it.
 
 | Key | Effect |
 | --- | --- |

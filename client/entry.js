@@ -21,13 +21,72 @@
 
       const config = createConfigStore()
 
-      ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-        name: 'conversation.input.dock',
-        id: 'composer-quill',
-        order: 11,
-        locale: NS,
-        inject: () => ({ config, attachments: attachmentPort(ctx) }),
-      }, GhostDockEntry))
+      ctx.slots.inject('conversation.input.dock', () => {
+        let active = true
+        let adjusting = false
+        let currentOrder = null
+        let disposeRegistration = null
+        const readEntries = () => typeof ctx.slots.entriesOfSlot === 'function'
+          ? ctx.slots.entriesOfSlot('conversation.input.dock')
+          : (typeof ctx.slots.entries === 'function' ? ctx.slots.entries('conversation.input.dock') : [])
+        // The input box is rendered after the whole dock list, not as one of its
+        // entries. Being after every sibling is therefore what keeps our header
+        // joined to it. Derive that position from the live registry on each mount
+        // and re-register only when a new sibling sorts at or after us.
+        const highestOtherOrder = () => {
+          let highest = -Infinity
+          for (const entry of readEntries()) {
+            if (entry?.options?.id === 'composer-quill') continue
+            const order = entry?.options?.order
+            if (typeof order === 'number' && Number.isFinite(order) && order > highest) highest = order
+          }
+          return highest
+        }
+        const registerAfterSiblings = (highest) => {
+          if (!active) return
+          const order = Number.isFinite(highest) ? highest + 1 : 0
+          const registration = ctx.slots.register({
+            name: 'conversation.input.dock',
+            id: 'composer-quill',
+            order,
+            locale: NS,
+            inject: () => ({ config, attachments: attachmentPort(ctx) }),
+          }, GhostDockEntry)
+          // Host registration is synchronous, but its callbacks can re-enter
+          // synchronously. If cleanup ran while register() was on the stack,
+          // dispose the registration it just returned instead of reviving ours.
+          if (!active) {
+            registration?.()
+            return
+          }
+          currentOrder = order
+          disposeRegistration = registration
+        }
+        registerAfterSiblings(highestOtherOrder())
+        const unsubscribe = typeof ctx.slots.subscribe === 'function'
+          ? ctx.slots.subscribe('conversation.input.dock', () => {
+              if (!active || adjusting) return
+              const highest = highestOtherOrder()
+              if (currentOrder !== null && currentOrder > highest) return
+              adjusting = true
+              try {
+                const previous = disposeRegistration
+                disposeRegistration = null
+                previous?.()
+                if (!active) return
+                registerAfterSiblings(highest)
+              } finally {
+                adjusting = false
+              }
+            })
+          : () => {}
+        return () => {
+          active = false
+          unsubscribe()
+          disposeRegistration?.()
+          disposeRegistration = null
+        }
+      })
 
       // Its own section in the Settings nav, not an item inside General: the card has
       // five groups and a nav label of its own.

@@ -1538,6 +1538,17 @@ check('the composer says what it is holding, and only that', () => {
   assert.equal(declined.probe(), 'ok:1:1')
 })
 
+const hostDockEntries = [
+  { options: { id: 'goal', order: 10, priority: 0 } },
+  { options: { id: 'timeline', order: 20, priority: 0 } },
+  { options: { id: 'queue', order: 20, priority: 0 } },
+]
+const slotListeners = new Map()
+const slotInjectCleanups = new Map()
+const notifySlot = (name) => {
+  for (const listener of [...(slotListeners.get(name) ?? [])]) listener()
+}
+
 const ctx = {
   effect: (fn) => { const off = fn(); if (typeof off === 'function') disposers.push(off) },
   locale: {
@@ -1549,12 +1560,40 @@ const ctx = {
     },
   },
   slots: {
-    inject: (name, factory) => { factory(); return () => {} },
+    inject: (name, factory) => {
+      const cleanup = factory()
+      const cleanups = slotInjectCleanups.get(name) ?? []
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+      slotInjectCleanups.set(name, cleanups)
+      return typeof cleanup === 'function' ? cleanup : () => {}
+    },
+    entriesOfSlot: (name) => [
+      ...(name === 'conversation.input.dock' ? hostDockEntries : []),
+      ...registered.filter((entry) => entry.name === name).map((entry) => ({
+        options: { id: entry.id, order: entry.order, priority: 0 },
+      })),
+    ],
+    subscribe: (name, listener) => {
+      const listeners = slotListeners.get(name) ?? new Set()
+      listeners.add(listener)
+      slotListeners.set(name, listeners)
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size === 0) slotListeners.delete(name)
+      }
+    },
     register: (options, component) => {
       const face = options.inject?.() ?? {}
       if (options.name === 'conversation.input.dock') face.ghost = moduleExports.__test.createGhostStore()
-      registered.push({ name: options.name, id: options.id, order: options.order, locale: options.locale, component, inject: () => face })
-      return () => {}
+      const entry = { name: options.name, id: options.id, order: options.order, locale: options.locale, component, inject: () => face }
+      registered.push(entry)
+      notifySlot(options.name)
+      return () => {
+        const index = registered.indexOf(entry)
+        if (index < 0) return
+        registered.splice(index, 1)
+        notifySlot(options.name)
+      }
     },
   },
 }
@@ -1574,6 +1613,32 @@ check('every registration carries id, order and locale', () => {
     assert.equal(entry.locale, 'composer-quill')
     assert.equal(typeof entry.component, 'function')
   }
+})
+
+check('the composer dock derives its order from live dock entries and moves when a later row outranks it', () => {
+  const dockOf = () => registered.find((entry) => entry.id === 'composer-quill' && entry.name === 'conversation.input.dock')
+  const dock = dockOf()
+  assert.ok(dock, 'missing composer-quill dock')
+  const highestHost = Math.max(...hostDockEntries.map((entry) => entry.options.order))
+  assert.equal(dock.order, highestHost + 1, 'the initial order must follow the highest sibling, not a fixed number')
+
+  const late = { options: { id: 'late-dock', order: 1200, priority: 0 } }
+  hostDockEntries.push(late)
+  notifySlot('conversation.input.dock')
+  const moved = dockOf()
+  assert.notEqual(moved, dock, 'a later row at or above our order must trigger re-registration')
+  assert.equal(moved.order, late.options.order + 1)
+
+  const lower = { options: { id: 'lower-dock', order: 25, priority: 0 } }
+  hostDockEntries.push(lower)
+  notifySlot('conversation.input.dock')
+  assert.equal(dockOf(), moved, 'a lower sibling must not remount the dock')
+
+  hostDockEntries.splice(hostDockEntries.indexOf(lower), 1)
+  hostDockEntries.splice(hostDockEntries.indexOf(late), 1)
+  notifySlot('conversation.input.dock')
+  assert.equal(dockOf(), moved, 'removing lower siblings must not churn the registration')
+  assert.ok(moved.order > Math.max(...hostDockEntries.map((entry) => entry.options.order)))
 })
 
 const preferences = { subscribe: () => () => {}, getSnapshot: () => true, set: () => {} }
@@ -2604,6 +2669,120 @@ await checkAsync('trailing newline still yields a tail proposal', async () => {
     globalThis.fetch = previousFetch
   }
 })
+
+check('unloading the composer dock cancels its slot subscription and registration', () => {
+  const dockOf = () => registered.find((entry) => entry.id === 'composer-quill' && entry.name === 'conversation.input.dock')
+  const listeners = slotListeners.get('conversation.input.dock')
+  assert.equal(listeners?.size, 1, 'the active dock owns exactly one listener')
+  assert.ok(dockOf(), 'the dock is registered before unload')
+
+  const cleanup = slotInjectCleanups.get('conversation.input.dock')?.at(-1)
+  assert.equal(typeof cleanup, 'function', 'slots.inject must receive the dock cleanup')
+  const queuedListener = [...listeners][0]
+  cleanup()
+  assert.equal(listeners.size, 0, 'unload must remove the slot listener')
+  assert.equal(slotListeners.has('conversation.input.dock'), false)
+  assert.equal(dockOf(), undefined, 'unload must dispose the current registration')
+
+  const count = registered.length
+  const late = { options: { id: 'after-dispose', order: 5000, priority: 0 } }
+  hostDockEntries.push(late)
+  notifySlot('conversation.input.dock')
+  assert.equal(registered.length, count, 'a disposed dock must not re-register on later slot changes')
+  queuedListener()
+  assert.equal(registered.length, count, 'a notification already queued before cleanup must not re-register the dock')
+  hostDockEntries.pop()
+  cleanup()
+  assert.equal(listeners.size, 0, 'a repeated cleanup is harmless')
+})
+
+await checkAsync('a reentrant unload during dock replacement or registration cannot revive the dock', async () => {
+  const makeLifecycle = () => {
+    const host = [{ options: { id: 'timeline', order: 20, priority: 0 } }]
+    const registrations = []
+    const listeners = new Set()
+    let cleanup = null
+    let afterRegistered = null
+    let afterDisposed = null
+    const notify = () => { for (const listener of [...listeners]) listener() }
+    const slots = {
+      inject: (name, factory) => {
+        if (name === 'conversation.input.dock') cleanup = factory()
+        return () => {}
+      },
+      entriesOfSlot: (name) => name === 'conversation.input.dock'
+        ? [...host, ...registrations.map((registration) => ({ options: registration }))]
+        : [],
+      subscribe: (name, listener) => {
+        if (name !== 'conversation.input.dock') return () => {}
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      register: (options) => {
+        if (options.name !== 'conversation.input.dock') return () => {}
+        const registration = { id: options.id, order: options.order }
+        registrations.push(registration)
+        notify()
+        afterRegistered?.(registration)
+        return () => {
+          const index = registrations.indexOf(registration)
+          if (index < 0) return
+          registrations.splice(index, 1)
+          notify()
+          afterDisposed?.(registration)
+        }
+      },
+    }
+    const ctx = {
+      effect: (fn) => {
+        const dispose = fn()
+        return typeof dispose === 'function' ? dispose : () => {}
+      },
+      locale: { register: () => () => {} },
+      slots,
+    }
+    return {
+      ctx, host, registrations, listeners, notify,
+      cleanup: () => cleanup?.(),
+      onRegistered: (fn) => { afterRegistered = fn },
+      onDisposed: (fn) => { afterDisposed = fn },
+    }
+  }
+
+  const first = makeLifecycle()
+  await moduleExports.apply(first.ctx)
+  assert.equal(first.registrations.length, 1)
+  const stale = [...first.listeners][0]
+  let unloadedDuringDispose = false
+  first.onDisposed(() => {
+    unloadedDuringDispose = true
+    first.cleanup()
+  })
+  first.host.push({ options: { id: 'late-dispose', order: 100, priority: 0 } })
+  first.notify()
+  assert.equal(unloadedDuringDispose, true)
+  assert.equal(first.registrations.length, 0, 'unload before replacement registration must win')
+  assert.equal(first.listeners.size, 0)
+  stale()
+  first.cleanup()
+  assert.equal(first.registrations.length, 0, 'a stale queued callback or repeated unload must stay inert')
+
+  const second = makeLifecycle()
+  await moduleExports.apply(second.ctx)
+  const original = second.registrations[0]
+  let unloadedDuringRegister = false
+  second.onRegistered((registration) => {
+    if (registration === original) return
+    unloadedDuringRegister = true
+    second.cleanup()
+  })
+  second.host.push({ options: { id: 'late-register', order: 200, priority: 0 } })
+  second.notify()
+  assert.equal(unloadedDuringRegister, true)
+  assert.equal(second.registrations.length, 0, 'a registration returned after unload must be disposed immediately')
+  assert.equal(second.listeners.size, 0)
+})
+
 /** A thin answer (one candidate) is topped up by asking once more. */
 {
   let calls = 0
@@ -8357,5 +8536,3 @@ if (failed > 0) {
 }
 console.log(failed === 0 ? 'ALL CHECKS PASSED' : `${failed} CHECK(S) FAILED`)
 process.exit(failed === 0 ? 0 : 1)
-
-

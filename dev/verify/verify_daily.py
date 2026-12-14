@@ -140,6 +140,138 @@ def verify_spacing(browser):
     record("S113 英文接缝保留用户的空白和缩进", all(a == b for a, b in cases), repr(cases))
 
 
+def verify_peer_dock(browser):
+    page = browser.new_page(viewport={"width": 1100, "height": 720})
+    page.goto(URL + "?peer-dock=1")
+    page.wait_for_function("window.__harnessReady === true")
+    page.evaluate("__harness.type('帮我把这段日志整理一下')")
+    page.wait_for_selector('[data-composer-quill="proposal-preview"]', timeout=6000)
+    page.wait_for_timeout(120)
+    geometry = page.evaluate("""() => {
+        const box = (selector) => {
+            const r = document.querySelector(selector).getBoundingClientRect();
+            return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height };
+        };
+        const frame = document.querySelector('[data-composer-quill="dock-frame"]');
+        const card = document.querySelector('[data-composer-card]');
+        const text = document.querySelector('[data-composer-quill="proposal-preview"]').getBoundingClientRect();
+        return {
+            dock: box('[data-composer-quill="dock"]'),
+            peer: box('.peer-dock'),
+            frame: box('[data-composer-quill="dock-frame"]'),
+            card: box('[data-composer-card]'),
+            headerCenter: (text.top + text.bottom) / 2,
+            frameDisplay: getComputedStyle(frame).display,
+            joined: card.hasAttribute('data-composer-quill-joined'),
+        };
+    }""")
+    peer, frame, card = geometry["peer"], geometry["frame"], geometry["card"]
+    aligned = (
+        geometry["frameDisplay"] == "block"
+        and geometry["joined"]
+        and geometry["dock"]["top"] >= peer["bottom"] - 1
+        and abs(frame["left"] - card["left"]) <= 1
+        and abs(frame["right"] - card["right"]) <= 1
+        and abs(frame["bottom"] - card["top"]) <= 2
+        and abs(geometry["headerCenter"] - (frame["top"] + frame["bottom"]) / 2) <= 1
+    )
+    record("S114 宿主进度条在输入框上方时建议栏仍紧贴输入框", aligned,
+           f"次序={'进度条→建议栏→输入框' if geometry['dock']['top'] >= peer['bottom'] - 1 else '建议栏→进度条→输入框'} "
+           f"外框={geometry['frameDisplay']} 已连接={geometry['joined']} "
+           f"间距={card['top'] - frame['bottom']:.1f}px")
+    lifecycle = page.evaluate("""async () => {
+        const h = window.__harness
+        const layerIds = () => document.querySelectorAll('[data-composer-quill="layer"]').length
+        const domState = () => {
+            const card = document.querySelector('[data-composer-card]')
+            const editor = document.querySelector('[data-composer-input]')
+            return {
+                dock: document.querySelectorAll('[data-composer-quill="dock"]').length,
+                layers: layerIds(),
+                joined: card.hasAttribute('data-composer-quill-joined'),
+                card: card !== null,
+                draft: editor?.textContent ?? '',
+            }
+        }
+        const before = { ...domState(), slot: h.slotState() }
+        const disabled = h.disableQuill()
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        const after = { ...domState(), slot: h.slotState() }
+        const notified = h.pushHostDock('late-host', 5000)
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        const revived = { ...domState(), slot: h.slotState() }
+        return { before, disabled, after, notified, revived }
+    }""")
+    before, after = lifecycle["before"], lifecycle["after"]
+    clean_unload = (
+        before["dock"] == 1
+        and before["layers"] >= 1
+        and before["joined"]
+        and before["slot"]["listeners"] == 1
+        and [entry["id"] for entry in before["slot"]["entries"]] == ["composer-quill"]
+        and lifecycle["disabled"]["listeners"] == 0
+        and lifecycle["disabled"]["entries"] == []
+        and after["dock"] == 0
+        and after["layers"] == 0
+        and not after["joined"]
+        and after["card"]
+        and after["draft"] == "帮我把这段日志整理一下"
+        and after["slot"]["listeners"] == 0
+        and after["slot"]["entries"] == []
+        and lifecycle["notified"] == {"listeners": 0, "entries": []}
+        and lifecycle["revived"]["slot"] == {"listeners": 0, "entries": []}
+        and lifecycle["revived"]["dock"] == 0
+        and lifecycle["revived"]["layers"] == 0
+    )
+    record("S115 本地停用后续笔 dock 与监听器均被清理且不会被后续槽位变化复活", clean_unload,
+           f"停用前 dock={before['dock']} 图层={before['layers']} 监听={before['slot']['listeners']} "
+           f"停用后 dock={after['dock']} 图层={after['layers']} 监听={after['slot']['listeners']} "
+           f"已解除上沿连接={not after['joined']} 宿主输入框保留={after['card']} "
+           f"迟到通知后 dock={lifecycle['revived']['dock']} 条目={len(lifecycle['revived']['slot']['entries'])} "
+           f"监听={lifecycle['revived']['slot']['listeners']}")
+    cycles = page.evaluate("""async () => {
+        const h = window.__harness
+        const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        const dom = () => {
+            const card = document.querySelector('[data-composer-card]')
+            return {
+                dock: document.querySelectorAll('[data-composer-quill="dock"]').length,
+                layers: document.querySelectorAll('[data-composer-quill="layer"]').length,
+                joined: card.hasAttribute('data-composer-quill-joined'),
+            }
+        }
+        const history = []
+        for (let cycle = 1; cycle <= 3; cycle++) {
+            const enabledSlot = await h.enableQuill()
+            await frames()
+            const on = { ...dom(), slot: h.slotState(), enabledSlot }
+            const disabledSlot = h.disableQuill()
+            await frames()
+            const off = { ...dom(), slot: h.slotState(), disabledSlot }
+            history.push({ cycle, on, off })
+        }
+        return history
+    }""")
+    stable_cycles = len(cycles) == 3 and all(
+        cycle["on"]["dock"] == 1
+        and cycle["on"]["joined"]
+        and cycle["on"]["slot"]["listeners"] == 1
+        and [entry["id"] for entry in cycle["on"]["slot"]["entries"]] == ["composer-quill"]
+        and cycle["on"]["enabledSlot"] == cycle["on"]["slot"]
+        and cycle["off"]["dock"] == 0
+        and cycle["off"]["layers"] == 0
+        and not cycle["off"]["joined"]
+        and cycle["off"]["slot"] == {"listeners": 0, "entries": []}
+        and cycle["off"]["disabledSlot"] == cycle["off"]["slot"]
+        for cycle in cycles
+    )
+    record("S116 连续停用启用三轮后 dock 注册条目与槽位监听器不累加", stable_cycles,
+           " ".join(f"第{cycle['cycle']}轮：启用后条目{len(cycle['on']['slot']['entries'])}/监听{cycle['on']['slot']['listeners']}"
+                    f" → 停用后条目{len(cycle['off']['slot']['entries'])}/监听{cycle['off']['slot']['listeners']}"
+                    for cycle in cycles))
+    page.close()
+
+
 def verify_stability(browser):
     def fresh(**settings):
         page = browser.new_page()
@@ -2667,6 +2799,7 @@ def main() -> int:
                f"请求的草稿长度={[len(text) for text in sent]}")
 
         verify_editor_snapshots(browser, errors)
+        verify_peer_dock(browser)
         verify_stability(browser)
         verify_spacing(browser)
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
@@ -2683,7 +2816,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 113
+EXPECTED_SCENARIOS = 116
 
 
 if __name__ == "__main__":
@@ -2703,7 +2836,4 @@ if __name__ == "__main__":
         print(f"\n已跑 {len(results)} 条（DSH_SCENARIO_LIMIT），{passed} 通过，{failed} 失败")
         # A partial run that already saw a failure is a failure, not a pass.
         sys.exit(0 if failed == 0 else 1)
-
-
-
 

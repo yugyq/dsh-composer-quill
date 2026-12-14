@@ -295,6 +295,16 @@ async function main() {
 
   const mod = captured.factory((name) => (name === 'react' ? React : undefined))
   const registered = []
+  const hostDockEntries = [
+    { options: { name: 'conversation.input.dock', id: 'goal', order: 10, priority: 0 } },
+    { options: { name: 'conversation.input.dock', id: 'timeline', order: 20, priority: 0 } },
+    { options: { name: 'conversation.input.dock', id: 'queue', order: 20, priority: 0 } },
+  ]
+  const slotListeners = new Map()
+  const injectionCleanups = new Map()
+  const notifySlot = (name) => {
+    for (const listener of [...(slotListeners.get(name) ?? [])]) listener()
+  }
   const ctx = {
     effect: (fn) => { const off = fn(); return typeof off === 'function' ? off : () => {} },
     locale: {
@@ -313,17 +323,62 @@ async function main() {
       },
     },
     slots: {
-      inject: (name, factory) => { factory(); return () => {} },
-      register: (options, component) => { registered.push({ options, component }); return () => {} },
+      inject: (name, factory) => {
+        const cleanup = factory()
+        if (typeof cleanup === 'function') {
+          const cleanups = injectionCleanups.get(name) ?? []
+          cleanups.push(cleanup)
+          injectionCleanups.set(name, cleanups)
+        }
+        return () => {}
+      },
+      entriesOfSlot: (name) => [
+        ...(name === 'conversation.input.dock' ? hostDockEntries : []),
+        ...registered.filter((entry) => entry.options.name === name).map((entry) => ({
+          options: { id: entry.options.id, order: entry.options.order, priority: 0 },
+        })),
+      ].sort((a, b) => a.options.order - b.options.order),
+      subscribe: (name, listener) => {
+        const listeners = slotListeners.get(name) ?? new Set()
+        listeners.add(listener)
+        slotListeners.set(name, listeners)
+        return () => {
+          listeners.delete(listener)
+          if (listeners.size === 0) slotListeners.delete(name)
+        }
+      },
+      register: (options, component) => {
+        const entry = { options, component }
+        registered.push(entry)
+        notifySlot(options.name)
+        return () => {
+          const index = registered.indexOf(entry)
+          if (index < 0) return
+          registered.splice(index, 1)
+          notifySlot(options.name)
+        }
+      },
     },
   }
   await mod.apply(ctx)
 
-  const dockEntry = registered.find((entry) => entry.options.name === 'conversation.input.dock')
-  const face = { ...dockEntry.options.inject(), ghost: mod.__test.createGhostStore() }
+  let dockEntry = registered.find((entry) => entry.options.name === 'conversation.input.dock')
+  let face = { ...dockEntry.options.inject(), ghost: mod.__test.createGhostStore() }
 
   const editor = document.querySelector('[data-composer-input]')
   const dockHost = document.getElementById('dock')
+  // The Host renders every conversation.input.dock entry in ascending order.
+  // `?peer-dock=1` materializes the highest host row as a real progress card, so
+  // layout checks exercise where Quill lands relative to host content, not just
+  // its own DOM. The plugin derived this placement from `hostDockEntries`.
+  const highestHostOrder = Math.max(...hostDockEntries.map((entry) => entry.options.order))
+  if (new URLSearchParams(window.location.search).has('peer-dock')) {
+    const peerDock = document.createElement('div')
+    peerDock.className = 'peer-dock'
+    peerDock.textContent = '修复 Copilot 分流'
+    if (Number(dockEntry.options.order) > highestHostOrder) dockHost.before(peerDock)
+    else dockHost.after(peerDock)
+  }
   let root = createRoot(dockHost)
 
   // The settings row is registered on its own slot: mount it on demand.
@@ -354,6 +409,33 @@ async function main() {
   function unmountDock() {
     root.render(null)
     return document.querySelectorAll('[data-composer-quill="layer"]').length
+  }
+
+  function dockSlotState() {
+    return {
+      listeners: (slotListeners.get('conversation.input.dock') ?? new Set()).size,
+      entries: registered.filter((entry) => entry.options.name === 'conversation.input.dock')
+        .map((entry) => ({ id: entry.options.id, order: entry.options.order })),
+    }
+  }
+
+  /** Dispose the plugin's slot effects and unmount its renderer, as host disable does. */
+  function disableQuill() {
+    for (const cleanups of [...injectionCleanups.values()].reverse()) {
+      for (const cleanup of [...cleanups].reverse()) cleanup()
+    }
+    injectionCleanups.clear()
+    root.render(null)
+    return dockSlotState()
+  }
+
+  async function enableQuill() {
+    if (injectionCleanups.size > 0) return dockSlotState()
+    await mod.apply(ctx)
+    dockEntry = registered.find((entry) => entry.options.name === 'conversation.input.dock')
+    face = { ...dockEntry.options.inject(), ghost: mod.__test.createGhostStore() }
+    render(editor.textContent ?? '', currentSession)
+    return dockSlotState()
   }
 
   // The Host sends by clearing the draft and starting a turn in the same beat; the
@@ -840,6 +922,15 @@ async function main() {
       return out
     },
     render,
+    disableQuill,
+    enableQuill,
+    slotState: dockSlotState,
+    /** Publish another host dock registration and notify subscribers. */
+    pushHostDock(id = 'late-host', order = 5000) {
+      hostDockEntries.push({ options: { name: 'conversation.input.dock', id, order, priority: 0 } })
+      notifySlot('conversation.input.dock')
+      return dockSlotState()
+    },
     /** The id of the suggestion the layer is showing ('' when none). */
     ghostId: () => document.querySelector('[data-composer-quill="text"]')?.getAttribute('data-suggestion-id') ?? '',
     unmountDock,
@@ -1097,9 +1188,5 @@ main().catch((error) => {
   window.__harnessError = String((error && error.stack) || error)
   console.error(error)
 })
-
-
-
-
 
 

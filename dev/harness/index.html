@@ -9,6 +9,8 @@
   #shell { max-width:760px; margin:48px auto; }
   #dock { min-height:26px; }
   .card { background:#fff; border:1px solid var(--dsw-alias-border-l2); border-radius:14px; padding:10px 12px; }
+  /* A host-owned row in the same slot, like the timeline progress bar. */
+  .peer-dock { display:flex; align-items:center; box-sizing:border-box; height:34px; margin:0 0 8px; padding:0 12px; background:#fff; border:1px solid var(--dsw-alias-border-l2); border-radius:12px; color:var(--dsw-alias-label-primary); font:12px/16px system-ui,sans-serif; }
   .scroll { overflow:auto; max-height:420px; }
   .grow { position:relative; display:flex; align-items:flex-start; gap:8px; }
   .editor { flex:1; min-height:48px; outline:none; white-space:pre-wrap; word-break:break-word; }
@@ -33,4 +35,3 @@
 <script src="bundle.js"></script>
 </body>
 </html>
-
