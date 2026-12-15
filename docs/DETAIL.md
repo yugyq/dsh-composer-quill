@@ -44,6 +44,6 @@
 
 ## 相关文档
 
-[安装与完整设置](../README.md) · [版本记录](../CHANGELOG.md) · [开发指南](DEVELOPMENT.md)
+[安装与完整设置](../README.zh.md) · [English gallery](DETAIL.en.md) · [版本记录](../CHANGELOG.md) · [开发指南](DEVELOPMENT.md)
 
 [架构](ARCHITECTURE.md) · [接口与流式协议](PROTOCOL.md) · [请求触发](REQUEST_TRIGGERS.md) · [请求状态机](REQUEST_STATE_MACHINE.md) · [回归清单](REGRESSION.md) · [提示词评审](PROMPT_REVIEW.md)

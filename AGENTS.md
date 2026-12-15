@@ -12,7 +12,7 @@
 | `test/smoke-test.mjs` | 离线单测（`npm test`），第一条就检查 `client.js` 与 `client/` 是否同步 |
 | `dev/harness/` | 浏览器模拟器（假 DSH + 假 fetch）；`dev/verify/` 是 Playwright 场景与真机脚本 |
 | `docs/` | 架构、协议、请求闸门、开发与发版；`docs/releases/` 是历史版本说明 |
-| `README.md` / `README.en.md` | 面向使用者的功能、按键与设置说明 |
+| `README.md` / `README.zh.md` | 面向使用者的功能、按键与设置说明（英文默认，中文镜像） |
 | `locale/` | 插件市场的标题与描述；界面文案内联在 `client/prelude.js` |
 
 ## 先读哪份
@@ -20,7 +20,7 @@
 - 改请求、按键、设置：`docs/ARCHITECTURE.md`、`docs/REQUEST_STATE_MACHINE.md`、`docs/REQUEST_TRIGGERS.md`
 - 改路由、SSE、缓存、日志字段：`docs/PROTOCOL.md` 与 `index.js`
 - 跑测试、装进 profile、发版、按症状排障：`docs/DEVELOPMENT.md`
-- 改用户可见行为：同步 `README.md` 与 `README.en.md`，行为变化另写 `docs/releases/` 里的一篇
+- 改用户可见行为：同步 `README.md` 与 `README.zh.md`，行为变化另写 `docs/releases/` 里的一篇
 
 ## 硬规矩
 

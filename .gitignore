@@ -45,6 +45,8 @@ dev/ab-prompt-last.json
 # README 截图与商店图标是仓库内容，必须保留
 !docs/assets/
 !docs/assets/*.png
+!docs/assets/en/
+!docs/assets/en/*.png
 !assets/
 !assets/*.png
 !dev/probes/attachments-shot.png

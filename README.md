@@ -1,118 +1,118 @@
-# 续笔 · DSH 输入框补全
+# Quill · completion for the DSH composer
 
-**写消息或提示词时，有时只差后半句。** 续笔是 DeepSeek Harness（DSH）的第三方插件。写到一半停一下，看看灰字能不能接上你的意思。
+**Sometimes a message or prompt is only half a sentence away.** Quill is a third-party plugin for DeepSeek Harness (DSH). Pause mid-draft and see whether grey text can carry your meaning forward.
 
-> **你写到**　把这份会议记录整理成待办表，列出任务、负责人和截止日期。如果会上没定下来谁负责，就
+> **You write**　Turn these meeting notes into an action list, listing each task, its owner, and its due date. If the meeting did not decide who owns a task,
 >
-> **灰字建议**　在负责人一栏写「待定」，别把发言人当成负责人。
+> **Grey suggestion**　put “To be decided” in the owner column; do not treat whoever spoke as the owner.
 
-按 `Tab` 把灰字接到草稿里；不想采用就按 `Esc` 关闭，草稿不会改动。有多条「下一句」候选时，用 `←`、`→` 切换。**采纳后仍能编辑，消息由你发送。** 上面是示例，具体建议随模型和上下文变化。
+Press `Tab` to add the grey text to your draft. If you do not want it, press `Esc` to dismiss it without changing the draft. When several next-message candidates are available, use `←` and `→` to switch between them. **You can still edit accepted text, and you send the message yourself.** The suggestion above is illustrative; the actual suggestion depends on the model and context.
 
-![DSH 实机截图：在一段构建日志整理要求后补上具体报错和依赖版本。](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/composer-completion.png)
+![DSH in use: a request to sort a build log is completed with the exact errors and dependency versions to fix.](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/en/composer-completion.png)
 
-[安装](#安装) · [第一次使用](#第一次使用) · [按需设置](#按需设置) · [用量与隐私](#用量与隐私) · [排查问题](#排查问题) · [详细设置](#详细设置与默认值)
+[Install](#install) · [First use](#first-use) · [Settings when you need them](#settings-when-you-need-them) · [Usage and privacy](#usage-and-privacy) · [Troubleshooting](#troubleshooting) · [All settings](#all-settings-and-defaults) · [中文](README.zh.md)
 
-## 安装
+## Install
 
-**桌面版**：在左侧打开「插件」→「添加插件」，输入 `dsh-composer-quill`。已经配置 `dsh` 命令时，也可以在终端运行：
+**Desktop:** open **Plugins** in the left sidebar, choose **Add plugin**, and enter `dsh-composer-quill`. If the `dsh` command is available, you can also run:
 
 ```bash
 dsh plugin --profile desktop add dsh-composer-quill
 ```
 
-**Web 版**：在运行 DSH 服务且可以使用 `dsh` 命令的电脑上执行：
+**Web:** on the computer running DSH, where the `dsh` command is available, run:
 
 ```bash
 dsh plugin --profile web add dsh-composer-quill
 ```
 
-按使用的版本选一种方式即可。安装或更新后，桌面版请完全退出再打开；Web 版请重启 DSH 服务，再重新打开页面。
+Use the instructions for the version you run. After installing or updating, quit the desktop app completely and reopen it; for Web, restart the DSH service and reload the page.
 
-**兼容范围**：兼容声明覆盖 DSH 0.2.x（最低 `0.2.1-rc.2`）和 0.3.x 的预发布版与正式版。当前实际验证的版本是 `0.3.0-rc.2`，不含 `0.4.0-0` 及更高版本；后续版本留待显式适配。[版本记录](CHANGELOG.md) · [npm](https://www.npmjs.com/package/dsh-composer-quill)
+**Compatibility:** the compatibility declaration covers DSH 0.2.x starting with `0.2.1-rc.2` and all of 0.3.x, including prereleases and stable releases. The version currently verified in practice is `0.3.0-rc.2`. `0.4.0-0` and higher are not included and require explicit support later. [Changelog](CHANGELOG.md) · [npm](https://www.npmjs.com/package/dsh-composer-quill)
 
-> **先了解模型调用**　默认开启自动建议。即使还没发送消息，续笔也可能把草稿、相关对话和模型支持的附件提交给所选模型，并产生费用。想自己决定何时请求，可先到「设置 → 续笔 → 模式」选「仅手动」。
+> **Know what a suggestion costs**　Automatic suggestions are on by default. Even before you send a message, Quill may submit your draft, relevant conversation, and model-supported attachments to the selected model, which may incur charges. To decide when to request a suggestion, first choose **Manual only** under **Settings → Quill → Mode**.
 
-## 第一次使用
+## First use
 
-1. **先看插件是否加载。** 打开「设置 → 续笔」，在「诊断信息」点「复制诊断信息」，粘贴查看版本和加载状态。
-2. **再试一次补写。** 新建会话，选好已配置的模型，输入上面那段话，写到「就」为止。把光标放在末尾，别选中文字。等灰字出现，或按 `Ctrl+Shift+Space` 主动请求建议。
-3. **看看采纳后的草稿。** 出现灰字时按 `Tab`，或点输入框上沿右侧的采纳提示。确认新增文字合适，再决定是否发送。
+1. **Check that the plugin loaded.** Open **Settings → Quill**, click **Copy diagnostics** under **Diagnostics**, and paste the result somewhere you can read the versions and load status.
+2. **Try a completion.** Open a new session, choose a configured model, and type the example above, stopping at “who owns a task,”. Put the caret at the end without selecting text. Wait for grey text, or press `Ctrl+Shift+Space` to request a suggestion now.
+3. **Check the accepted draft.** When grey text appears, press `Tab` or click the accept action on the right side of the composer header. Make sure the added text is right before deciding to send it.
 
-## 按需设置
+## Settings when you need them
 
-打开「设置 → 续笔」，按你希望它出现的时机选：
+Open **Settings → Quill** and choose when suggestions should appear:
 
-| 我想要 | 怎么设置 |
+| I want to | How to set it |
 | --- | --- |
-| 只在写草稿时得到建议 | 开「补写」，关「下一句」。补写也可能给出整段改写。 |
-| 自己决定何时请求模型 | 「模式」选「仅手动」，需要时按 `Ctrl+Shift+Space`。 |
-| 单独给续笔选模型 | 在「插件使用模型」里选择已配置的模型。默认跟随当前会话。 |
+| Get suggestions only while writing a draft | Turn on **Completion** and turn off **Next message**. Completion may still offer a whole-draft rewrite. |
+| Decide myself when to ask the model | Choose **Manual only** under **Mode**, then press `Ctrl+Shift+Space` when needed. |
+| Use a separate model for Quill | Choose a configured model under **Model used by the plugin**. By default it follows the current session. |
 
-### 采纳后会改哪里？
+### What changes when I accept?
 
-| 看到的建议 | 采纳后的变化 |
+| Suggestion shown | Change after accepting |
 | --- | --- |
-| 灰字补写 | 在草稿末尾接上建议。 |
-| 整段改写 | 用新版本替换整段草稿，请先核对内容。 |
-| 下一句 | 把候选写入空草稿。有多条时，用 `←` 和 `→` 切换。 |
-| 历史补齐 | 如果开头匹配你在本会话发过的消息，就接上当时的后文。 |
+| Grey-text completion | Adds the suggestion at the end of your draft. |
+| Whole-draft rewrite | Replaces the draft with the revised version; review it first. |
+| Next message | Writes the candidate into an empty draft. Use `←` and `→` when several are offered. |
+| History completion | If your draft starts like a message you sent in this session, adds the rest of that message. |
 
-输入框上沿出现「撤销」时，可以点它撤回这次采纳。入口通常保留约 8 秒，草稿或附件改动后也会消失。多段草稿或含 `@文件` 引用时，撤销可能无法完整恢复，请再检查换行和引用。
+When **Undo** appears in the composer header, click it to revert that acceptance. It is normally available for about 8 seconds and disappears if the draft or attachments change. Undo may not fully restore multi-paragraph drafts or drafts containing file references, so check line breaks and references afterward.
 
-## 用量与隐私
+## Usage and privacy
 
-- **历史补齐本身不调用模型。** 自动模式仍可能为同一段输入另行请求模型建议。
-- **一次补写可能调用模型多次。** 首次未得到可用建议时，续笔可能再次提交相同附件。用量页的费用是估算值，请以服务商账单为准。
-- **用量与日志保存在本地。** 用量统计会保存模型名、用量档位、按天统计、会话 ID 和时间信息。清空本地用量统计会清空今天、累计和各会话的调用、Token、估算费用与采纳统计，且无法恢复；它不会删除聊天记录，也不会改变服务商账单。
-- **默认不记录建议文本。** 开启「记录建议片段」后，本地日志会额外保存最多 60 字的建议尾段、草稿长度和哈希。尾段先按常见凭据格式脱敏，但仍可能漏掉敏感信息；草稿全文不会直接写入日志，不过改写建议的尾段可能包含原文。日志达到 8 MB 时轮转，保留一份备份。
-- **请求前只做有限脱敏。** 草稿、相关对话、文件名和文本摘录会按常见凭据格式遮蔽，仍可能遗漏；图片内容不做文本脱敏。模型实际收到的内容取决于所选模型支持的附件类型。
-- **本地缓存可能保存建议原文。** 浏览器只缓存补写的新增文字和下一句候选，宿主磁盘缓存仍可能包含整段改写。分享诊断日志或缓存文件前，请先检查并移除私密内容。[安全说明](SECURITY.md)
+- **History completion itself does not call a model.** Automatic mode may still request model suggestions separately for the same input.
+- **One completion request may make several model calls.** If the first reply is unusable, Quill may submit the same attachments again. Costs in the usage panel are estimates; your provider’s bill is authoritative.
+- **Usage and logs are stored locally.** Usage statistics retain model names, usage modes, daily totals, session IDs, and timestamps. Clearing local usage stats resets calls, tokens, estimated costs, and acceptances for today, lifetime, and every session. This cannot be undone; it does not delete chats or change your provider bill.
+- **Suggestion text is not logged by default.** If you turn on **Record suggestion snippets**, local logs also store up to 60 characters of the suggestion tail plus the draft length and hash. Quill masks common credential patterns first, but the excerpt may still contain sensitive text. Draft text is not written directly to the log, although a rewritten suggestion’s tail may repeat some of it. The log rotates at 8 MB and keeps one backup.
+- **Only limited redaction happens before requests.** Drafts, relevant conversation, filenames, and text excerpts are masked for common credential patterns, which may miss sensitive content. Images are not redacted as text. What the model receives depends on which attachments it accepts.
+- **Local caches may retain suggestion text.** Browser storage keeps only appended completion text and next-message candidates; the Host’s disk cache may still contain full rewrites. Inspect and remove private content before sharing diagnostic logs or cache files. [Security notes](SECURITY.md)
 
-## 排查问题
+## Troubleshooting
 
-**找不到设置？** 核对安装时选的是桌面版还是 Web 版，确认已经完整重启对应的 DSH。
+**Cannot find the settings?** Check whether you installed the Desktop or Web version, then fully restart that version of DSH.
 
-**设置有了，但没出灰字？** 先看「补写」是否开启；模式是「仅手动」时，需要按 `Ctrl+Shift+Space` 或点重试才会请求。再检查所选模型能否用。偶尔没得到合适的建议，不等于安装失败。
+**The settings appear, but there is no grey text?** Check that **Completion** is on. In **Manual only** mode, press `Ctrl+Shift+Space` or click Retry to request a suggestion. Then check that the selected model is available. An occasional reply with nothing suitable to add does not mean the installation failed.
 
-仍有问题时，请提供 DSH 与续笔的版本、安装方式和加载状态。可在「设置 → 续笔 → 诊断信息」复制这些信息。[反馈问题](https://github.com/yugyq/dsh-composer-quill/issues) · [界面图集](docs/DETAIL.md#界面预览) · [开发指南](docs/DEVELOPMENT.md) · [版本记录](CHANGELOG.md)
+If the problem persists, include the DSH and Quill versions, how you installed Quill, and its load status. You can copy this from **Settings → Quill → Diagnostics**. [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues) · [Screenshot gallery](docs/DETAIL.en.md#screenshots) · [Development guide](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
 
-## 详细设置与默认值
+## All settings and defaults
 
 <details>
-<summary>查看快捷键和全部设置</summary>
+<summary>Show shortcuts and every setting</summary>
 
-| 按键 | 作用 |
+| Key | Effect |
 | --- | --- |
-| `Tab` | 采纳当前建议，写入可编辑的草稿。 |
-| `←` `→` | 有多条「下一句」候选时切换。 |
-| `Esc` | 关闭当前建议，不改动草稿。同一份草稿可用手动快捷键重新请求。 |
-| `Ctrl+Shift+Space` | 立即请求建议。空输入框请求「下一句」，有草稿时请求补写。 |
+| `Tab` | Accept the current suggestion into the editable draft. |
+| `←` `→` | Cycle through next-message candidates when several are available. |
+| `Esc` | Dismiss the current suggestion without changing the draft. Use the manual shortcut to ask again for the same draft. |
+| `Ctrl+Shift+Space` | Request a suggestion now. With an empty composer, it asks for the next message. With a draft, it asks for completion. |
 
-采纳、关闭和手动请求的快捷键可在 **设置 → 续笔 → 快捷键** 重新录制。保存非默认组合前会确认；续笔会等输入法组字结束再处理。需要用 Tab 切换焦点时，先按 Esc 关掉建议。
+Change the accept, dismiss, and manual request shortcuts in **Settings → Quill → Shortcuts**. Quill asks for confirmation before saving a non-default shortcut and waits for the input method to finish composing. Dismiss a suggestion with `Esc` before using `Tab` for focus navigation.
 
-| 项 | 默认 | 说明 |
+| Setting | Default | Meaning |
 | --- | --- | --- |
-| 下一句 | 开 | 在已有对话的空输入框中提供下一句建议。 |
-| 补写 | 开 | 给草稿补写后文或提供整段改写。 |
-| 键盘：采纳 / 关闭 / 手动 | `Tab` / `Esc` / `Ctrl+Shift+Space` | 可录制，保存非默认组合前会确认。 |
-| 模式 | 自动 | 「仅手动」时用快捷键请求模型建议。 |
-| 忽略次数 | 1 次 | 连续忽略后暂时只给句尾补写，采纳一次可恢复整段改写。可选关闭、1 次或 2 次。 |
-| 记录建议片段 | 关 | 默认不记录建议文本。开启后本地日志记录最多 60 字的建议尾段、草稿长度与哈希；尾段经常见凭据格式脱敏，仍可能包含原文或隐私。日志达到 8 MB 时轮转，保留一份备份。 |
-| 语言 | 跟随系统 | 可指定建议语言。草稿语言不同时，可能给出整段翻译。 |
-| 插件使用模型 | 跟随会话 | 可单独指定 DSH 已配置的模型。 |
-| 思考强度 | 关闭 | 较高档位可能增加等待时间和费用。 |
-| 停顿 | 120 ms | 自动发起补写前的停顿时间，80–2000 ms。1–3 字的草稿至少等 450 ms。使用默认值连续逐字输入时，4 字及以上的草稿可等到 300 ms，减少对未写完的草稿反复请求。 |
-| 超时 | 20000 ms | 浏览器等待 3000–60000 ms。流式补写按相邻响应间的等待时间计算，宿主另有 30 秒总时限。 |
+| Next message | on | Suggests a follow-up in an empty composer with conversation history. |
+| Completion | on | Continues or rewrites the draft. |
+| Keyboard: accept / dismiss / manual | `Tab` / `Esc` / `Ctrl+Shift+Space` | Recordable. Quill asks for confirmation before saving a non-default shortcut. |
+| Mode | automatic | In manual mode, request model suggestions with the shortcut. |
+| Ignore limit | 1 ignore | After consecutive dismissals, Quill temporarily offers only tail completions. One acceptance restores rewrites. Off / 1 / 2. |
+| Record suggestion snippets | Off | No suggestion text is logged by default. When on, local logs record up to 60 characters of the suggestion tail, draft length, and hash. Common credential patterns are masked, but excerpts may still contain source text or private details. The log rotates at 8 MB and keeps one backup. |
+| Language | follow system | Sets the suggestion language. A draft in another language may receive a whole-draft translation. |
+| Model used by the plugin | follow the session | Select a separate model from the routes configured in DSH. |
+| Thinking | off | A higher level may raise latency and cost. |
+| Pause | 120 ms | Pause before an automatic completion, 80–2000 ms. Drafts of 1–3 characters wait at least 450 ms. With the default setting, steady typing on longer drafts can wait up to 300 ms to reduce requests for unfinished drafts. |
+| Timeout | 20000 ms | Browser wait of 3000–60000 ms. Streaming resets this timer between responses; the host also limits a request to 30 seconds. |
 
 </details>
 
-## 开发
+## Development
 
-CI 运行离线单测和浏览器回归，覆盖流式补写、键盘采纳、撤销、会话切换、停靠布局和窄窗口布局。
+CI runs offline unit tests and browser scenarios covering streaming completion, keyboard acceptance, undo, session switching, dock layout, and narrow layouts.
 
 ```bash
-npm test          # 离线单测
-npm run test:ui   # 浏览器回归
+npm test          # Offline unit tests
+npm run test:ui   # Browser regression scenarios
 ```
 
-浏览器测试需要模拟器依赖、Python Playwright 和 Chromium。[开发指南](docs/DEVELOPMENT.md) · [架构](docs/ARCHITECTURE.md) · [接口与流式协议](docs/PROTOCOL.md) · [English](README.en.md) · [MIT 许可证](LICENSE)
+Browser tests require the simulator dependencies, Python Playwright, and Chromium. [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md) · [中文](README.zh.md) · [MIT license](LICENSE)

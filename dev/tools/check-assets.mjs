@@ -12,7 +12,7 @@ const pack = JSON.parse(packOutput)
 const packed = new Set((Array.isArray(pack) ? pack[0] : pack['dsh-composer-quill']).files.map(({ path }) => path))
 const gallery = new Set()
 const problems = []
-const pages = new Set(['README.md', 'README.en.md'])
+const pages = new Set(['README.md', 'README.zh.md', 'docs/DETAIL.en.md'])
 const rawRepo = 'https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/'
 
 // The installed entry point imports these files directly, without a host build.

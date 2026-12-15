@@ -2,6 +2,6 @@
   "meta": {
     "title": "Quill for DSH",
     "description": "Continue or rewrite a draft, get a follow-up suggestion, or complete a message from your current session history in DSH. Press Tab to accept. Use Undo in the composer header to restore your draft.",
-    "detail": "README.en.md"
+    "detail": "README.md"
   }
 }

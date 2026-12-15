@@ -8245,7 +8245,7 @@ if (filterArg === undefined) {
   for (const name of traceNames) {
     // The log is documented across two pages: DEVELOPMENT has the event table,
     // PROTOCOL has the fields inside the lines. A name in either counts.
-    const pages = ['README.md', 'README.en.md', ...readdirSync(new URL('../docs/', import.meta.url)).filter((entry) => entry.endsWith('.md')).map((entry) => `docs/${entry}`)]
+    const pages = ['README.md', 'README.zh.md', ...readdirSync(new URL('../docs/', import.meta.url)).filter((entry) => entry.endsWith('.md')).map((entry) => `docs/${entry}`)]
     const named = documentedEvents.has(name) || pages.some((file) => readDoc(file).includes(`\`${name}\``))
     if (!named) drift.push(`docs/DEVELOPMENT.md: the code writes ${name}, no page names it`)
   }
@@ -8269,7 +8269,7 @@ if (filterArg === undefined) {
   const configBody = /const DEFAULT_CONFIG = Object\.freeze\(\{([\s\S]*?)\n    \}\)/.exec(config)?.[1] ?? ''
   const configKeys = [...configBody.matchAll(/^\s{4,}([a-zA-Z_][\w]*):/gm)].map((match) => match[1])
 
-  const docs = ['README.md', 'README.en.md', ...readdirSync(new URL('../docs/', import.meta.url))
+  const docs = ['README.md', 'README.zh.md', ...readdirSync(new URL('../docs/', import.meta.url))
     .filter((entry) => entry.endsWith('.md'))
     .map((entry) => `docs/${entry}`)]
 
@@ -8372,7 +8372,7 @@ if (filterArg === undefined) {
     return chords
   }
   const expectedChords = [defaults.keys.accept, defaults.keys.dismiss, defaults.keys.manual]
-  for (const name of ['README.md', 'README.en.md']) {
+  for (const name of ['README.md', 'README.zh.md']) {
     const got = chordOrder(name)
     if (JSON.stringify(got) !== JSON.stringify(expectedChords)) {
       drift.push(`${name}: key table lists ${JSON.stringify(got)}, DEFAULT_KEYS is ${JSON.stringify(expectedChords)}`)
@@ -8411,7 +8411,7 @@ if (filterArg === undefined) {
     },
   }
   const keysInUse = new Set()
-  for (const [lang, file] of [['zh', 'README.md'], ['en', 'README.en.md']]) {
+  for (const [lang, file] of [['zh', 'README.zh.md'], ['en', 'README.md']]) {
     const text = readDoc(file)
     const table = /\| (?:项|Setting) \| (?:默认|Default) \| (?:说明|Meaning) \|([\s\S]*?)\n\n/.exec(text)?.[1] ?? ''
     for (const [key, label] of Object.entries(rows[lang])) {
@@ -8433,10 +8433,10 @@ if (filterArg === undefined) {
 
   // 3. The notes own two facts each: the clamp range and the log cap.
   const noteChecks = [
-    ['README.md', '停顿', clampOf('debounceMs')],
-    ['README.md', '超时', clampOf('timeoutMs')],
-    ['README.en.md', 'Pause', clampOf('debounceMs')],
-    ['README.en.md', 'Timeout', clampOf('timeoutMs')],
+    ['README.zh.md', '停顿', clampOf('debounceMs')],
+    ['README.zh.md', '超时', clampOf('timeoutMs')],
+    ['README.md', 'Pause', clampOf('debounceMs')],
+    ['README.md', 'Timeout', clampOf('timeoutMs')],
   ]
   for (const [file, label, range] of noteChecks) {
     if (range === null) {
@@ -8449,7 +8449,7 @@ if (filterArg === undefined) {
     if (!note.includes(wanted)) drift.push(`${file}: ${label} note does not state the clamp ${wanted}`)
   }
   const logMb = hostApi.LOG_MAX_BYTES / (1024 * 1024)
-  for (const file of ['README.md', 'README.en.md']) {
+  for (const file of ['README.md', 'README.zh.md']) {
     const line = new RegExp('^\\| (?:记录建议片段|Record suggestion snippets) \\| [^|]*\\| (.*?) \\|$', 'm').exec(readDoc(file))
     const note = line?.[1] ?? ''
     if (!note.includes(`${logMb} MB`)) drift.push(`${file}: capture note does not state the ${logMb} MB log cap`)
