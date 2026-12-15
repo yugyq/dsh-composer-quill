@@ -6,6 +6,12 @@ Press `Tab` to add a suggestion to your draft, or `Esc` to dismiss it. Accepted 
 
 English | [中文](DETAIL.md)
 
+## Animated demo
+
+This recording shows the real DSH interface in English. Type a draft, pause for a grey completion, press `Tab` to accept it, then choose **Undo** to restore the original draft and bring the suggestion back.
+
+![Animated demo: typing a draft, accepting a grey completion with Tab, then undoing it](assets/en/demo.gif)
+
 ## Screenshots
 
 These captures come from DSH using test drafts and sample conversation content. All interface text below is in English.

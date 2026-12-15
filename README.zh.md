@@ -10,7 +10,9 @@
 
 按 `Tab` 把灰字接到草稿里；不想采用就按 `Esc` 关闭，草稿不会改动。有多条「下一句」候选时，用 `←`、`→` 切换。**采纳后仍能编辑，消息由你发送。** 上面是示例，具体建议随模型和上下文变化。
 
-![DSH 实机截图：在一段构建日志整理要求后补上具体报错和依赖版本。](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/composer-completion.png)
+![DSH 实机演示动图：输入构建日志整理要求，停顿后出现灰字补写，按 Tab 采纳，再点「撤销」恢复原草稿和建议。](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/demo.gif)
+
+*输入草稿，停顿后出现灰字补写，按 `Tab` 采纳，再点 **撤销** 即可恢复原草稿和补写建议。*
 
 [安装](#安装) · [第一次使用](#第一次使用) · [按需设置](#按需设置) · [用量与隐私](#用量与隐私) · [排查问题](#排查问题) · [详细设置](#详细设置与默认值)
 

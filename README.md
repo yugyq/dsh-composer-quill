@@ -10,7 +10,9 @@
 
 Press `Tab` to add the grey text to your draft. If you do not want it, press `Esc` to dismiss it without changing the draft. When several next-message candidates are available, use `←` and `→` to switch between them. **You can still edit accepted text, and you send the message yourself.** The suggestion above is illustrative; the actual suggestion depends on the model and context.
 
-![DSH in use: a request to sort a build log is completed with the exact errors and dependency versions to fix.](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/en/composer-completion.png)
+![Animated demo in DSH: type a build-log request, pause for a grey completion, press Tab to accept it, then Undo to restore the original draft.](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/en/demo.gif)
+
+*Type a draft, pause for a grey suggestion, press `Tab` to add it, then choose **Undo** to restore the original draft and suggestion.*
 
 [Install](#install) · [First use](#first-use) · [Settings when you need them](#settings-when-you-need-them) · [Usage and privacy](#usage-and-privacy) · [Troubleshooting](#troubleshooting) · [All settings](#all-settings-and-defaults)
 
