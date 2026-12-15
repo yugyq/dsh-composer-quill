@@ -1,5 +1,7 @@
 # 续笔 · DSH 输入框补全
 
+[![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-d73a49?style=for-the-badge)](README.zh.md) [![English](https://img.shields.io/badge/English-0969da?style=for-the-badge)](README.md)
+
 **写消息或提示词时，有时只差后半句。** 续笔是 DeepSeek Harness（DSH）的第三方插件。写到一半停一下，看看灰字能不能接上你的意思。
 
 > **你写到**　把这份会议记录整理成待办表，列出任务、负责人和截止日期。如果会上没定下来谁负责，就
