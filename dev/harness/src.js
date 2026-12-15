@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 const calls = []
 window.__harnessCalls = calls
 let composeMode = 'ok'
+let modelsMode = 'ok'
 // How many of the first history reads answer 409, the way a Session the Host has not
 // loaded yet does. 0 means "answer normally".
 let historyPending = 0
@@ -66,6 +67,8 @@ window.fetch = async (url, init) => {
     return { ok: true, status: 200, json: async () => snapshot }
   }
   if (String(url).includes('/composer-quill/models')) {
+    if (modelsMode === 'fail') return { ok: false, status: 503, json: async () => ({ error: { code: 'models-failed' } }) }
+    if (modelsMode === 'empty') return { ok: true, status: 200, json: async () => ({ providers: [] }) }
     return {
       ok: true,
       status: 200,
@@ -232,14 +235,16 @@ const labels = {
   'usage.uncosted': '未计价',
   'usage.price': '按价目',
   'usage.holidayNote': '节假日按工作日计价',
-  'usage.reset': '重置累计',
+  'usage.reset': '清空本地用量统计',
+  'usage.resetHint': '清空今天、累计和各会话的调用、Token、估算费用与采纳统计，且无法恢复。不会删除对话，也不会改变服务商账单。',
   'usage.loading': '读取中…',
   'usage.failed': '读取失败',
   'settings.model': '插件使用模型',
   'settings.model.follow': '跟随当前会话',
   'settings.model.loading': '读取中…',
-  'settings.model.failed': '读取失败，跟随会话',
-  'settings.model.empty': '没有可选的模型，跟随会话',
+  'settings.model.saved': '已保存：{model}',
+  'settings.model.failed': '模型列表加载失败，仍使用已保存的设置。',
+  'settings.model.empty': '暂无可选模型，仍使用已保存的设置。',
   'settings.reasoning': '思考强度',
   'settings.reasoning.off': '关闭（最快）',
   'settings.reasoning.low': '低',
@@ -986,6 +991,9 @@ async function main() {
       composeMode = mode
       composeFailures = 0
     },
+    setModelsMode(mode) {
+      modelsMode = mode
+    },
     /** {first, step} in ms: how long the fake model takes to answer. */
     setComposeTiming(timing) {
       composeTiming = { first: Number(timing?.first ?? 0), step: Number(timing?.step ?? 220) }
@@ -1188,5 +1196,4 @@ main().catch((error) => {
   window.__harnessError = String((error && error.stack) || error)
   console.error(error)
 })
-
 

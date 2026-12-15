@@ -8385,12 +8385,12 @@ if (filterArg === undefined) {
   const rows = {
     zh: {
       keys: '键盘：采纳 / 关闭 / 手动', nextEnabled: '下一句', composeEnabled: '补写', mode: '模式',
-      ignoreLimit: '忽略次数', capture: '抓取建议尾巴', language: '语言', debounceMs: '停顿',
+      ignoreLimit: '忽略次数', capture: '记录建议片段', language: '语言', debounceMs: '停顿',
       timeoutMs: '超时', modelRoute: '插件使用模型', reasoning: '思考强度',
     },
     en: {
       keys: 'Keyboard: accept / dismiss / manual', nextEnabled: 'Next message', composeEnabled: 'Completion', mode: 'Mode',
-      ignoreLimit: 'Ignore limit', capture: 'Capture suggestion tails', language: 'Language', debounceMs: 'Pause',
+      ignoreLimit: 'Ignore limit', capture: 'Record suggestion snippets', language: 'Language', debounceMs: 'Pause',
       timeoutMs: 'Timeout', modelRoute: 'Model used by the plugin', reasoning: 'Thinking',
     },
   }
@@ -8450,7 +8450,7 @@ if (filterArg === undefined) {
   }
   const logMb = hostApi.LOG_MAX_BYTES / (1024 * 1024)
   for (const file of ['README.md', 'README.en.md']) {
-    const line = new RegExp('^\\| (?:抓取建议尾巴|Capture suggestion tails) \\| [^|]*\\| (.*?) \\|$', 'm').exec(readDoc(file))
+    const line = new RegExp('^\\| (?:记录建议片段|Record suggestion snippets) \\| [^|]*\\| (.*?) \\|$', 'm').exec(readDoc(file))
     const note = line?.[1] ?? ''
     if (!note.includes(`${logMb} MB`)) drift.push(`${file}: capture note does not state the ${logMb} MB log cap`)
   }

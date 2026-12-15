@@ -801,32 +801,38 @@
         ? h('div', { style: { color: 'var(--dsw-alias-label-tertiary, #8a8f98)', fontSize: '11px', marginTop: '2px' } },
           labelLine(t, t('usage.uncosted'), uncosted))
         : null,
-      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px', marginTop: '6px' } },
-        h('span', { style: { color: 'var(--dsw-alias-label-tertiary, #8a8f98)', fontSize: '11px' } },
-          `${t('usage.price')} ${snap.price?.asOf ?? ''}${t('glue.dot')}${t('usage.holidayNote')}`),
-        h('button', {
-          type: 'button',
-          'data-composer-quill': 'usage-reset',
-          disabled: busy,
-          onClick: () => {
-            setBusy(true)
-            resetUsageTotals()
-              .then((body) => { if (body !== null) setSnap(body) })
-              .catch((error) => setFailed(String(error?.message ?? error).slice(0, 120)))
-              .finally(() => setBusy(false))
-          },
-          style: {
-            flex: 'none',
-            height: '24px',
-            padding: '0 10px',
-            borderRadius: '6px',
-            border: '1px solid var(--dsw-alias-border-l2)',
-            background: 'transparent',
-            color: 'var(--dsw-alias-label-secondary)',
-            font: '12px/16px var(--dsw-font-sans, system-ui, sans-serif)',
-            cursor: busy ? 'default' : 'pointer',
-          },
-        }, t('usage.reset'))))
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: '5px', marginTop: '6px' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px 16px' } },
+          h('span', { style: { color: 'var(--dsw-alias-label-tertiary, #8a8f98)', fontSize: '11px' } },
+            `${t('usage.price')} ${snap.price?.asOf ?? ''}${t('glue.dot')}${t('usage.holidayNote')}`),
+          h('button', {
+            type: 'button',
+            'data-composer-quill': 'usage-reset',
+            disabled: busy,
+            onClick: () => {
+              setBusy(true)
+              resetUsageTotals()
+                .then((body) => { if (body !== null) setSnap(body) })
+                .catch((error) => setFailed(String(error?.message ?? error).slice(0, 120)))
+                .finally(() => setBusy(false))
+            },
+            style: {
+              flex: 'none',
+              maxWidth: '100%',
+              minHeight: '24px',
+              padding: '4px 10px',
+              borderRadius: '6px',
+              border: '1px solid var(--dsw-alias-border-l2)',
+              background: 'transparent',
+              color: 'var(--dsw-alias-label-secondary)',
+              font: '12px/16px var(--dsw-font-sans, system-ui, sans-serif)',
+              cursor: busy ? 'default' : 'pointer',
+            },
+          }, t('usage.reset'))),
+        h('span', {
+          'data-composer-quill': 'usage-reset-hint',
+          style: { color: 'var(--dsw-alias-label-tertiary, #8a8f98)', fontSize: '11px', lineHeight: '16px' },
+        }, t('usage.resetHint'))))
     }
 
     /**
@@ -864,14 +870,23 @@
       }, [])
 
       const key = value === null ? '' : `${value.provider}::${value.model}`
+      let savedListed = value === null
       const options = [h('option', { key: '', value: '' }, t('settings.model.follow'))]
       for (const provider of providers ?? []) {
         for (const model of provider.models) {
+          if (savedListed === false && provider.id === value.provider && model.id === value.model) savedListed = true
           options.push(h('option', {
             key: `${provider.id}::${model.id}`,
             value: `${provider.id}::${model.id}`,
           }, `${provider.name}${t('glue.dot')}${model.name}`))
         }
+      }
+      // A failed or filtered model lookup omits the saved option from the returned
+      // list. Keep showing that saved route so the disabled select does not pretend
+      // Quill fell back to following the session.
+      if (value !== null && !savedListed) {
+        options.push(h('option', { key: `saved:${key}`, value: key },
+          t('settings.model.saved').replace('{model}', `${value.provider}${t('glue.dot')}${value.model}`)))
       }
 
       const hint = failed
@@ -1379,4 +1394,3 @@
         return this.state.failed ? null : this.props.children
       }
     }
-

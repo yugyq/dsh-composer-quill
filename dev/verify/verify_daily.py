@@ -272,6 +272,53 @@ def verify_peer_dock(browser):
     page.close()
 
 
+def verify_copy_and_model_fallback(browser):
+    def inspect_page(models_mode):
+        page = browser.new_page(viewport={"width": 760, "height": 900}, locale="zh-CN")
+        config = json.dumps(json.dumps({"modelRoute": {"provider": "deepseek", "model": "v4-flash"}}))
+        page.add_init_script(f"localStorage.setItem('dsh.composer-quill.config', {config})")
+        page.goto(URL)
+        page.wait_for_function("window.__harnessReady === true")
+        page.evaluate("mode => { __harness.setModelsMode(mode); __harness.showSettings() }", models_mode)
+        page.wait_for_function("document.querySelector('[data-composer-quill=settings-model]')?.disabled === true")
+        info = page.evaluate("""() => {
+            const select = document.querySelector('[data-composer-quill="settings-model"]');
+            const capture = document.querySelector('[data-composer-quill="settings-capture"]');
+            const settings = document.querySelector('#settings-host');
+            return {
+                disabled: select.disabled,
+                shown: select.options[select.selectedIndex]?.textContent ?? '',
+                options: Array.from(select.options).map(option => option.textContent),
+                saved: JSON.parse(localStorage.getItem('dsh.composer-quill.config') || '{}').modelRoute,
+                settingsText: settings ? settings.textContent : '',
+                captureLabel: capture?.getAttribute('aria-label') ?? '',
+            };
+        }""")
+        page.close()
+        return info
+
+    failed = inspect_page("fail")
+    empty = inspect_page("empty")
+    saved = "已保存：deepseek · v4-flash"
+    capture = "记录建议片段"
+    copy_ok = (
+        failed["disabled"]
+        and failed["shown"] == saved
+        and "模型列表加载失败，仍使用已保存的设置。" in failed["settingsText"]
+        and failed["saved"] == {"provider": "deepseek", "model": "v4-flash"}
+        and empty["disabled"]
+        and empty["shown"] == saved
+        and "暂无可选模型，仍使用已保存的设置。" in empty["settingsText"]
+        and empty["saved"] == {"provider": "deepseek", "model": "v4-flash"}
+        and failed["captureLabel"] == capture
+        and "默认关" in failed["settingsText"]
+        and "仍可能包含原文或隐私" in failed["settingsText"]
+    )
+    record("S117 设置新文案准确，模型列表失败或为空时仍显示已保存的固定模型", copy_ok,
+           f"加载失败显示={failed['shown']!r} 选项={failed['options']} 保存值={failed['saved']}；"
+           f"列表为空显示={empty['shown']!r}；记录开关={failed['captureLabel']!r}")
+
+
 def verify_stability(browser):
     def fresh(**settings):
         page = browser.new_page()
@@ -1940,6 +1987,13 @@ def main() -> int:
         page.wait_for_timeout(300)
         h("showSettings()")
         page.wait_for_timeout(600)
+        reset_copy = page.evaluate(
+            """() => {
+                const button = document.querySelector('[data-composer-quill="usage-reset"]');
+                const hint = document.querySelector('[data-composer-quill="usage-reset-hint"]');
+                return { label: button ? button.textContent : '', hint: hint ? hint.textContent : '' };
+            }"""
+        )
         panel = page.evaluate(
             """() => {
                 const node = document.querySelector('[data-composer-quill="usage-panel"]');
@@ -1952,8 +2006,10 @@ def main() -> int:
             and "147" in panel
             and "12 次" in panel
             and "2.9k 入" in panel
-            and ("累计" in panel or "usage.lifetime" in panel),
-            f"面板={(panel or '')[:80]!r}",
+            and ("累计" in panel or "usage.lifetime" in panel)
+            and reset_copy["label"] == "清空本地用量统计"
+            and all(word in reset_copy["hint"] for word in ("调用", "Token", "估算费用", "采纳", "无法恢复", "不会删除对话", "服务商账单")),
+            f"面板={(panel or '')[:80]!r} 清空提示={reset_copy['hint']!r}",
         )
 
         page.evaluate(
@@ -2800,6 +2856,7 @@ def main() -> int:
 
         verify_editor_snapshots(browser, errors)
         verify_peer_dock(browser)
+        verify_copy_and_model_fallback(browser)
         verify_stability(browser)
         verify_spacing(browser)
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
@@ -2816,7 +2873,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 116
+EXPECTED_SCENARIOS = 117
 
 
 if __name__ == "__main__":
@@ -2836,4 +2893,3 @@ if __name__ == "__main__":
         print(f"\n已跑 {len(results)} 条（DSH_SCENARIO_LIMIT），{passed} 通过，{failed} 失败")
         # A partial run that already saw a failure is a failure, not a pass.
         sys.exit(0 if failed == 0 else 1)
-

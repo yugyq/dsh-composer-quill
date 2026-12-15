@@ -1,61 +1,94 @@
-# Quill for DeepSeek Harness
+# Quill · completion for the DSH composer
 
-Quill adds inline suggestions to the composer in DeepSeek Harness (DSH). Pause mid-draft to see a continuation in grey. **Press Tab to add it to the draft. Use Undo in the composer header to take it back.**
+**Sometimes a message or prompt is only half a sentence away.** Quill is a third-party plugin for DeepSeek Harness (DSH). Pause mid-draft and see whether grey text can carry your meaning forward.
 
-[Install](#install) · [Quick start](#quick-start) · [Screenshot gallery](docs/DETAIL.md#界面预览) · [Changelog](CHANGELOG.md) · [中文](README.md)
+> **You write**　Turn these meeting notes into an action list, listing each task, its owner, and its due date. If the meeting did not decide who owns a task,
+>
+> **Grey suggestion**　put “To be decided” in the owner column; do not treat whoever spoke as the owner.
 
-![Quill in DSH, with the suggestion in the composer header and the continuation in grey](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/composer-completion.png)
+Press `Tab` to add the grey text to your draft. If you do not want it, press `Esc` to dismiss it without changing the draft. When several next-message candidates are available, use `←` and `→` to switch between them. **You can still edit accepted text, and you send the message yourself.** The suggestion above is illustrative; the actual suggestion depends on the model and context.
+
+![DSH in use: a request to organize build logs is completed with the specific errors and dependency versions.](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/composer-completion.png)
+
+[Install](#install) · [First use](#first-use) · [Settings when you need them](#settings-when-you-need-them) · [Usage and privacy](#usage-and-privacy) · [Troubleshooting](#troubleshooting) · [All settings](#all-settings-and-defaults)
 
 ## Install
 
-The compatibility declaration covers DSH 0.2.x starting with `0.2.1-rc.2` and all of 0.3.x, including prereleases and stable releases; `0.3.0-rc.2` is the version currently verified in practice. `0.4.0-0` and above require later explicit support. On desktop, open **Plugins** in the sidebar, choose **Add plugin**, and enter `dsh-composer-quill`. You can also run the command below.
+**Desktop:** open **Plugins** in the left sidebar, choose **Add plugin**, and enter `dsh-composer-quill`. If the `dsh` command is available, you can also run:
 
 ```bash
 dsh plugin --profile desktop add dsh-composer-quill
 ```
 
-After installation or an update, quit DSH fully and reopen it. Quill is a third-party plugin. [npm](https://www.npmjs.com/package/dsh-composer-quill)
+**Web:** on the computer running DSH, where the `dsh` command is available, run:
 
-## Quick start
+```bash
+dsh plugin --profile web add dsh-composer-quill
+```
 
-1. Open a new session, select a configured model, and type “Help me sort through this build log. First list the failed steps, then”.
-2. Pause until grey text appears. Press `Tab` or click the accept action on the right side of the composer header to add it to your draft.
-3. Choose **Undo** in the header to restore the draft as it was just before acceptance, including line breaks and your latest keystrokes. Review the draft and send it when you’re ready.
+Use the instructions for the version you run. After installing or updating, quit the desktop app completely and reopen it; for Web, restart the DSH service and reload the page.
 
-When several panes are open, clicking a suggestion applies it to the composer in that pane.
+**Compatibility:** the compatibility declaration covers DSH 0.2.x starting with `0.2.1-rc.2` and all of 0.3.x, including prereleases and stable releases. The version currently verified in practice is `0.3.0-rc.2`. `0.4.0-0` and higher are not included and require explicit support later. [Changelog](CHANGELOG.md) · [npm](https://www.npmjs.com/package/dsh-composer-quill)
 
-With a draft in the composer, you can also press `Ctrl+Shift+Space` to request a continuation. Quill uses the current session’s model by default. You can choose a different model in Quill settings.
+> **Know what a suggestion costs**　Automatic suggestions are on by default. Even before you send a message, Quill may submit your draft, relevant conversation, and model-supported attachments to the selected model, which may incur charges. To decide when to request a suggestion, first choose **Manual only** under **Settings → Quill → Mode**.
 
-## Use it in the composer
+## First use
 
-| Task | Where it appears | What accepting does |
-| --- | --- | --- |
-| Continue a draft | Pause mid-draft to see the remaining text in grey. | Adds the remaining text to your draft. |
-| Rewrite a draft | The composer header offers a rewrite only after final validation. | Replaces the draft with the revision. |
-| Ask a follow-up | An empty composer can offer candidates after a turn ends or when you return to a session with conversation history. | Puts your chosen candidate into the empty draft. |
-| Complete from history | Start typing the opening of an earlier message you sent in the current session. | Appends the remaining text from history without calling a model. |
+1. **Check that the plugin loaded.** Open **Settings → Quill**, click **Copy diagnostics** under **Diagnostics**, and paste the result somewhere you can read the versions and load status.
+2. **Try a completion.** Open a new session, choose a configured model, and type the example above, stopping at “who owns a task,”. Put the caret at the end without selecting text. Wait for grey text, or press `Ctrl+Shift+Space` to request a suggestion now.
+3. **Check the accepted draft.** When grey text appears, press `Tab` or click the accept action on the right side of the composer header. Make sure the added text is right before deciding to send it.
 
-The composer header shows how to get started in a blank new session. Loading, suggestions, retry, and undo appear in the same spot. It stays attached to the top of the composer even when host items such as task progress appear above it.
+## Settings when you need them
+
+Open **Settings → Quill** and choose when suggestions should appear:
+
+| I want to | How to set it |
+| --- | --- |
+| Get suggestions only while writing a draft | Turn on **Completion** and turn off **Next message**. Completion may still offer a whole-draft rewrite. |
+| Decide myself when to ask the model | Choose **Manual only** under **Mode**, then press `Ctrl+Shift+Space` when needed. |
+| Use a separate model for Quill | Choose a configured model under **Model used by the plugin**. By default it follows the current session. |
+
+### What changes when I accept?
+
+| Suggestion shown | Change after accepting |
+| --- | --- |
+| Grey-text completion | Adds the suggestion at the end of your draft. |
+| Whole-draft rewrite | Replaces the draft with the revised version; review it first. |
+| Next message | Writes the candidate into an empty draft. Use `←` and `→` when several are offered. |
+| History completion | If your draft starts like a message you sent in this session, adds the rest of that message. |
+
+When **Undo** appears in the composer header, click it to revert that acceptance. It is normally available for about 8 seconds and disappears if the draft or attachments change. Undo may not fully restore multi-paragraph drafts or drafts containing file references, so check line breaks and references afterward.
+
+## Usage and privacy
+
+- **History completion itself does not call a model.** Automatic mode may still request model suggestions separately for the same input.
+- **One completion request may make several model calls.** If the first reply is unusable, Quill may submit the same attachments again. Costs in the usage panel are estimates; your provider’s bill is authoritative.
+- **Usage and logs are stored locally.** Usage statistics retain model names, usage modes, daily totals, session IDs, and timestamps. Clearing local usage stats resets calls, tokens, estimated costs, and acceptances for today, lifetime, and every session. This cannot be undone; it does not delete chats or change your provider bill.
+- **Suggestion text is not logged by default.** If you turn on **Record suggestion snippets**, local logs also store up to 60 characters of the suggestion tail plus the draft length and hash. Quill masks common credential patterns first, but the excerpt may still contain sensitive text. Draft text is not written directly to the log, although a rewritten suggestion’s tail may repeat some of it. The log rotates at 8 MB and keeps one backup.
+- **Only limited redaction happens before requests.** Drafts, relevant conversation, filenames, and text excerpts are masked for common credential patterns, which may miss sensitive content. Images are not redacted as text. What the model receives depends on which attachments it accepts.
+- **Local caches may retain suggestion text.** Browser storage keeps only appended completion text and next-message candidates; the Host’s disk cache may still contain full rewrites. Inspect and remove private content before sharing diagnostic logs or cache files. [Security notes](SECURITY.md)
+
+## Troubleshooting
+
+**Cannot find the settings?** Check whether you installed the Desktop or Web version, then fully restart that version of DSH.
+
+**The settings appear, but there is no grey text?** Check that **Completion** is on. In **Manual only** mode, press `Ctrl+Shift+Space` or click Retry to request a suggestion. Then check that the selected model is available. An occasional reply with nothing suitable to add does not mean the installation failed.
+
+If the problem persists, include the DSH and Quill versions, how you installed Quill, and its load status. You can copy this from **Settings → Quill → Diagnostics**. [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues) · [Screenshot gallery](docs/DETAIL.md#界面预览) · [Development guide](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
+
+## All settings and defaults
+
+<details>
+<summary>Show shortcuts and every setting</summary>
 
 | Key | Effect |
 | --- | --- |
 | `Tab` | Accept the current suggestion into the editable draft. |
 | `←` `→` | Cycle through next-message candidates when several are available. |
-| `Esc` | Dismiss the current suggestion. Use the manual shortcut to ask again for the same draft. |
+| `Esc` | Dismiss the current suggestion without changing the draft. Use the manual shortcut to ask again for the same draft. |
 | `Ctrl+Shift+Space` | Request a suggestion now. With an empty composer, it asks for the next message. With a draft, it asks for completion. |
 
-Change the accept, dismiss, and manual request shortcuts in **Settings → Quill → Shortcuts**. Quill waits for the input method to finish composing. Dismiss a suggestion with Esc before using Tab for focus navigation.
-
-## Settings and usage
-
-Open **Settings → Quill** to toggle Next message and Completion independently. In manual mode, use the shortcut or click Retry. Acceptance and failure never trigger a new request automatically. A single request may require multiple model calls, each counted in Usage. Input totals include cache reads and writes. Estimates apply per call and older amounts stay unchanged. Quill saves calls and acceptances promptly in the background. A forced shutdown can still interrupt a write. Usage shows today's and lifetime calls, tokens, estimated costs, and recent acceptance activity by session.
-
-If a draft stops mid-phrase or mid-list, Quill asks the model to finish that part first. It can remove a separate trailing thank-you or an unsupported word or character limit from a generated continuation. This cleanup leaves the original draft intact.
-
-![Quill settings in DSH, showing the suggestion switches and shortcuts in Chinese](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/settings.png)
-
-<details>
-<summary>All settings and defaults</summary>
+Change the accept, dismiss, and manual request shortcuts in **Settings → Quill → Shortcuts**. Quill asks for confirmation before saving a non-default shortcut and waits for the input method to finish composing. Dismiss a suggestion with `Esc` before using `Tab` for focus navigation.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -64,28 +97,22 @@ If a draft stops mid-phrase or mid-list, Quill asks the model to finish that par
 | Keyboard: accept / dismiss / manual | `Tab` / `Esc` / `Ctrl+Shift+Space` | Recordable. Quill asks for confirmation before saving a non-default shortcut. |
 | Mode | automatic | In manual mode, request model suggestions with the shortcut. |
 | Ignore limit | 1 ignore | After consecutive dismissals, Quill temporarily offers only tail completions. One acceptance restores rewrites. Off / 1 / 2. |
-| Capture suggestion tails | Off | Records up to 60 characters of the suggestion tail and its ID locally. The log rotates at 8 MB and keeps one backup. |
+| Record suggestion snippets | Off | No suggestion text is logged by default. When on, local logs record up to 60 characters of the suggestion tail, draft length, and hash. Common credential patterns are masked, but excerpts may still contain source text or private details. The log rotates at 8 MB and keeps one backup. |
 | Language | follow system | Sets the suggestion language. A draft in another language may receive a whole-draft translation. |
 | Model used by the plugin | follow the session | Select a separate model from the routes configured in DSH. |
 | Thinking | off | A higher level may raise latency and cost. |
-| Pause | 120 ms | Pause before an automatic completion, 80–2000 ms. Drafts of 1–3 characters wait at least 450 ms. With the default setting, steady typing on longer drafts can extend the pause to 300 ms to avoid requesting each partial draft. |
-| Timeout | 20000 ms | Browser wait of 3000–60000 ms. Streaming resets this timer on each event. The host also limits a request to 30 seconds. |
+| Pause | 120 ms | Pause before an automatic completion, 80–2000 ms. Drafts of 1–3 characters wait at least 450 ms. With the default setting, steady typing on longer drafts can wait up to 300 ms to reduce requests for unfinished drafts. |
+| Timeout | 20000 ms | Browser wait of 3000–60000 ms. Streaming resets this timer between responses; the host also limits a request to 30 seconds. |
 
 </details>
 
-## Privacy and troubleshooting
+## Development
 
-For bug reports, use **Settings → Quill → Diagnostics** to copy the versions, client revision, install source, and load status. If Quill settings are missing, include your DSH and Quill versions and how you installed the plugin.
-
-Model requests use the route configured in DSH and may include your draft, relevant conversation, and supported attachments. If the first completion is unusable, Quill may request a follow-up sentence with the same attachment content. The provider may charge again for text and images. Quill masks common credential patterns in filenames and text excerpts. Images are sent without redaction. Browser storage retains appended text and next-message candidates. The local host cache can still contain full rewrites. Remove private details before sharing logs. [Security notes](SECURITY.md) · [Logging and development](docs/DEVELOPMENT.md) · [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues)
-
-## Develop
-
-CI runs offline unit tests and browser scenarios for streaming completion, keyboard acceptance, undo, session switching, and narrow layouts.
+CI runs offline unit tests and browser scenarios covering streaming completion, keyboard acceptance, undo, session switching, dock layout, and narrow layouts.
 
 ```bash
 npm test          # Offline unit tests
 npm run test:ui   # Browser regression scenarios
 ```
 
-Browser tests require the simulator dependencies, Python Playwright, and Chromium. [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md) · [MIT license](LICENSE)
+Browser tests require the simulator dependencies, Python Playwright, and Chromium. [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md) · [中文](README.md) · [MIT license](LICENSE)

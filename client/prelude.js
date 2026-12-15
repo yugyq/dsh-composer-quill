@@ -3,7 +3,7 @@
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.35.5'
+    const BUILD = '0.35.6'
     const CLIENT_REVISION = '@@CLIENT_REVISION@@'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
@@ -102,8 +102,9 @@ const COVERED_DEBOUNCE_MS = 1200
   'settings.model': '插件使用模型',
   'settings.model.follow': '跟随当前会话',
   'settings.model.loading': '读取中…',
-  'settings.model.failed': '读取失败，跟随会话',
-  'settings.model.empty': '没有可选的模型，跟随会话',
+  'settings.model.saved': '已保存：{model}',
+  'settings.model.failed': '模型列表加载失败，仍使用已保存的设置。',
+  'settings.model.empty': '暂无可选模型，仍使用已保存的设置。',
   'settings.reasoning': '思考强度',
   'settings.reasoning.off': '关闭（最快）',
   'settings.reasoning.low': '低',
@@ -115,10 +116,10 @@ const COVERED_DEBOUNCE_MS = 1200
   'settings.ignoreLimit.one': '1 次',
   'settings.ignoreLimit.two': '2 次',
   'settings.ignoreLimit.hint': '连续忽略若干次建议即暂停整段改写，\n改为句尾续写；采纳一次即恢复',
-  'settings.capture': '抓取建议尾巴',
+  'settings.capture': '记录建议片段',
   'settings.capture.off': '关',
   'settings.capture.on': '开',
-  'settings.capture.hint': '开启后每条建议会在本地日志里记一行：建议尾巴前 60 字、草稿长度与哈希，\n不记草稿原文。默认关',
+  'settings.capture.hint': '默认关。开启后，本地日志会记录最多 60 字的建议尾段、草稿长度与哈希；\n不直接记录草稿全文，尾段经常见凭据格式脱敏后仍可能包含原文或隐私',
   'settings.keys.accept': '采纳',
   'settings.keys.dismiss': '关闭',
   'settings.keys.manual': '手动',
@@ -142,7 +143,8 @@ const COVERED_DEBOUNCE_MS = 1200
   'usage.uncosted': '未计价',
       'usage.price': '按价目',
       'usage.holidayNote': '节假日按工作日计价',
-      'usage.reset': '重置累计',
+      'usage.reset': '清空本地用量统计',
+      'usage.resetHint': '清空今天、累计和各会话的调用、Token、估算费用与采纳统计，且无法恢复。不会删除对话，也不会改变服务商账单。',
       'usage.loading': '读取中…',
       'usage.failedDetail': '读取失败：{detail}',
       'settings.unitMs': '毫秒',
@@ -200,8 +202,9 @@ const COVERED_DEBOUNCE_MS = 1200
   'settings.model': 'Model used by the plugin',
   'settings.model.follow': 'Follow the current session',
   'settings.model.loading': 'Loading…',
-  'settings.model.failed': 'Could not load; following the session',
-  'settings.model.empty': 'No models offered; following the session',
+  'settings.model.saved': 'Saved: {model}',
+  'settings.model.failed': 'Could not load the model list; your saved setting is still in use.',
+  'settings.model.empty': 'No models available; your saved setting is still in use.',
   'settings.reasoning': 'Thinking',
   'settings.reasoning.off': 'Off (fastest)',
   'settings.reasoning.low': 'Low',
@@ -213,10 +216,10 @@ const COVERED_DEBOUNCE_MS = 1200
   'settings.ignoreLimit.one': '1 ignore',
   'settings.ignoreLimit.two': '2 ignores',
   'settings.ignoreLimit.hint': 'Once that many suggestions are ignored in a row,\nwhole-draft rewrites pause and only tail completion remains; one acceptance restores them',
-  'settings.capture': 'Capture suggestion tails',
+  'settings.capture': 'Record suggestion snippets',
   'settings.capture.off': 'Off',
   'settings.capture.on': 'On',
-  'settings.capture.hint': 'When on, each suggestion writes one local log line: the first 60 characters\nof its tail plus the draft length and hash. The draft itself is never written. Off by default',
+  'settings.capture.hint': 'Off by default. When on, local logs record up to 60 characters of each suggestion tail,\ndraft length and hash. Draft text is not written directly, but masked tails may still contain private text',
   'settings.keys.accept': 'Accept',
   'settings.keys.dismiss': 'Dismiss',
   'settings.keys.manual': 'Manual',
@@ -240,7 +243,8 @@ const COVERED_DEBOUNCE_MS = 1200
   'usage.uncosted': 'Not priced',
       'usage.price': 'Priced',
       'usage.holidayNote': 'holidays billed as weekdays',
-      'usage.reset': 'Reset',
+      'usage.reset': 'Clear local usage stats',
+      'usage.resetHint': 'Clears calls, tokens, estimated costs and acceptances for today, lifetime and every session. This cannot be undone. Chats and provider bills are not changed.',
       'usage.loading': 'Loading…',
       'usage.failedDetail': 'Load failed: {detail}',
       'settings.unitMs': 'ms',
