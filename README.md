@@ -1,6 +1,6 @@
 # Quill · completion for the DSH composer
 
-[![English](https://img.shields.io/badge/English-0969da?style=for-the-badge)](README.md) [![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-d73a49?style=for-the-badge)](README.zh.md)
+[简体中文](README.zh.md) · [English](README.md)
 
 **Sometimes a message or prompt is only half a sentence away.** Quill is a third-party plugin for DeepSeek Harness (DSH). Pause mid-draft and see whether grey text can carry your meaning forward.
 
