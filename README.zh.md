@@ -12,7 +12,7 @@
 
 ![DSH 实机截图：在一段构建日志整理要求后补上具体报错和依赖版本。](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/composer-completion.png)
 
-[安装](#安装) · [第一次使用](#第一次使用) · [按需设置](#按需设置) · [用量与隐私](#用量与隐私) · [排查问题](#排查问题) · [详细设置](#详细设置与默认值) · [English](README.md)
+[安装](#安装) · [第一次使用](#第一次使用) · [按需设置](#按需设置) · [用量与隐私](#用量与隐私) · [排查问题](#排查问题) · [详细设置](#详细设置与默认值)
 
 ## 安装
 
@@ -117,4 +117,4 @@ npm test          # 离线单测
 npm run test:ui   # 浏览器回归
 ```
 
-浏览器测试需要模拟器依赖、Python Playwright 和 Chromium。[开发指南](docs/DEVELOPMENT.md) · [架构](docs/ARCHITECTURE.md) · [接口与流式协议](docs/PROTOCOL.md) · [English](README.md) · [MIT 许可证](LICENSE)
+浏览器测试需要模拟器依赖、Python Playwright 和 Chromium。[开发指南](docs/DEVELOPMENT.md) · [架构](docs/ARCHITECTURE.md) · [接口与流式协议](docs/PROTOCOL.md) · [MIT 许可证](LICENSE)

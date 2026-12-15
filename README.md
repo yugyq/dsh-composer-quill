@@ -12,7 +12,7 @@ Press `Tab` to add the grey text to your draft. If you do not want it, press `Es
 
 ![DSH in use: a request to sort a build log is completed with the exact errors and dependency versions to fix.](https://raw.githubusercontent.com/yugyq/dsh-composer-quill/main/docs/assets/en/composer-completion.png)
 
-[Install](#install) · [First use](#first-use) · [Settings when you need them](#settings-when-you-need-them) · [Usage and privacy](#usage-and-privacy) · [Troubleshooting](#troubleshooting) · [All settings](#all-settings-and-defaults) · [中文](README.zh.md)
+[Install](#install) · [First use](#first-use) · [Settings when you need them](#settings-when-you-need-them) · [Usage and privacy](#usage-and-privacy) · [Troubleshooting](#troubleshooting) · [All settings](#all-settings-and-defaults)
 
 ## Install
 
@@ -117,4 +117,4 @@ npm test          # Offline unit tests
 npm run test:ui   # Browser regression scenarios
 ```
 
-Browser tests require the simulator dependencies, Python Playwright, and Chromium. [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md) · [中文](README.zh.md) · [MIT license](LICENSE)
+Browser tests require the simulator dependencies, Python Playwright, and Chromium. [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md) · [MIT license](LICENSE)
