@@ -124,7 +124,7 @@ npm run test:log -- 1             # 汇总最近 1 小时的诊断日志
 PROTOCOL 的退避阶梯、client 片段数，以及 `docs/*.md` 里的链接是否还能解析；还会核对**接口**：
 文档里出现的每个 `npm run x` 必须真的是脚本、写在某条探针命令后面的每个 `--flag` 必须真被那个脚本解析、
 `config.set({ key })` 的 key 必须在 `DEFAULT_CONFIG` 里（拼错就是静默无效）、每个配置项都必须在设置面板里有控件。
-任一处与代码不符就判失败。386 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
+任一处与代码不符就判失败。387 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
 
 - **host: pure helpers** — 解析器、`transcriptOf`、`sessionDigest`、语言闸、输入清洗、缓存开关
 - **host: compose prompt / one question for both transports** — `composePlan()` 的判定；同一个草稿走 SSE 与走 JSON 时系统提示词、用户提示词、`maxTokens`、`reasoningEffort` 必须逐字相同；JSON 重试并入正在跑的流
@@ -344,10 +344,22 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 
 ## 5. 发布清单
 
-把本次变更写入 `docs/releases/UNRELEASED.md`，然后准备候选包。
+在 `docs/releases/UNRELEASED.md` 或 `--notes` 指定的文件中分别撰写英文和简体中文说明。两节都要有正文，子标题从三级开始。
+
+```markdown
+## English
+
+- Quill keeps first-person examples when you ask for a draft reply.
+
+## 简体中文
+
+- 明确要求撰写回复时，续笔会保留第一人称示例。
+```
+
+脚本将英文排在前面，自动添加语言跳转链接，只将中文正文写入 CHANGELOG。版本标题单独用于 GitHub Release。准备完成后会打印发布命令，待标签推送并确认 npm 发布成功后再执行。
 
 ```powershell
-npm run release:prepare -- 0.35.3 --dsh (Get-Command dsh).Source
+npm run release:prepare -- 0.35.8 --dsh (Get-Command dsh).Source
 ```
 
 脚本同步版本和构建标记，生成版本说明，重建客户端，检查打包图片，并把候选包安装到临时 DSH profile。验证通过后，终端会显示归档位置，待发布说明会进入对应版本的文件。验证失败时恢复脚本修改的文件。默认从当前版本升级，使用受控流式响应。省略 `--dsh` 时从 npm 脚本的 PATH 查找启动器，装有多个 DSH 时可像示例一样显式指定。可用 `--from` 指定对照版本、`--notes` 指定说明文件，或用 `--live-model` 验证真实模型。

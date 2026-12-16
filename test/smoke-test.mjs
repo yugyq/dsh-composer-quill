@@ -20,6 +20,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir as tmpdirOf } from 'node:os'
 import { tmpdir } from 'node:os'
+import { formatReleaseNotes } from '../dev/tools/release-notes.mjs'
 import { buildClient } from '../dev/tools/build-client.mjs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -157,6 +158,24 @@ function hostSources(read) {
   const files = readdirSync(new URL('../host/', import.meta.url)).filter(file => file.endsWith('.js'))
   return [read('index.js'), ...files.map(file => read('host/' + file))].join('\n')
 }
+
+check('bilingual release notes keep the title outside the body', () => {
+  const en = '### Improvements\n\n- Keep the original intent.'
+  const zh = '### 功能改进\n\n- 保留原意。'
+  const notes = formatReleaseNotes('1.2.3', '# Old title\r\n## 简体中文\r\n' + zh + '\r\n## English\r\n' + en)
+  assert.equal(notes.title, 'Quill · 续笔 1.2.3')
+  assert.equal(notes.changelog, '#' + zh)
+  assert.ok(!/^# /m.test(notes.body))
+  assert.ok(notes.body.indexOf(en) < notes.body.indexOf(zh))
+  for (const key of ['english', '简体中文']) {
+    assert.ok(notes.body.includes('](#user-content-' + key + ')'))
+    assert.ok(notes.body.includes('<a name="' + key + '"></a>'))
+  }
+  for (const invalid of ['只有中文', '## English\nHi', '## English\n### New\n## 简体中文\n中文',
+    '## English\nHi\n## 简体中文\n中文\n## English\nMore', '## English\n中文\n## 简体中文\n中文']) {
+    assert.throws(() => formatReleaseNotes('1.2.3', invalid), /English.*简体中文/)
+  }
+})
 
 check('host exports name/inject/apply', () => {
   assert.equal(host.name, 'composerQuill')

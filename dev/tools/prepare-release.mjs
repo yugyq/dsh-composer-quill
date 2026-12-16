@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { formatReleaseNotes } from './release-notes.mjs'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
@@ -46,8 +47,7 @@ function prepare() {
   }
   const notesPath = values.notes ? resolve(process.env.INIT_CWD ?? root, values.notes) : join(root, defaultNotes)
   if (!existsSync(notesPath)) throw new Error(`Add release notes in ${notesPath} or pass --notes <file>`)
-  const body = readFileSync(notesPath, 'utf8').trim().replace(/^# [^\r\n]*\r?\n/, '').trim()
-  if (!body || /^# [^\r\n]*$/.test(body)) throw new Error('The release notes need a description of the changes')
+  const release = formatReleaseNotes(target, readFileSync(notesPath, 'utf8'))
 
   const lock = JSON.parse(read('package-lock.json'))
   const prelude = read('client/prelude.js')
@@ -63,8 +63,8 @@ function prepare() {
     ['package.json', format(pkg)],
     ['package-lock.json', format(lock)],
     ['client/prelude.js', prelude.replace(buildStamp, `const BUILD = '${target}'`)],
-    ['CHANGELOG.md', `### ${target}\n\n${body}\n\n${changelog}`],
-    [notes, `# 续笔 ${target}\n\n${body}\n`],
+    ['CHANGELOG.md', `### ${target}\n\n${release.changelog}\n\n${changelog}`],
+    [notes, release.body],
   ])
   for (const file of ['ARCHITECTURE', 'DEVELOPMENT', 'PROTOCOL', 'REQUEST_STATE_MACHINE', 'REQUEST_TRIGGERS']) {
     const name = `docs/${file}.md`
@@ -98,6 +98,7 @@ function prepare() {
     throw error
   }
   console.log(`Prepared ${target}: ${archive}`)
+  console.log(`gh release create v${target} --verify-tag --title "${release.title}" --notes-file ${notes}`)
 }
 
 try {

@@ -1,10 +1,29 @@
-# 续笔 0.35.7
+[English](#user-content-english) · [简体中文](#user-content-简体中文)
 
-- README 默认语言改为英文：`README.md` 提供英文正文，中文版迁至 `README.zh.md`，两份文档均在标题下方提供语言切换。
-- npm 包的默认描述改为英文，英文插件市场详情指向 `README.md`；发布文件清单、中文文档入口、资产检查和单测同步使用新的中英文文件名。
-- 新增一套来自真实 DSH 英文界面的截图（空闲、补写、已采纳、下一句、改写、历史补齐、设置），英文 README 与新增英文图集改用它；默认市场截图切换到英文版。默认社交分享图改为英文，原中文版保留为 `social-preview.zh.png`。
-- 中英文 README 标题下方新增一行独立的「简体中文 · English」语言链接，直接切换对应语言版本；目录行与正文底部不再重复放置语言链接。
-- 在真实 DSH 界面录制中英文循环动图，演示输入草稿、停顿补写、按 Tab 采纳以及撤销恢复；两份 README 的首图换成对应语言动图，两端详情图集也加入演示。中文动图同时替换了旧的 `demo.gif`。
-- 改进中文补写。过滤部分短草稿重复拼接、助手代答及重复询问原因的建议。只要求分析时，减少擅自追加修改、提交等操作的情况。相关预览可能等候定稿。
-- 根据发布前盲测，补充检查「先别等备份好再清理」等语义反转、只要求排查时追加的「然后修改」和部分未完成的并列短语。保留明确要求撰写的回复示例，避免在已带句号的中文引语后重复加句号。
-- 首轮命中新增过滤规则时不再请求第二次补写。句子兜底也执行相同过滤。整段改写会过滤部分把简短确认改成拒绝的建议。下一句和快捷键不变。
+<a name="english"></a>
+## English
+
+### Chinese completions
+
+- When you ask for analysis only, Quill filters suggestions that add edits, commits or pushes. Some previews wait for the full response so Quill can check the wording.
+- Quill catches more cases where a suggestion reverses your intent, such as skipping a backup before cleanup. It also filters some rewrites that turn agreement into refusal.
+- Quill filters replies written in the assistant’s voice while keeping first-person examples when you ask for a draft reply. It also reduces repeated phrases, unfinished lists and extra periods after quotations.
+- If the first suggestion fails these checks, Quill skips a second request. The same checks apply to fallback sentences. Next Sentence and keyboard shortcuts are unchanged.
+
+### Documentation
+
+The README and plugin listing now default to English. Both English and Simplified Chinese guides include screenshots and animated demos of completion, Tab acceptance and undo.
+
+<a name="简体中文"></a>
+## 简体中文
+
+### 中文补写
+
+- 只要求分析时，续笔会过滤擅自追加修改、提交或推送的建议。部分预览会等回复完整后再显示，以便核对措辞。
+- 减少颠倒用户原意的补写，例如把「先备份再清理」变成「不用等备份」。整段改写也会过滤部分把同意改成拒绝的建议。
+- 减少助手代答，同时保留用户明确要求撰写的第一人称回复示例。改善重复拼接、并列短语残缺和引语后重复加句号的问题。
+- 首次补写命中这些过滤规则后，续笔会跳过第二次请求。兜底句也会经过相同检查。「下一句」功能和快捷键保持不变。
+
+### 文档更新
+
+README 和插件介绍默认显示英文。中英文指南均配有界面截图和演示动图，展示补写、按 Tab 采纳和撤销的过程。
