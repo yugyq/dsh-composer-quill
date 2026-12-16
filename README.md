@@ -61,6 +61,8 @@ Open **Settings → Quill** and choose when suggestions should appear:
 | Next message | Writes the candidate into an empty draft. Use `←` and `→` when several are offered. |
 | History completion | If your draft starts like a message you sent in this session, adds the rest of that message. |
 
+For Chinese drafts, Quill may withhold a continuation that sounds like an assistant replying, repeats a request, or adds an unrequested edit after you asked for analysis only. Quill also checks for wording that reverses a backup-first instruction and allows first-person examples when you ask for a sample reply. In those cases a preview may wait for the full reply. Some rewrites that turn a short acknowledgement into a refusal are also filtered. Review any proposed action before accepting.
+
 When **Undo** appears in the composer header, click it to revert that acceptance. It is normally available for about 8 seconds and disappears if the draft or attachments change. Undo may not fully restore multi-paragraph drafts or drafts containing file references, so check line breaks and references afterward.
 
 ## Usage and privacy

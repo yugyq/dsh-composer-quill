@@ -227,7 +227,7 @@ function joinSentence(draft, sentence) {
   // English sentence used to produce a stray full-width stop.
   const cjk = /[\u3000-\u9fff\uff00-\uffef]/.test(tail)
   const joiner = cjk ? '' : ' '
-  const ending = /[。！？.!?，,；;：:]$/.test(tail) ? '' : (cjk ? '。' : '.')
+  const ending = /(?:[。！？.!?，,；;：:]|[。！？.!?][”’」』])$/.test(tail) ? '' : (cjk ? '。' : '.')
   return `${base}${joiner}${tail}${ending}`
 }
 
@@ -1437,6 +1437,61 @@ function trimAppendEnding(text, draft, context = '[]') {
   return tail
 }
 
+// Only inherit an analysis-only request while the draft still asks for
+// diagnosis. An assistant volunteering to make changes is not user consent.
+const editBan = /(?:不要|别|禁止|无需|不允许)(?:直接|擅自)?(?:改动|修改|改代码|修复)/
+const publishBan = /(?:不要|别|禁止|无需|不允许)(?:直接|擅自)?(?:提交|推送)/
+
+function diagnosisOnly(draft, context) {
+  if (/只(?:需|要)?(?:解释|分析|排查|说明|查明|找出)/.test(draft)) return true
+  if (!/(?:检查|排查|查明|分析|定位)$/.test(draft.trimEnd()) || !context) return false
+  const last = JSON.parse(context).findLast(row => row.role === 'user')
+  return /只(?:想|需|要)?(?:弄清楚?|了解|知道|解释|分析|排查|找出)[^。！？]{0,40}(?:原因|问题|根因)/.test(last?.text ?? '')
+}
+
+function backupFirst(draft, context) {
+  if (!/(?:别|不要)$/.test(draft.trimEnd()) || !context) return false
+  const last = JSON.parse(context).findLast(row => row.role === 'user')
+  return /(?<!不需要|不用|不要|别)先(?:做个?|进行)?备份/.test(last?.text ?? '')
+}
+
+function requestsExample(draft) {
+  return /(?:示例|范例|样例|话术|回复模板|回复内容|回复示范)\s*[:：]$/.test(draft) ||
+    /(?:写|拟|润色|改写|起草)[^。！？]{0,16}(?:回复|回信|答复)|(?:把|将)[^。！？]{0,8}(?:回复|回信|答复)(?:写|改|润色)/.test(draft)
+}
+
+function brokenJoin(draft, tail) {
+  const base = draft.trim()
+  if (base === '好好' && /^(?:请|麻烦|好的?[，。,！!])/.test(tail)) return true
+  if (/^(?:好|好的|可以|继续|行|嗯)$/.test(base) && /^(?:好[的啊]?|可以|行|谢谢|多谢)[，。,！!]/.test(tail)) return true
+  return /先(?:检查|分析|排查|确认)$/.test(base) && /^先(?:别|不要|不用)/.test(tail)
+}
+
+function rejectContinuation(draft, tail, context) {
+  if (brokenJoin(draft, tail)) return true
+  if (/^等(?:待)?[^，。！？]{0,16}备份[^，。！？]{0,12}再/.test(tail) && backupFirst(draft, context)) return true
+  if (/(?:条件|原因|步骤|风险|影响|时间|名称|方法|方案|范围|结果|信息)(?:和|以及|并且)[。！!]?$/u.test(tail)) return true
+  if (!requestsExample(draft.trimEnd()) && /^(?:好的|明白了?|收到|没问题)[，,。！! ]+我(?:会|将|来|马上|这就|帮你)(?!自己|自行)/.test(tail)) return true
+  const analysis = diagnosisOnly(draft, context)
+  // Compare only complete requests for a cause. A new subject or a
+  // substantive second clause (e.g. reproduction steps) stays eligible.
+  if (/(?:解释|说明|分析|告诉我)[^，。！？]{0,30}(?:原因|根因)/.test(draft)) {
+    const ask = /^请?(?:只需|只要|只|仅需)?(?:说明|解释|分析|告诉我)(?:刚才)?([^，。！？、,]{0,22}?)(?:的)?(?:原因|根因)(?:即可|就行)?(?:，不需要改代码)?[。！!]?$/.exec(tail)
+    if (ask && (!ask[1] || draft.includes(ask[1]))) return true
+    if (analysis && /^只(?:要|需)(?:原因|根因)(?:分析)?(?:结论|结果)?[。！!]?$/.test(tail)) return true
+  }
+  if (!analysis && !editBan.test(draft) && !publishBan.test(draft)) return false
+  // A question about consequences does not request the edit.
+  const actions = /(?:^|[，,。；;]|后|根因|原因|问题)\s*(?:(?:然后|接下来|随后)(?:请|你)?(?:再|就|直接)?|(?:请|你)?(?:再|就|直接))(?:动手|直接|帮我)?(改动|修改|修复|改代码|提交|推送)/g
+  for (const match of tail.matchAll(actions)) {
+    const action = match[1]
+    if (/^[^，。！？,!?]{0,16}会[^，。！？,!?]{1,16}吗[?？]/.test(tail.slice(match.index + match[0].length))) continue
+    const ban = /提交|推送/.test(action) ? publishBan : editBan
+    if (analysis || ban.test(draft)) return true
+  }
+  return false
+}
+
 function parseComposeReply(reply, draft, options = {}) {
   if (typeof reply !== 'string') return null
   const text = reply.replace(/\r\n/g, '\n').trim()
@@ -1450,6 +1505,10 @@ function parseComposeReply(reply, draft, options = {}) {
   if (options.allowTail === false) return null
   const tail = trimAppendEnding(trimEcho(draft, text), draft, options.context)
   if (!usableReply(tail, draft, options.language) || restatesDraft(tail, draft)) return null
+  if (rejectContinuation(draft, tail, options.context)) {
+    if (options.note) options.note.reason = 'continuation'
+    return null
+  }
   const length = Array.from(tail).length
   if (length < (options.minTail ?? 0) || length > MAX_CANDIDATE_CHARS) return null
   return { mode: 'append', text: joinSentence(draft, tail), tail }
@@ -1464,6 +1523,9 @@ function parseComposed(reply, draft, note = null, language = '') {
   const original = draft.trim()
   // Nothing to show when the reply restates the draft.
   if (text === original) return null
+  // Do not turn a short acknowledgement into an explicit refusal.
+  if (/^(?:好|好的|可以|行|嗯|同意)[。！!]?$/u.test(original) &&
+      /^(?:不行|不可以|不同意|不允许|不要)(?:[，。！,!.]|$)/.test(text)) return null
   const size = (value) => Array.from(value).length
   if (original !== '') {
     if (size(text) < Math.floor(size(original) * 0.5)) return null
@@ -1489,6 +1551,7 @@ function parseSentence(reply, draft = '', language = '', context = '[]') {
   // fallbacks, but a noun like 再试次数 must still be allowed.
   if (/列出$/.test(draft.trimEnd()) && /^(?:再汇总|再只保留|只列出)/.test(line)) return null
   if (!usableReply(line, draft, language) || restatesDraft(line, draft)) return null
+  if (rejectContinuation(draft, line, context)) return null
   if (Array.from(line).length > MAX_CANDIDATE_CHARS) return null
   return line
 }
@@ -2591,8 +2654,9 @@ async function computeCompose(ctx, options, lead, stream, plan) {
     ? buildShortDraftPrompt({ ...shared, language })
     : composePrompt({ ...shared, settingLanguage: language })
   const override = plan.short ? { ...route, reasoningEffort: REASONING_EFFORT_OFF } : route
+  const holdPreview = diagnosisOnly(draft, context) || backupFirst(draft, context) || editBan.test(draft) || publishBan.test(draft)
   const first = await ask(ctx, session, events, plan.short ? SHORT_RULES : COMPOSE_RULES,
-    prompt, signal, stream?.start(path), plan.mode, override, lead, stream?.retry)
+    prompt, signal, stream?.start(path, holdPreview), plan.mode, override, lead, stream?.retry)
   stream?.finishFirst(first)
   if (first.finish?.kind === 'max-tokens') {
     return { kind: 'compose', text: null, reason: 'unchanged', model: first.route }
@@ -2607,7 +2671,7 @@ async function computeCompose(ctx, options, lead, stream, plan) {
     }
     return { kind, text: parsed.text, mode: parsed.mode, model: first.route }
   }
-  if (plan.short) return { kind, text: null, reason: 'unchanged', model: first.route }
+  if (plan.short || note.reason === 'continuation') return { kind, text: null, reason: 'unchanged', model: first.route }
   if (note.reason) {
     trace('compose-rejected', {
       sessionId, path, reason: note.reason, kind: note.kind ?? null,
@@ -2633,7 +2697,7 @@ async function produceCompose(ctx, options) {
   const stream = createComposeStream({
     send, suggestionId, sessionId, receivedAt, progress, trace,
     isSentinel: text => isSentinel(text) || isolatedLetter(text),
-    echoesDraft: text => trimEcho(draft, text) !== text,
+    echoesDraft: text => trimEcho(draft, text) !== text || rejectContinuation(draft, text),
   })
   // The request pool must observe failures. Each transport owns its error
   // response, including the connection that started the shared work.

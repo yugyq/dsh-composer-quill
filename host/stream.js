@@ -36,13 +36,14 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
     head = ''
   }
 
-  function start(branch) {
+  function start(branch, holdPreview = false) {
     path = branch
     const startedAt = Date.now()
     let logged = false
     if (progress) progress.path = path
     return delta => {
       if (!delta) return
+      if (holdPreview) waitForFinal = true
       if (!logged) {
         logged = true
         trace('first-delta', {

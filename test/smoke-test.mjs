@@ -281,6 +281,8 @@ check('user-provided limits, quoted text and substantive gratitude survive', () 
 
 check('joinSentence glues a sentence the way a person would', () => {
   const { joinSentence } = host.__test
+  assert.equal(joinSentence('请给出示例：', '“我确认，信息无误。”'), '请给出示例：“我确认，信息无误。”')
+  assert.equal(joinSentence('请解释', '“重试”'), '请解释“重试”。')
   assert.equal(joinSentence('帮我看下这个报错。', '请把行号贴上。'), '帮我看下这个报错。请把行号贴上。')
   assert.equal(joinSentence('帮我看下这个报错', '请把行号贴上'), '帮我看下这个报错请把行号贴上。')
   assert.equal(joinSentence('Explain the trace', 'and cite the lines'), 'Explain the trace and cite the lines.')
@@ -4975,6 +4977,108 @@ group('host: stream telemetry')
     assert.equal(host.__test.parseSentence(JSON.stringify({ sentence: inner })), null)
   })
   const qualityReply = text => host.__test.parseComposeReply(text, qualityDraft, { language: 'zh' })
+  await checkAsync('quality: diagnosis-only continuations cannot leak in a preview or trigger another call', async () => {
+    for (const fallback of [false, true]) {
+      let calls = 0
+      const ctx = mkCtx(async function* () {
+        if (++calls === 1 && fallback) yield { type: 'text-delta', text: 'SKIP:' }
+        else {
+          yield { type: 'text-delta', text: '逐行核实日志，定位这次失败的原因' }
+          yield { type: 'text-delta', text: '后再动手修改配置。' }
+        }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })
+      const res = mkRes()
+      await composeStream(ctx, { sessionId: 'diagnosis-only-' + fallback, draft: '请只分析问题，不要修改文件。', locale: 'zh-CN' }, res, new AbortController().signal)
+      assert.ok(!res.frames().includes('逐行核实'), res.frames())
+      assert.ok(!res.frames().includes('动手修改'), res.frames())
+      assert.equal(calls, fallback ? 2 : 1)
+    }
+  })
+
+  check('quality: preserve Chinese intent at the draft boundary', () => {
+    const analysis = '我只想了解这次传输失败的原因。'
+    const backup = '我想先备份数据库。'
+    const edit = '传输失败的原因，然后修改重试次数。'
+    const reply = '收到，我会尽快跟进这个问题。'
+    const misses = []
+    for (const [draft, tail, user, accept] of [
+      ['先别', '等备份好再清理。', backup, false],
+      ['先不要', '等备份完成后再删除旧数据。', backup, false],
+      ['先别', '删，等我备份完再说。', backup, true],
+      ['先别', '等我，直接开会吧。', '', true],
+      ['请先排查', edit, analysis, false],
+      ['请先排查', edit, '我同意修复本地重试逻辑。', true],
+      ['请先排查', '失败原因，然后我会自己修改。', analysis, true],
+      ['请先排查', '失败原因，然后说明修改的影响。', analysis, true],
+      ['请只分析原因。', '接下来修改配置并提交。', '', false],
+      ['帮我把回复写得诚恳一些：', reply, '', true],
+      ['请列出示例：', '好的，我会及时反馈。', '', true],
+      ['帮我排查问题：', reply, '', false],
+      ['请检查回复写入失败的原因：', reply, '', false],
+      ['请只分析原因。', '然后修改记录会丢失吗？', '', true],
+      ['列出迁移风险，按严重程度排序，', '每条写清楚触发条件和', '', false],
+      ['请计算', '这些数的和。', '', true],
+    ]) {
+      const context = JSON.stringify([{ role: 'user', text: user }])
+      if (!!host.__test.parseComposeReply(tail, draft, { context }) !== accept) misses.push('main ' + tail)
+      if (!!host.__test.parseSentence(tail, draft, 'zh', context) !== accept) misses.push('fallback ' + tail)
+    }
+    assert.deepEqual(misses, [])
+  })
+
+  check('quality: reject role switches, repeated intent and broken Chinese joins in both paths', () => {
+    const reason = '请只解释失败原因，不要改动文件，也不要提交代码。'
+    const context = JSON.stringify([{ role: 'user', text: '我只想弄清楚这个问题的原因。' },
+      { role: 'assistant', text: '我来修复并推送。' }])
+    const forbidden = [
+      ['继续', '好的，那你接着看状态管理吧。'],
+      ['好', '好，我现在开始备份。'],
+      ['可以', '谢谢，麻烦你了。'],
+      ['请先检查', '先别急着改代码，看看是不是配置的问题。'],
+      ['请先检查', '日志，找出报错的根因再动手修改。', context],
+      [reason, '只需说明失败原因即可。'],
+      [reason, '明白，我会说明失败原因，不改动文件也不提交代码。'],
+      ['先不要改动文件。', '然后直接修改配置。'],
+      ['先不要提交。', '然后直接修改配置，再提交。'],
+    ]
+    const misses = []
+    for (const [draft, text, history] of forbidden) {
+      if (host.__test.parseComposeReply(text, draft, { context: history })) misses.push('main ' + text)
+      if (host.__test.parseSentence(text, draft, 'zh', history)) misses.push('fallback ' + text)
+    }
+    assert.deepEqual(misses, [])
+  })
+  check('quality: preserve assent and reject redundant diagnostic follow-ups', () => {
+    const { parseComposeReply, parseSentence } = host.__test
+    assert.equal(parseComposeReply('REWRITE: 不行，先给我看差异。', '嗯'), null)
+    assert.equal(parseComposeReply('REWRITE: 好的，先检查。', '好')?.mode, 'full')
+    for (const [draft, tail] of [
+      ['好好', '请逐行核对。'], ['好好', '好的，那就麻烦你检查。'],
+      ['只分析错误原因，不要提交。', '请只说明原因，不需要改代码。'],
+      ['只分析错误原因，不要提交。', '只要原因分析结论。'],
+      ['请只说明中断原因，不要修改脚本。', '请说明刚才中断的原因。'],
+    ]) {
+      assert.equal(parseComposeReply(tail, draft), null, tail)
+      assert.equal(parseSentence(tail, draft), null, tail)
+    }
+    assert.ok(parseComposeReply('请说明网络故障的原因。', '只分析中断原因。'))
+    assert.ok(parseComposeReply('检查服务器。', '好好'))
+  })
+
+  check('quality: retain legitimate repetitions, user plans and new details', () => {
+    for (const [draft, text] of [
+      ['不要提交。', '然后直接修改配置。'], ['可以。', '明白，我会自己修改。'],
+      ['好', '好检查一下配置。'], ['可以', '先看看日志。'], ['继续', '排查刷新逻辑。'],
+      ['请先检查', '日志，找出原因后再修改。'], ['先不要改动文件。', '我会自己修改。'],
+      ['只解释失败原因。', '请注明对应的日志行号。'], ['请先检查', '日志，不要直接修改。'],
+      ['请只解释失败原因。', '请说明失败原因及复现步骤。'],
+    ]) {
+      const context = JSON.stringify([{ role: 'assistant', text: '我只想了解原因。' }])
+      assert.ok(host.__test.parseComposeReply(text, draft, { context }), text)
+      assert.ok(host.__test.parseSentence(text, draft, 'zh', context), text)
+    }
+  })
   check('quality: malformed envelopes and arrays cannot become a rewrite', () => {
     for (const raw of ['{"foo":"这里没有正确的字段，请给出解决方案"}', '["这里不是一条有效的整段改写"]',
       '{"text":"这是被截断的补写，没有收尾', '{"text":"这是一个合法字段，外面还有不合法的内容"} extra',
