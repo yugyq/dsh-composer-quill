@@ -227,14 +227,11 @@
       return `${value.length.toString(36)}.${hash.toString(36)}`
     }
 
-    /**
-     * The id a suggestion restored from the local cache carries. It never reached
-     * the Host, so the Host never gave it one; a local id keeps a later accept or
-     * dismissal pairable while staying outside the Host's `<draftHash>-<seq>`
-     * namespace (which always starts with a digit).
-     */
-    function restoredSuggestionId(draft, seq) {
-      return `restored-${draftHash(draft)}-${seq}`
+    // Opaque per-impression nonce also separates tabs and remounts.
+    function restoredSuggestionId(_draft, seq) {
+      const nonce = globalThis.crypto?.randomUUID?.().replaceAll('-', '').slice(0, 24)
+        ?? Math.random().toString(36).slice(2) + Date.now().toString(36)
+      return `restored-v2-${nonce}-${seq}`
     }
 
     function suggestionKey(sessionId, kind, draft, epoch = 0, attachmentKey = '') {

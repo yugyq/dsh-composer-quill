@@ -15,7 +15,8 @@ import {
 import { createComposeStream, replayCompose, sseWriter } from './host/stream.js'
 import { ABORTED, cancelled, createRequestPool, withAbort } from './host/requests.js'
 import { createSuggestionCache, CACHE_CAPACITY, CACHE_TTL_MS, NEGATIVE_TTL_MS, fresh } from './host/cache.js'
-import { randomBytes } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
 import { appendFile, open as openAsync, readFile as readFileAsync, rename as renameAsync } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -500,22 +501,22 @@ let suggestionSeq = 0
  * candidate all write the same pair, and the accept line reports the draft as it
  * is at the moment Tab is pressed, not the one the request was made for.
  */
-function nextSuggestionId(draft) {
+function nextSuggestionId(_draft) {
   suggestionSeq += 1
-  return `${draftFingerprint(draft)}-${suggestionRun}${suggestionSeq.toString(36)}`
+  return `q-${suggestionRun}-${suggestionSeq.toString(36)}`
 }
 
 function captureSuggestion(enabled, { path, mode, draft, text, sessionId, verbs = null, progress = null, id = null }) {
-  if (enabled !== true) return
   const body = typeof text === 'string' ? text : ''
   if (body.trim() === '') return
+  if (progress) progress.captured = true
+  if (enabled !== true) {
+    trace('produced', { sessionId, id, path, mode })
+    return
+  }
   const draftText = String(draft ?? '')
   const tail = body.toLowerCase().startsWith(draftText.toLowerCase()) ? body.slice(draftText.length) : body
   const clean = tail.replace(/\s+/g, ' ').trim()
-  // The negative rows need to know whether this request produced anything, and the
-  // caller is the only place that sees both. Set before the trace so a throw in the
-  // logger cannot make a captured suggestion look like a miss.
-  if (progress !== null && typeof progress === 'object') progress.captured = true
   trace('capture', {
     id,
     sessionId: clampSessionId(sessionId),
@@ -530,15 +531,22 @@ function captureSuggestion(enabled, { path, mode, draft, text, sessionId, verbs 
   })
 }
 
+const requestTrace = new AsyncLocalStorage()
+
 function trace(event, data) {
   try {
     // Provider errors can echo the prompt verbatim. Keep the event and status only.
     const { message: _message, ...fields } = data ?? {}
-    const line = `${JSON.stringify({ at: new Date().toISOString(), event, ...fields })}\n`
+    const context = requestTrace.getStore()
+    const probe = context?.probe || isProbeSession(data?.sessionId)
+    const metric = event === 'produced' || (event === 'no-suggestion' && !fields.draftHash)
+    const interaction = event === 'beacon' && ['shown', 'ignored', 'undone'].includes(data?.stage)
+    if (metric || interaction) delete fields.sessionId
+    const line = `${JSON.stringify({ at: new Date().toISOString(), event, build: PLUGIN_BUILD, requestId: context?.id, ...fields })}\n`
     // A probe's lines go to their own file. Mixed into the user's log they made every
     // real distribution unusable: one afternoon of load testing outweighed a day of
     // actual typing, and there was no way to tell the two apart afterwards.
-    const name = isProbeSession(data?.sessionId) ? 'composer-quill-probe.log' : 'composer-quill.log'
+    const name = probe ? 'composer-quill-probe.log' : 'composer-quill.log'
     const file = join(stateDirectory(), name)
     traceCount += 1
     // Checking the size on every line would be a syscall per request.
@@ -1705,6 +1713,7 @@ function emptyLedger() {
     // Per session, so the panel can answer "did anyone take the suggestions" without
     // reading the log. Filled from now on: nothing before this existed can be recovered.
     sessions: {},
+    recentAdoptions: [],
     // Accepts with no session id: counted so they are visible, never folded into a
     // session that did not earn them.
     adoptedUnknown: 0,
@@ -1712,7 +1721,7 @@ function emptyLedger() {
 }
 
 // Pending contains only increments that have not been committed to disk.
-const usageLedger = { file: null, data: emptyLedger(), pending: [], session: new Map(), dirty: false }
+const usageLedger = { file: null, data: emptyLedger(), pending: [], dirty: false }
 let ledgerQueue = Promise.resolve()
 function queueLedger(operation) {
   const result = ledgerQueue.then(operation)
@@ -1775,11 +1784,17 @@ function ledgerCandidates() {
 }
 
 /** Keep whichever bucket is ahead; these are snapshots of one cumulative counter. */
+// Bound retry protection independently of the number of sessions.
+function adoptionWindow(a, b) {
+  const ids = [a, b].flatMap(data => Array.isArray(data.recentAdoptions) ? data.recentAdoptions : [])
+  return [...new Set(ids)].slice(-512)
+}
+
 function mergeLedgerData(a, b) {
   const bigger = (left, right) => (left === undefined ? right : right === undefined ? left : Math.max(left, right))
   const mergeBucket = (left = {}, right = {}) => {
     const out = { ...emptyUsage(), ...left }
-    for (const key of Object.keys(emptyUsage())) out[key] = bigger(left[key], right[key])
+    for (const key of Object.keys(emptyUsage())) out[key] = bigger(left[key], right[key]) ?? 0
     return out
   }
   const mergeMap = (left = {}, right = {}) => {
@@ -1796,6 +1811,7 @@ function mergeLedgerData(a, b) {
     for (const [key, row] of Object.entries(right ?? {})) {
       const seen = out[key] ?? { calls: 0, adopted: 0, lastAt: 0 }
       out[key] = {
+        ...(seen.usage || row?.usage ? { usage: mergeBucket(seen.usage, row?.usage) } : {}),
         calls: bigger(seen.calls, row?.calls),
         adopted: bigger(seen.adopted, row?.adopted),
         lastAt: bigger(seen.lastAt, row?.lastAt),
@@ -1809,6 +1825,7 @@ function mergeLedgerData(a, b) {
     byMode: mergeMap(a.byMode, b.byMode),
     byModel: mergeMap(a.byModel, b.byModel),
     days: mergeMap(a.days, b.days),
+    recentAdoptions: adoptionWindow(a, b),
     sessions: mergeSessions(a.sessions, b.sessions),
     adoptedUnknown: bigger(Number(a.adoptedUnknown ?? 0), Number(b.adoptedUnknown ?? 0)),
   }
@@ -1836,6 +1853,7 @@ function addLedgerData(a, b) {
     for (const [key, row] of Object.entries(right ?? {})) {
       const seen = out[key] ?? { calls: 0, adopted: 0, lastAt: 0 }
       out[key] = {
+        ...(seen.usage || row?.usage ? { usage: addBucket(seen.usage, row?.usage) } : {}),
         calls: Number(seen.calls ?? 0) + Number(row?.calls ?? 0),
         adopted: Number(seen.adopted ?? 0) + Number(row?.adopted ?? 0),
         lastAt: Math.max(Number(seen.lastAt ?? 0), Number(row?.lastAt ?? 0)),
@@ -1847,6 +1865,7 @@ function addLedgerData(a, b) {
     version: USAGE_VERSION,
     lifetime: addBucket(a.lifetime, b.lifetime),
     byMode: addMap(a.byMode, b.byMode),
+    recentAdoptions: adoptionWindow(a, b),
     sessions: addSessions(a.sessions, b.sessions),
     adoptedUnknown: Number(a.adoptedUnknown ?? 0) + Number(b.adoptedUnknown ?? 0),
     byModel: addMap(a.byModel, b.byModel),
@@ -1947,8 +1966,13 @@ function trimSessions(sessions, keep) {
 }
 
 /** One entry per session, keyed by the id the Host already logs. */
+function sessionKey(id) {
+  if (id.length <= SESSION_ID_MAX && !Object.hasOwn(Object.prototype, id)) return id
+  return 'long-' + createHash('sha256').update(id).digest('hex').slice(0, 32)
+}
+
 function sessionEntry(ledger, sessionId) {
-  const key = String(sessionId).slice(0, SESSION_ID_MAX)
+  const key = sessionKey(sessionId)
   const sessions = (ledger.sessions ??= {})
   const entry = (sessions[key] ??= { calls: 0, adopted: 0, lastAt: 0 })
   trimSessions(sessions, key)
@@ -1956,8 +1980,9 @@ function sessionEntry(ledger, sessionId) {
 }
 
 /** A call belongs to its session: the panel shows adoption against this denominator. */
-function noteSessionCall(ledger, sessionId, when) {
+function noteSessionCall(ledger, { sessionId, when, usage, costMicro }) {
   const entry = sessionEntry(ledger, sessionId)
+  addToBucket(entry.usage ??= emptyUsage(), usage, costMicro)
   entry.calls = Number(entry.calls ?? 0) + 1
   entry.lastAt = Math.max(Number(entry.lastAt ?? 0), Number(when ?? Date.now()))
 }
@@ -1967,10 +1992,13 @@ function noteSessionCall(ledger, sessionId, when) {
  * one. Folding those into whatever session happens to be around would inflate a number
  * that is supposed to describe a real conversation.
  */
-function noteAdoption(sessionId, at) {
+function noteAdoption(sessionId, at, id = '') {
+  if (isProbeSession(sessionId)) return
+  // Older clients reused restored IDs on reload. Deduplicate only opaque IDs.
+  const key = typeof id === 'string' && /^(?:q-|restored-v2-)[a-z0-9-]{1,36}$/i.test(id) ? id : ''
   const when = Number(at ?? Date.now())
   const target = typeof sessionId === 'string' && sessionId !== '' ? sessionId : null
-  appendUsageChange({ kind: 'adoption', sessionId: target, when })
+  appendUsageChange({ kind: 'adoption', sessionId: target, when, id: key })
   usageLedger.dirty = true
   scheduleUsageFlush()
 }
@@ -2012,11 +2040,6 @@ function noteUsage({ mode, model, usage, sessionId, at } = {}) {
     const usd = usage === null || typeof usage !== 'object' ? 0 : estimateCost({ model, usage, at: when })
     const costMicro = usd === null ? null : usd * 1_000_000
     appendUsageChange({ kind: 'call', key, name: String(model ?? 'unknown'), usage, costMicro, when, sessionId })
-    if (typeof sessionId === 'string' && sessionId !== '') {
-      const entry = usageLedger.session.get(sessionId) ?? emptyUsage()
-      addToBucket(entry, usage)
-      usageLedger.session.set(sessionId, entry)
-    }
     usageLedger.dirty = true
     scheduleUsageFlush()
     return true
@@ -2031,8 +2054,15 @@ function applyUsageChange(ledger, change) {
   const { sessionId, when } = change
   if (change.kind === 'call') {
     recordCall(ledger, change)
-    if (typeof sessionId === 'string' && sessionId !== '') noteSessionCall(ledger, sessionId, when)
-  } else if (sessionId === null) {
+    if (typeof sessionId === 'string' && sessionId !== '') noteSessionCall(ledger, change)
+    return
+  }
+  if (change.id) {
+    if (ledger.recentAdoptions.includes(change.id)) return
+    ledger.recentAdoptions.push(change.id)
+    if (ledger.recentAdoptions.length > 512) ledger.recentAdoptions.shift()
+  }
+  if (sessionId === null) {
     ledger.adoptedUnknown += 1
   } else {
     const entry = sessionEntry(ledger, sessionId)
@@ -2181,15 +2211,6 @@ function flushUsage(options = {}) {
           pruneDays(next, Date.now())
           await writeLedger(target, next)
           usageLedger.data = applyPending(next, usageLedger.pending, next.resetAt)
-          if (options.clear) {
-            usageLedger.session.clear()
-            for (const change of usageLedger.pending) {
-              if (change.kind !== 'call' || !change.sessionId || change.recordedAt < next.resetAt) continue
-              const entry = usageLedger.session.get(change.sessionId) ?? emptyUsage()
-              addToBucket(entry, change.usage)
-              usageLedger.session.set(change.sessionId, entry)
-            }
-          }
           return true
         } catch (error) {
           usageLedger.pending = pending.concat(usageLedger.pending)
@@ -2223,7 +2244,11 @@ function loadUsage() {
 
 function usageSnapshot({ sessionId } = {}) {
   const today = usageLedger.data.days[dayKey(Date.now())] ?? emptyUsage()
-  const session = typeof sessionId === 'string' ? usageLedger.session.get(sessionId) ?? emptyUsage() : emptyUsage()
+  const row = sessionId ? usageLedger.data.sessions[sessionKey(sessionId)] : null
+  const session = { ...emptyUsage(), ...row?.usage }
+  // Old rows have a call count but no token or cost breakdown.
+  session.missing = Math.max(0, (row?.calls ?? 0) - session.calls)
+  session.calls += session.missing
   return {
     lifetime: { ...usageLedger.data.lifetime },
     byMode: usageLedger.data.byMode,
@@ -2242,7 +2267,6 @@ function usageSnapshot({ sessionId } = {}) {
 function resetUsage() {
   usageLedger.pending = []
   usageLedger.data = emptyLedger()
-  usageLedger.session.clear()
   usageLedger.dirty = true
   return true
 }
@@ -2355,8 +2379,9 @@ async function ask(ctx, session, events, system, prompt, signal, onDelta, mode =
       noteUsage({ mode, model: route?.model, usage, sessionId: callSessionId, at: startedAt })
       // One line per call: the ledger sums, this says whether the model spent anything
       // on reasoning. Reasoning tokens are billed as output, which is the expensive side.
-      trace('usage-call', {
-        mode,
+      if (!isProbeSession(callSessionId)) trace('usage-call', {
+        mode, hasUsage: usage != null,
+        cacheWrite: Number(usage?.cacheWriteTokens) || 0,
         model: route?.model ?? null,
         input: Number(usage?.inputTokens) || 0,
         output: Number(usage?.outputTokens) || 0,
@@ -2525,7 +2550,7 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
     if (event === 'final') {
       if (payload.cached) {
         payload = { ...payload, id: suggestionId }
-        captureSuggestion(capture, { sessionId, path: 'cache', mode: payload.mode, draft: cleanDraftForRow, text: payload.text, verbs: assistantVerbs(seenEvents), progress, id: suggestionId })
+        captureSuggestion(capture, { sessionId, path: 'cache', mode: payload.mode, draft: cleanDraftForRow, text: payload.text, verbs: capture ? assistantVerbs(seenEvents) : null, progress, id: suggestionId })
       }
       payload = { ...payload, text: untouchedPrefix + payload.text }
     }
@@ -2605,7 +2630,9 @@ async function composeStream(ctx, { sessionId, draft, locale, forced, epoch = 0,
     clearTimeout(watchdog)
     // A miss is half the measurement: without it the adoption rate has no denominator
     // and a week of capture only ever counts the suggestions that did show up.
-    if (capture === true && progress.captured !== true) {
+    if (progress.captured !== true && !capture) {
+      trace('no-suggestion', { path: progress.path, status, sessionId })
+    } else if (progress.captured !== true) {
       trace('no-suggestion', {
         sessionId: clampSessionId(sessionId),
         build: PLUGIN_BUILD,
@@ -2706,7 +2733,7 @@ async function produceCompose(ctx, options) {
     const path = result.fallback ?? stream.path
     captureSuggestion(options.capture === true, {
       sessionId, path, mode: result.mode ?? 'append', draft, text: result.text,
-      verbs: assistantVerbs(options.events), progress, id: suggestionId,
+      verbs: options.capture ? assistantVerbs(options.events) : null, progress, id: suggestionId,
     })
   }
   stream.finish(result)
@@ -3003,6 +3030,8 @@ async function handlePredict(ctx, token, req, res) {
   try {
     const body = await readJson(req, controller.signal)
     const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
+    const context = requestTrace.getStore()
+    if (context) context.probe = isProbeSession(sessionId)
     if (sessionId === '') {
       respond(res, 400, { error: { code: 'invalid-request', message: 'sessionId is required' } })
       return
@@ -3058,7 +3087,9 @@ async function handlePredict(ctx, token, req, res) {
     const count = Array.isArray(result.candidates) ? result.candidates.length
       : typeof result.text === 'string' ? 1 : 0
     trace('result', { sessionId, kind: result.kind, count, reason: result.reason ?? null, fallback: result.fallback ?? null })
-    if (body.capture === true && count === 0) {
+    if (body.capture !== true && count === 0) {
+      trace('no-suggestion', { sessionId, path: 'json', status: result.reason ?? 'empty' })
+    } else if (count === 0) {
       trace('no-suggestion', {
         sessionId: clampSessionId(sessionId),
         build: PLUGIN_BUILD,
@@ -3074,7 +3105,9 @@ async function handlePredict(ctx, token, req, res) {
     // The id belongs to this showing, not to the cached value: the same draft asked
     // twice is two rows to pair up, so it is minted at the transport, after the cache.
     const showing = count > 0 ? { ...result, id: nextSuggestionId(draft) } : result
-    if (showing.id && body.capture === true) {
+    if (showing.id && body.capture !== true) {
+      trace('produced', { sessionId, id: showing.id, path: 'json', mode: result.mode ?? result.kind })
+    } else if (showing.id) {
       const windowDraft = result.kind === 'compose' ? tailOfDraft(draft) : ''
       const text = result.kind === 'compose' ? result.text.slice(draft.length - windowDraft.length) : result.candidates[0]
       captureSuggestion(true, { sessionId, id: showing.id, path: 'json', mode: result.mode ?? result.kind, draft: windowDraft, text })
@@ -3248,6 +3281,7 @@ async function handleUsage(token, req, res, diagnostics) {
       }
     }
     const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
+    await loadUsage()
     respond(res, 200, usageSnapshot({ sessionId }))
   } catch (error) {
     // A malformed body is the caller's fault, not a server failure: this catch used to
@@ -3345,7 +3379,7 @@ async function handleBeacon(token, req, res) {
     })
     // The panel's adoption number lives in the ledger, not in the log: a metric you can
     // only get by grepping an 8 MB file is a metric nobody looks at.
-    if (body?.event === 'adopted') noteAdoption(body?.sessionId, Date.now())
+    if (body?.event === 'adopted') noteAdoption(body?.sessionId, Date.now(), body?.id)
     respond(res, 200, { ok: true })
   } catch (error) {
       const aborted = error?.[ABORTED] === true
@@ -3413,7 +3447,8 @@ export function apply(ctx) {
     scope.effect(() => scope.webServer.register({
       kind: 'exact',
       path: ROUTE_PATH,
-      handler: (req, res) => handlePredict(ctx, token, req, res),
+      handler: (req, res) => requestTrace.run({ id: randomBytes(12).toString('hex'), probe: false },
+        () => handlePredict(ctx, token, req, res)),
     }), 'composer-quill: prediction route')
     scope.effect(() => scope.webServer.register({
       kind: 'exact',

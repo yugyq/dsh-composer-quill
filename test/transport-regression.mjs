@@ -51,7 +51,7 @@ ctx.inject = (names, setup) => {
 }
 apply(ctx)
 
-async function jsonRequest(draft) {
+async function jsonRequest(draft, capture = true) {
   const req = Object.assign(new EventEmitter(), {
     method: 'POST',
     socket: { remoteAddress: '127.0.0.1' },
@@ -66,7 +66,7 @@ async function jsonRequest(draft) {
     end(text) { this.payload = JSON.parse(text); this.writableEnded = true },
   })
   const handled = routes.get('/composer-quill/predict')(req, res)
-  req.emit('data', Buffer.from(JSON.stringify({ ...options, language: 'zh', draft })))
+  req.emit('data', Buffer.from(JSON.stringify({ ...options, language: 'zh', draft, capture })))
   req.emit('end')
   await handled
   assert.equal(res.statusCode, 200)
@@ -107,6 +107,17 @@ try {
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   assert.deepEqual(captures.map(row => row.id).sort(), [live.id, replay.id, json.id, rewritten.find(f => f.event === 'final').id].sort())
+  const privateReply = await jsonRequest(secondDraft, false)
+  let produced
+  for (let attempt = 0; attempt < 100 && !produced; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    produced = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse)
+      .find(row => row.event === 'produced' && row.id === privateReply.id)
+  }
+  assert.ok(produced?.requestId)
+  assert.equal(produced.build, host.PLUGIN_BUILD)
+  for (const field of ['draftHash', 'tail', 'verbs', 'sessionId']) assert.ok(!(field in produced))
+  assert.ok(!produced.id.includes(host.draftFingerprint(secondDraft)))
   const recent = { at: new Date().toISOString(), event: 'capture', id: 'recent', build: '0.33.24' }
   const old = { ...recent, at: new Date(Date.now() - 10 * 86400000).toISOString(), id: 'old' }
   const fixture = join(dir, 'funnel.log')
@@ -150,6 +161,29 @@ try {
   assert.match(displayReport.stdout, /accepted\s+1\s+\(50.0% of shown\)/)
   assert.match(displayReport.stdout, /followed\s+1\s+\(50.0% of shown\)/)
   assert.match(displayReport.stdout, /acceptance \+ followed\s+100.0%/)
+  const stats = [
+    { ...recent, event: 'produced', build: 'other' },
+    shown('recent'),
+    ...['adopted','adopted','undone'].map(stage => ({ ...shown('recent'), stage })),
+    shown('restored-page-1'), { ...shown('restored-page-1'), stage: 'adopted' },
+    { ...recent, event: 'no-suggestion', status: 'cancelled' },
+  ]
+  writeFileSync(fixture, stats.map(row => JSON.stringify(row)).join('\n'))
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], {
+    encoding: 'utf8', env: { ...process.env, DSH_COMPOSER_QUILL_LOG: fixture },
+  }).stdout
+  const audit = run()
+  assert.match(audit, /mixed builds\s+1/)
+  assert.match(audit, /accepted\s+1\s+\(100.0% of shown\)/)
+  assert.match(audit, /undone\s+1/)
+  assert.match(audit, /restored from cache: 1 taken .*1 shown/)
+  assert.match(audit, /cancelled\s+1/)
+  assert.match(audit, /no-suggestion\s+0/)
+  assert.match(run('--build=0.33.24'), /mixed builds\s+1/)
+  assert.match(run('--build=0.33.24'), /^shown\s+0$/m)
+  writeFileSync(fixture, JSON.stringify({ ...recent, event: 'produced' }))
+  assert.match(run(), /show rate\s+0.0%/)
+  assert.match(run(), /accepted\s+0\s+\(— of shown\)/)
   console.log('Transport regression checks passed')
 } finally {
   rmSync(dir, { recursive: true, force: true })

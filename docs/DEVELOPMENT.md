@@ -1,6 +1,6 @@
 # 开发与验证
 
-> 适用版本：0.35.7 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
+> 适用版本：0.35.8 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
 
 
 ## 1. 目录结构
@@ -255,7 +255,7 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 | --- | --- |
 | `request` | 客户端要什么（`pinnedModel`/`pinnedReasoning`，跟随会话时为空；`attachments` 与 `attachmentKinds` 是输入框里带的附件数与种类，`attachmentTotal` 是输入框里一共有几个（超过上限时比 `attachments` 大），只有描述没有字节） |
 | `route-effective` | 实际跑的模型与强度，在解析处记录 |
-| `stream` / `stream-end` | 一条流式响应的开始 / 唯一终态行（`status`: `painted` `silent` `cached` `unchanged` `cancelled` `error`，含 `sessionId` `path` `provider` `model` `effort` `paintedChars` `chars` `reasoning` `finish` `delivered` `attachments` `attachmentKinds`（还有 `attachmentsSeen`/`attachmentsUnseen`：发出几条、真正解析出几条）与总 `ms`）。短草稿走 `path: "short"`，它不发 delta，只发一帧 `final`——`delivered` 就是给这条路径用的 |
+| `stream` / `stream-end` | 一条流式响应的开始 / 唯一终态行（`build`，`status`: `painted` `silent` `cached` `unchanged` `cancelled` `error`，含 `sessionId` `path` `provider` `model` `effort` `paintedChars` `chars` `reasoning` `finish` `delivered` `attachments` `attachmentKinds`（还有 `attachmentsSeen`/`attachmentsUnseen`：发出几条、真正解析出几条）与总 `ms`）。短草稿走 `path: "short"`，它不发 delta，只发一帧 `final`——`delivered` 就是给这条路径用的 |
 | `compose-rejected` | 一次 `REWRITE:` 被解析闸门挡下：`reason` 目前只有 `rewrite-restates-draft`，另带 `kind`（`marks` / `swap` / `clause`）与 `similarity`。它和「模型没话说」（`stream-end` 的 `status: unchanged`）是两件事，混在一起就无法判断该改提示词还是改闸门 |
 | `first-delta` | 首字到达，拆成 `queueMs`（请求进来到调模型）与 `modelMs`（调模型到首字）；`late: true` 表示这条请求早已收尾，首字属于仍在跑的模型调用，不能计入等待 |
 | `result` | 非流式（下一句）结果 |
@@ -292,7 +292,7 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 | `model-override` / `reasoning-setting` | 记录插件设置指定的模型与思考档位，实际路由见 `route-effective` |
 | `empty-reply` | 模型返回空内容，带输出预算与结束原因 |
 | `next-ungrounded` / `next-empty` | 下一句候选因与会话关联不足被过滤，或最终未得到候选 |
-| `usage-call` | 一次模型调用的用量、成本与峰值/空闲档 |
+| `usage-call` | 一次模型调用的用量、是否收到用量及峰值/空闲档；费用保存在账本中 |
 | `usage-restored` | 启动时从磁盘恢复账本，带条数 |
 | `usage-route` | 用量路由被调用（带方法），用于区分读取与重置 |
 
@@ -308,7 +308,9 @@ DSH_SCENARIO_LIMIT=14 python dev/verify/verify_daily.py
 
 **探针会话单独成文**：`sessionId` 以 `probe-` 开头的请求，事件写进同目录的 `composer-quill-probe.log`，并且不进用量账本（改为记一条 `probe-usage`）。原因很实在——一次压测在真实日志里留下 1697 条事件，把一整天真实输入的分布整个盖掉，事后又分不出谁是谁。所以自己写探针脚本时，把会话名起成 `probe-<用途>`，账本和日志两处就自动隔离；`dev/probes/` 里三个跑宿主代码的脚本还额外把 `DSH_COMPOSER_QUILL_STATE_DIR` 指向临时目录，连文件都不落。
 
-浏览器事件（经 `/beacon` 落到同一文件）：`dock`（挂载时的 props 概况）、`dock-state`（每次判定变化，含 `phase/kind/items/nextActive/pendingCompose/pendingNext/draftEmpty/running`）、`paint`、`hydrated`、`reused`/`dedupe`/`covered`、`not-live`、`render-error`、`tab-empty`（按了采纳键却没插进任何字：没有可见建议，或 `accept()` 拒绝——带 `sessionId` 与当时的 `phase`，issue #12 要的那个计数）、`adopted`（每采纳一次记一条，**不看 capture 开关**：采纳率是产品指标，不开关在抓取后面；带 `sessionId`、`id`、`path`，0.33.16 之后 `id` 形如 `<长度>.<哈希>-<序号>`）。
+每次预测入口分配随机 `requestId`，用来关联宿主请求、流结束和一次或多次模型尝试。宿主事件使用宿主版本，浏览器事件使用客户端版本。关闭片段记录时，`produced` 只记建议 ID、路径、模式和关联元数据；成功使用插件撤销时记录 `undone`。默认不保存建议片段和草稿哈希。
+
+浏览器事件（经 `/beacon` 以 `beacon` 事件落到同一文件）：`dock`（挂载时的 props 概况）、`dock-state`（每次判定变化，含 `phase/kind/items/nextActive/pendingCompose/pendingNext/draftEmpty/running`）、`paint`、`hydrated`、`reused`/`dedupe`/`covered`、`not-live`、`render-error`、`tab-empty`（按了采纳键却没插进任何字：没有可见建议，或 `accept()` 拒绝——带 `sessionId` 与当时的 `phase`，issue #12 要的那个计数）、`adopted`（每采纳一次记一条，**不看 capture 开关**：采纳率是产品指标，不开关在抓取后面；带 `sessionId`、`id`、`path`，0.35.8 起采用不含原文指纹的随机 ID）。
 
 ### 4.2 先在文档里找答案，再改代码
 
@@ -369,7 +371,7 @@ npm run release:prepare -- 0.35.8 --dsh (Get-Command dsh).Source
 从 npm 升级并重启的实机验证使用临时 DSH 配置。先安装旧版，再安装新版并检查空白新会话、补写、Tab 采纳和撤销。
 
 ```powershell
-python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.35.6 --to 0.35.7
+python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.35.7 --to 0.35.8
 ```
 
 默认给补写使用可重复的流式响应。用 `--live-model` 走 DSH 实际配置的模型。验证待发布的本地包时，可通过 `--package` 指定 `npm pack` 生成的归档。
@@ -386,6 +388,8 @@ Linux 下先检查 `xdg-user-dir DOCUMENTS` 是否返回可写的绝对路径，
 
 测试候选包时加 `--package` 并传入归档路径。核对新宿主时，用可重复的 `--runtime` 传入确切版本。
 
+仅在 DSH 关闭时用 `dev/tools/rebuild-usage.mjs --write` 从本机日志恢复总量。工具保留原有会话与清空时间，跳过清空前的记录。轮转、旧版缺失字段以及非 DeepSeek 模型会影响估算，无法还原丢失的会话明细。默认试算不写盘。
+
 ### 提交与发布
 
 1. 跑 `npm run release:prepare` 并传入目标版本。检查生成的发布说明和 Git diff。
@@ -393,7 +397,7 @@ Linux 下先检查 `xdg-user-dir DOCUMENTS` 是否返回可写的绝对路径，
 3. `npm run test:ui` 全绿（改过 `client/` 先 `npm run build:client`；改过 `dev/harness/src.js` 会由脚本重建 bundle）。
 4. 相关真机脚本跑一遍，确认没有回归。涉及插件加载、升级或输入框集成时，用 `npm run check:compat` 验证候选包。
    同机再跑一次 `npm run check:funnel`（读取 `~/.dsh/composer-quill.log`）：退出码必须是 0。要单独查看指定版本的数据，可运行 `node dev/probes/funnel.mjs --days=1 --build=0.33.24`。
-   漏斗会把 `capture`（宿主产出）和 `shown`（客户端首次展示）按 ID 对齐。展示率以有展示记录的版本的宿主产出为分母，展示后的采纳率以可见建议为分母。提前采纳时，流被取消仍保留已展示及采纳记录。旧日志缺少展示事件，只能计算按产出统计的历史比率。
+   漏斗会把 `produced` 或 `capture`（宿主产出）和 `shown`（客户端首次展示）按 ID 对齐。展示率以有展示记录的版本的宿主产出为分母，展示后的采纳率以可见建议为分母。提前采纳时，流被取消仍保留已展示及采纳记录。旧日志缺少展示事件，只能计算按产出统计的历史比率。
 
    提交前还过两条风格检查，都在 CI 里跑：
 

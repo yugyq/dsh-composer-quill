@@ -29,8 +29,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.35.7'
-    const CLIENT_REVISION = '8f54b845b724'
+    const BUILD = '0.35.8'
+    const CLIENT_REVISION = '299eaf321e9a'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -160,11 +160,14 @@ const COVERED_DEBOUNCE_MS = 1200
   'settings.keys.warnBody': '「{key}」不是默认按键。自定义组合可能与其他快捷键冲突，也可能拦住正常输入；确认要保存吗？',
   'settings.keys.warnConfirm': '仍然保存',
   'settings.keys.warnCancel': '取消',
-      'usage.today': '今天',
+      'usage.today': '今天 (UTC)',
+      'usage.partial': '{calls} 次 · {missing} 次无历史明细',
+      'usage.incomplete': '（部分费用未知）',
+      'usage.sessionCounts': '采纳 {adopted} · 调用 {calls}',
       'usage.session': '本会话',
       'usage.lifetime': '累计',
       'usage.sessionNoCalls': '采纳 {adopted}（无调用）',
-  'usage.sessions': '最近会话（采纳/调用）',
+  'usage.sessions': '最近会话',
   'usage.adoptedUnknown': '没有会话 id 的采纳：',
   'usage.uncosted': '未计价',
       'usage.price': '按价目',
@@ -260,11 +263,14 @@ const COVERED_DEBOUNCE_MS = 1200
   'settings.keys.warnBody': '“{key}” is not the default. A custom chord may collide with another shortcut or intercept normal typing; save it anyway?',
   'settings.keys.warnConfirm': 'Save anyway',
   'settings.keys.warnCancel': 'Cancel',
-      'usage.today': 'Today',
+      'usage.today': 'Today (UTC)',
+      'usage.partial': '{calls} calls · {missing} without historical details',
+      'usage.incomplete': ' (partial estimate)',
+      'usage.sessionCounts': '{adopted} taken · {calls} calls',
       'usage.session': 'This Session',
       'usage.lifetime': 'Lifetime',
       'usage.sessionNoCalls': '{adopted} taken (no calls)',
-  'usage.sessions': 'Recent sessions (taken/calls)',
+  'usage.sessions': 'Recent sessions',
   'usage.adoptedUnknown': 'Acceptances with no session: ',
   'usage.uncosted': 'Not priced',
       'usage.price': 'Priced',
@@ -343,6 +349,12 @@ const COVERED_DEBOUNCE_MS = 1200
       /** @type {Record<string, string>} */
       const headers = { 'content-type': 'application/json', [CLIENT_HEADER]: '1' }
       if (capability !== '') headers[TOKEN_HEADER] = capability
+      // An impression ID already links these events. Only the probe marker
+      // is needed for log routing, never a real conversation identifier.
+      if (['shown', 'ignored', 'undone'].includes(event)) {
+        const { sessionId, ...fields } = data
+        data = sessionId?.startsWith('probe-') ? { ...fields, sessionId: 'probe-' } : fields
+      }
       const payload = JSON.stringify({ event, hasToken: capability !== '', build: BUILD, ...data })
       // Resolved through a promise so a synchronous throw and a rejection are the
       // same thing here; real fetch only ever does the latter.
@@ -1967,14 +1979,11 @@ const COVERED_DEBOUNCE_MS = 1200
       return `${value.length.toString(36)}.${hash.toString(36)}`
     }
 
-    /**
-     * The id a suggestion restored from the local cache carries. It never reached
-     * the Host, so the Host never gave it one; a local id keeps a later accept or
-     * dismissal pairable while staying outside the Host's `<draftHash>-<seq>`
-     * namespace (which always starts with a digit).
-     */
-    function restoredSuggestionId(draft, seq) {
-      return `restored-${draftHash(draft)}-${seq}`
+    // Opaque per-impression nonce also separates tabs and remounts.
+    function restoredSuggestionId(_draft, seq) {
+      const nonce = globalThis.crypto?.randomUUID?.().replaceAll('-', '').slice(0, 24)
+        ?? Math.random().toString(36).slice(2) + Date.now().toString(36)
+      return `restored-v2-${nonce}-${seq}`
     }
 
     function suggestionKey(sessionId, kind, draft, epoch = 0, attachmentKey = '') {
@@ -4326,7 +4335,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // A suggestion the user typed past never became accepted or dismissed; with
           // no record of it the funnel shows silence, indistinguishable from a closed
           // window. Report it once, and only once the text has left that draft.
-          if (latest.current.capture === true && ghost.typedOver(draft)) {
+          if (ghost.typedOver(draft)) {
             report('ignored', {
               sessionId: latest.current.sessionId ?? undefined,
               id: ghost.suggestionId(),
@@ -4541,7 +4550,7 @@ const COVERED_DEBOUNCE_MS = 1200
       const shownIds = React.useRef(new Set())
       const reportShown = React.useCallback(() => {
         const live = latest.current
-        if (live.capture !== true || document.visibilityState === 'hidden') return
+        if (document.visibilityState === 'hidden') return
         const id = ghost.suggestionId()
         if (id === '' || shownIds.current.has(id)) return
         const visible = [suggestionRef.current, ghostLayer.suggestionElement()].some((element) => {
@@ -4554,10 +4563,9 @@ const COVERED_DEBOUNCE_MS = 1200
         if (!visible) return
         if (shownIds.current.size >= 512) shownIds.current.delete(shownIds.current.values().next().value)
         shownIds.current.add(id)
-        report('shown', { id })
+        report('shown', { id, sessionId: live.sessionId })
       }, [ghost, ghostLayer, report])
       React.useEffect(() => {
-        if (settings.capture !== true) return undefined
         document.addEventListener('visibilitychange', reportShown)
         window.addEventListener('scroll', reportShown, true)
         window.addEventListener('resize', reportShown)
@@ -4566,7 +4574,7 @@ const COVERED_DEBOUNCE_MS = 1200
           window.removeEventListener('scroll', reportShown, true)
           window.removeEventListener('resize', reportShown)
         }
-      }, [settings.capture, reportShown])
+      }, [reportShown])
       const { history, historyRef, bumpHistoryEpoch } = useComposerHistory(sessionId)
       // The ignore limit is a preference; the streak is the store's own count.
       const ignoreLimit = settings.ignoreLimit ?? 1
@@ -4609,7 +4617,6 @@ const COVERED_DEBOUNCE_MS = 1200
       React.useEffect(() => {
         if (typeof ghost.onTurnStarted !== 'function') return undefined
         return ghost.onTurnStarted((seen) => {
-          if (latest.current.capture !== true) return
           if (typeof report !== 'function') return
           report('ignored', { sessionId: latest.current.sessionId || undefined, id: seen.id, reason: 'turn-started' })
         })
@@ -4632,7 +4639,7 @@ const COVERED_DEBOUNCE_MS = 1200
             recordOutcome(shown.features, false)
             const claimed = ghost.outcomeClaimed()
             ghost.noteIgnored()
-            if (!claimed && latest.current.capture === true && typeof report === 'function') {
+            if (!claimed && typeof report === 'function') {
               report('ignored', { sessionId: latest.current.sessionId ?? sessionId, id: ghost.suggestionId(), reason: options?.reason ?? 'dismissed' })
             }
           }
@@ -4824,6 +4831,7 @@ const COVERED_DEBOUNCE_MS = 1200
         if (editor === null) return false
         const editorNow = editor.readDraft()
         reportShown()
+        const acceptedId = ghost.suggestionId()
         const afterInsert = (applied, path) => {
           const shown = learnedShown.current
           if (shown !== null && shown.consumed !== true) {
@@ -4859,7 +4867,7 @@ const COVERED_DEBOUNCE_MS = 1200
           ghostLayer.clear()
           // Keep what it took to get here: the chip offers undo for a few seconds, and the
           // native undo stack only covers the insertText path.
-          setUndoOffer({ before: editorNow, after: applied, at: Date.now(), sessionId: live.sessionId, path, attachmentKey: live.attachmentKey })
+          setUndoOffer({ id: acceptedId, before: editorNow, after: applied, at: Date.now(), sessionId: live.sessionId, path, attachmentKey: live.attachmentKey })
           editor.focus()
           return true
         }
@@ -4938,6 +4946,7 @@ const COVERED_DEBOUNCE_MS = 1200
             return false
           }
           if (!editor.restore(offer)) return false
+          if (offer.id) report('undone', { sessionId, id: offer.id })
           setUndoOffer(null)
           lastRequested.current = null
           ghost.clear(sessionId ?? undefined)
@@ -5178,12 +5187,13 @@ const COVERED_DEBOUNCE_MS = 1200
       h('span', { style: { color: 'var(--dsw-alias-label-primary, #202739)', fontSize: '13px', fontWeight: 600, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' } },
         bucket === null || bucket === undefined
           ? '—'
-          : t('usage.line')
+          : (bucket.missing > 0 ? t('usage.partial') : t('usage.line'))
+            .replace('{missing}', String(bucket.missing ?? 0))
             .replace('{calls}', String(bucket.calls))
             .replace('{input}', formatTokens((Number(bucket.input) || 0)
               + (Number(bucket.cacheRead) || 0) + (Number(bucket.cacheWrite) || 0)))
             .replace('{output}', formatTokens(bucket.output))
-            .replace('{cost}', formatCost(bucket.costMicro, rate))))
+            .replace('{cost}', formatCost(bucket.costMicro, rate) + (bucket.void || bucket.uncosted ? t('usage.incomplete') : ''))))
 
       if (snap === null) {
         return h('div', {
@@ -5193,14 +5203,11 @@ const COVERED_DEBOUNCE_MS = 1200
       }
 
       const uncosted = snap.lifetime?.uncosted ?? 0
-      // Per-session adoption: the ledger counts accepts per session (and separates the
-      // ones that arrived without a session id). A rate you cannot see per conversation
-      // tells you nothing about which kind of conversation the plugin is good at.
+      // A cached acceptance need not incur a call. Keep the two counts separate.
       const sessions = Array.isArray(snap.sessions) ? snap.sessions.slice(0, 5) : []
       const sessionRows = sessions.map((row) => {
         const calls = Number(row?.calls ?? 0)
         const adopted = Number(row?.adopted ?? 0)
-        const share = calls > 0 ? `${Math.round((adopted / calls) * 100)}%` : '—'
         const id = String(row?.sessionId ?? '')
         const short = id.length > 12 ? `${id.slice(0, 6)}…${id.slice(-4)}` : (id === '' ? '—' : id)
         return h('div', {
@@ -5215,7 +5222,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // which looks like a bug in the count.
           calls === 0
             ? t('usage.sessionNoCalls').replace('{adopted}', String(adopted))
-            : `${adopted}/${calls}${t('glue.dot')}${share}`))
+            : t('usage.sessionCounts').replace('{adopted}', String(adopted)).replace('{calls}', String(calls))))
       })
       const unknown = Number(snap.adoptedUnknown ?? 0)
       const rows = [

@@ -6870,10 +6870,8 @@ group('the suggestion id: one per showing, shared by both halves of the join')
     const first = nextSuggestionId('把这段日志按时间排一下')
     const second = nextSuggestionId('把这段日志按时间排一下')
     assert.notEqual(first, second)
-    assert.equal(first.startsWith(`${draftFingerprint('把这段日志按时间排一下')}-`), true)
-    assert.equal(second.startsWith(`${draftFingerprint('把这段日志按时间排一下')}-`), true)
-    // Readable in a log: the hash says which draft, the suffix says which attempt.
-    assert.match(first, /^[0-9a-z]+\.[0-9a-z]+-[0-9a-z]+$/)
+    assert.match(first, /^q-[0-9a-f]{16}-[0-9a-z]+$/)
+    assert.ok(!first.includes(draftFingerprint('把这段日志按时间排一下')))
   })
   check('a restored suggestion carries a local id that can never be a host id', () => {
     // A suggestion replayed from the local cache never reached the Host, so the Host
@@ -6884,8 +6882,7 @@ group('the suggestion id: one per showing, shared by both halves of the join')
     assert.equal(first.startsWith('restored-'), true)
     assert.match(first, /^restored-\S+-1$/)
     assert.notEqual(first, second)
-    // Host ids start with a digit (see the check above), so the two namespaces can
-    // never collide however many times a page mints one.
+    assert.notEqual(first, moduleExports.__test.restoredSuggestionId('好', 1))
     assert.equal(/^\d/.test(first), false)
   })
 
@@ -7079,7 +7076,7 @@ group('the suggestion id: one per showing, shared by both halves of the join')
     const at = source.indexOf("reason: 'typed-over'")
     const window = source.slice(Math.max(0, at - 400), at)
     assert.equal(window.includes('typedOver(draft)'), true)
-    assert.equal(window.includes('capture === true'), true)
+    assert.equal(window.includes('capture === true'), false)
   })
 
   check('hydrating a stored suggestion is what mints that id', () => {
@@ -7266,8 +7263,8 @@ group('client: the id rides along, and an ignored suggestion is visible in the l
     assert.equal(block.includes('seen.id'), true, 'the report carries the id the showing had')
     assert.equal(
       block.includes('latest.current.capture === true') || block.includes('latest.current.capture !== true'),
-      true,
-      'and only when capture is on',
+      false,
+      'the outcome is independent of text capture',
     )
     // Exactly one writer: the running effect used to report it too, which double
     // counted every send that both cleared the draft and flipped `running`.
@@ -7907,7 +7904,9 @@ group('host: the per-session ledger')
   })
 
   await checkAsync('the ledger drops the oldest sessions instead of growing forever', async () => {
-    const { trimSessions, SESSION_CAPACITY, noteUsage, flushUsage, usageLedgerPath, resetUsage } = host.__test
+    // Keep pending writes from earlier tests out of this test's forced batch.
+    const isolated = (await import(new URL('../index.js?retention', import.meta.url).href)).__test
+    const { trimSessions, SESSION_CAPACITY, noteUsage, flushUsage, usageLedgerPath, resetUsage } = isolated
     // The pure rule first: newest kept, oldest dropped, and the row being written right
     // now is exempt even before its timestamp exists (sessionEntry creates it at 0).
     const oneshot = {}
@@ -7926,31 +7925,27 @@ group('host: the per-session ledger')
     const dir = mkdtempSync(join(tmpdir(), 'quill-retention-'))
     const savedDir = process.env.DSH_COMPOSER_QUILL_STATE_DIR
     process.env.DSH_COMPOSER_QUILL_STATE_DIR = dir
-    // Any ledger the process already loaded belongs to the previous directory.
-    if (typeof host.__test.forgetLoadedLedger === 'function') host.__test.forgetLoadedLedger()
-    const file = usageLedgerPath()
-    rmSync(file, { force: true })
-    resetUsage()
-    for (let i = 0; i < SESSION_CAPACITY + 10; i += 1) {
-      noteUsage({ mode: 'compose', model: 'deepseek-flash', usage: { inputTokens: 1 }, sessionId: `sess-${i}`, at: Date.now() - (SESSION_CAPACITY + 10 - i) * 1000 })
+    try {
+      const file = usageLedgerPath()
+      const now = Date.now()
+      for (let i = 0; i < SESSION_CAPACITY + 10; i += 1) {
+        noteUsage({
+          mode: 'compose', model: 'deepseek-flash', usage: { inputTokens: 1 },
+          sessionId: 'sess-' + i, at: now - (SESSION_CAPACITY + 10 - i) * 1000,
+        })
+      }
+      assert.ok(await flushUsage({ force: true }), 'the isolated batch was written')
+      const onDisk = JSON.parse(readFileSync(file, 'utf8'))
+      const keys = Object.keys(onDisk.sessions ?? {})
+      assert.equal(keys.length, SESSION_CAPACITY)
+      assert.equal(keys.includes('sess-0'), false, 'the oldest session is gone')
+      assert.ok(keys.includes('sess-' + (SESSION_CAPACITY + 9)), 'the newest session is there')
+    } finally {
+      resetUsage()
+      if (savedDir === undefined) delete process.env.DSH_COMPOSER_QUILL_STATE_DIR
+      else process.env.DSH_COMPOSER_QUILL_STATE_DIR = savedDir
+      rmSync(dir, { recursive: true, force: true })
     }
-    await flushUsage({ force: true })
-    const onDisk = JSON.parse(readFileSync(file, 'utf8'))
-    const keys = Object.keys(onDisk.sessions ?? {})
-    if (keys.length !== SESSION_CAPACITY) {
-      console.log('  [dbg] n=', keys.length, 'first=', keys.slice(0, 3).join(','), 'last=', keys.slice(-3).join(','))
-      const snap = host.__test.usageSnapshot()
-      console.log('  [dbg] in memory sessions=', Object.keys(snap.sessions ?? {}).length)
-      console.log('  [dbg] sample row=', JSON.stringify(onDisk.sessions?.[keys[0]]), 'days=', Object.keys(onDisk.days ?? {}).length)
-    }
-    assert.equal(keys.length, SESSION_CAPACITY, `on disk: ${keys.length} sessions`)
-    assert.equal(keys.includes('sess-0'), false, 'the oldest session is gone')
-    assert.equal(keys.includes(`sess-${SESSION_CAPACITY + 9}`), true, 'the newest session is there')
-    rmSync(file, { force: true })
-    resetUsage()
-    rmSync(dir, { recursive: true, force: true })
-    if (savedDir === undefined) delete process.env.DSH_COMPOSER_QUILL_STATE_DIR
-    else process.env.DSH_COMPOSER_QUILL_STATE_DIR = savedDir
   })
 
   check('merging two ledgers adds sessions instead of replacing them', () => {

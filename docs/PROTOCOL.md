@@ -1,6 +1,6 @@
 # 接口与流式协议
 
-> 适用版本：0.35.7 ｜ 五条路由、两种响应形态（JSON / SSE）
+> 适用版本：0.35.8 ｜ 五条路由、两种响应形态（JSON / SSE）
 
 ## 1. 鉴权
 
@@ -40,11 +40,10 @@
 | `epoch` | 浏览器记录的会话轮次。JSON 与 SSE 请求均携带此值，宿主用它区分对话快照暂未更新时的新旧答案 |
 | `attachmentTotal` | 可选，整数。输入框里一共有几个附件——超过 8 条时，多出来的不描述，但这个数字进缓存键：删掉第 9 张图和删掉不存在的图不是同一个问题 |
 | `capture` | 可选布尔，默认 `false`。开启后宿主为每条建议写一行 `capture` 日志：`build`（规则版本，即 `package.json` 的 `version`）、`path`（`short`/`main`/`sentence`/`cache`/`json`）、`mode`、`verbs`（上一条助手消息里的动词短语，最多 5 条：只取词表里的动词加「一下/完/成」这类补语，中文按含「你」的句子扫、英文按 `you should …` 或句首祈使句，`你看到 / 试过 / 你的配置` 不算；仅供「尾巴是否复述了助手派活」这一判据）、`draftChars`、`draftHash`（FNV-1a 32 位，形如 `n.1hr1wqf`）、`tailChars` 与 `tail`（建议尾巴前 60 字，若建议以草稿开头则先裁掉草稿）。**不写草稿原文**，随 `composer-quill.log` 一起 8 MB 轮转；关着时不写任何东西 |
-| `capture` 的负样本 | 同一次请求若没有产出可展示的建议，宿主写一行 `no-suggestion`：`build`、`path`、`status`（`silent`/`error`/`cancelled`/`reason`）、`verbs`、`draftChars`、`draftHash`。没有它，采纳率只有分子没有分母 |
-| `capture` 的展示记录 | 浏览器在建议灰字或提示按钮可见后发 `shown`，按建议 ID 去重。该记录以 ID 和构建版本关联建议，不带草稿或建议正文。流结束前采纳可能只有展示、采纳记录，没有最终产出行 |
-| `capture` 的采纳半边 | 开启后，采纳时浏览器发一条 `event: "accepted"` 的 beacon，带 `sessionId`、`id` 与 `draftHash`；宿主把它记在 `beacon` 行的同名字段上 |
-| `capture` 的忽略半边 | 同一次请求被忽略时浏览器发 `event: "ignored"`，带 `id` 与 `reason`（`turn-started` / `dismissed` / `replaced` / `typed-over`）。`typed-over` 是「用户把草稿改成了不再延续这条建议的样子」（删字、在前面插话；单纯往后打不算，那种情况归 `followed`），且一次展示只裁定一次——先到的 `followed` 或 `typed-over` 生效，漏斗对同一 id 的第二种阶段只记 `conflicting rows`——没有它，这一类会混进 `silent`，和窗口关掉、页面重载分不开。没有它，采纳率只有分子没有分母：被展示又被走开的建议一条记录都不留 |
-| 建议 id | 每次展示使用独立 id。宿主生成 `<draftHash>-<启动标识><序号>`，启动标识区分重启前后的展示，随 `final` 帧（SSE）或响应体（JSON）一起下发，也写进 `capture` 行。缓存里不存 id——同一个草稿问两次是两次展示，各自一个 id。浏览器从本地缓存恢复的建议没走过宿主，由客户端自己铸 `restored-<draftHash>-<序号>`（前缀 `restored-` 与宿主的命名空间不重叠，永不碰撞）。`(sessionId, draftHash)` 不够用：重触发、强制提问、切换候选都会写出同一个键，而采纳行记的是按下 Tab 那一刻的草稿 |
+| 产出与请求终态 | 关闭片段记录时，`produced` 不带文本、草稿哈希或会话 ID。开启时改写为含片段的 `capture`。缺少最终产出时记录 `no-suggestion` 和原因，漏斗单列取消、错误、空会话和已发预览。 |
+| 展示与采纳 | 浏览器对实际可见建议发送 `shown`。采纳使用 `adopted`，片段记录开启时另有带草稿哈希的 `accepted`，按同一 ID 合并。插件按钮成功撤销后发送 `undone`，不追踪编辑器原生撤销。 |
+| 忽略与跟写 | `ignored` 按原因区分发送新回合、关闭及继续编辑；`followed` 表示手工跟写。无结果的展示保留为未判定。 |
+| 建议 id | 宿主使用 `q-<随机启动标识>-<序号>`，浏览器恢复使用 `restored-v2-<随机值>-<序号>`。两者均不编码草稿。宿主和客户端各自记录构建号。按版本筛选时排除跨版本关联，缓存恢复单列。 |
 | `attachments` | 可选，最多 8 条（第 9 条起不描述，但用 `attachmentTotal` 报出总数，好让模型知道自己少看了几个）。只有描述，没有字节：`kind`（`image`/`file`）、`name`（≤120 字符）、`bytes`、`receiptId`（浏览器上传后宿主给出的回执，≤200 字符）、`status`（`ready`/`uploading`/`error`/`missing`，说明回执为什么没有——上传中被等一等，被拒则要让用户重新添加）。宿主用回执换成 `ImageBlock` 或文件摘录；回执无效时模型会被告知「看不到」。`attachments` 参与缓存键：同一句话配不同图片是两个不同的问题 |
 
 请求体上限 48 KB；超时 30 s。附件本身不经过这条路由——它由浏览器上传、宿主保管。
@@ -147,6 +146,8 @@ start{full} → done{reason:'unchanged', cached:true}  // 缓存里记着「无�
 SSE 路径的状态码在 `flushHeaders()` 之前确定：会话不活会在发流之前就返回 409，而不是伪装成 200 + error 帧。
 
 `/composer-quill/usage` 的响应除 `today`/`session`/`lifetime`/`byModel` 外，还带 `sessions`（按 `lastAt` 降序，最多 20 行，每行 `sessionId/calls/adopted/lastAt`）与 `adoptedUnknown`（没有会话 id 的采纳数）。
+
+账本保留最近 120 个会话的调用和费用明细。旧版的会话调用计数保留，缺少明细的次数由 `session.missing` 标出。最近 512 个新版建议采纳 ID 用于抑制重发。清空账本时同步清除这些 ID。会话明细和汇总在读取面板时从同一份账本加载。
 
 DSH 的 `inputTokens`、`cacheReadTokens`、`cacheWriteTokens` 是三项独立的输入计数。账本分别保存为 `input`、`cacheRead`、`cacheWrite`。面板显示三者之和。费用估算将普通输入和写入按未命中价计算，读取按命中价计算，输出按输出价计算。历史金额不重算。依据为 @deepseek-ai/dsh-token-meter 0.3.0-rc.1 的 `usageTokens()`、@deepseek-ai/dsh-llm-deepseek 同版本的 `translate()` 和 [DeepSeek 公开价格表](https://api-docs.deepseek.com/quick_start/pricing/)。
 

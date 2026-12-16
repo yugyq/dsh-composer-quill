@@ -3,7 +3,7 @@
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.35.7'
+    const BUILD = '0.35.8'
     const CLIENT_REVISION = '@@CLIENT_REVISION@@'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
@@ -134,11 +134,14 @@ const COVERED_DEBOUNCE_MS = 1200
   'settings.keys.warnBody': '「{key}」不是默认按键。自定义组合可能与其他快捷键冲突，也可能拦住正常输入；确认要保存吗？',
   'settings.keys.warnConfirm': '仍然保存',
   'settings.keys.warnCancel': '取消',
-      'usage.today': '今天',
+      'usage.today': '今天 (UTC)',
+      'usage.partial': '{calls} 次 · {missing} 次无历史明细',
+      'usage.incomplete': '（部分费用未知）',
+      'usage.sessionCounts': '采纳 {adopted} · 调用 {calls}',
       'usage.session': '本会话',
       'usage.lifetime': '累计',
       'usage.sessionNoCalls': '采纳 {adopted}（无调用）',
-  'usage.sessions': '最近会话（采纳/调用）',
+  'usage.sessions': '最近会话',
   'usage.adoptedUnknown': '没有会话 id 的采纳：',
   'usage.uncosted': '未计价',
       'usage.price': '按价目',
@@ -234,11 +237,14 @@ const COVERED_DEBOUNCE_MS = 1200
   'settings.keys.warnBody': '“{key}” is not the default. A custom chord may collide with another shortcut or intercept normal typing; save it anyway?',
   'settings.keys.warnConfirm': 'Save anyway',
   'settings.keys.warnCancel': 'Cancel',
-      'usage.today': 'Today',
+      'usage.today': 'Today (UTC)',
+      'usage.partial': '{calls} calls · {missing} without historical details',
+      'usage.incomplete': ' (partial estimate)',
+      'usage.sessionCounts': '{adopted} taken · {calls} calls',
       'usage.session': 'This Session',
       'usage.lifetime': 'Lifetime',
       'usage.sessionNoCalls': '{adopted} taken (no calls)',
-  'usage.sessions': 'Recent sessions (taken/calls)',
+  'usage.sessions': 'Recent sessions',
   'usage.adoptedUnknown': 'Acceptances with no session: ',
   'usage.uncosted': 'Not priced',
       'usage.price': 'Priced',
@@ -317,6 +323,12 @@ const COVERED_DEBOUNCE_MS = 1200
       /** @type {Record<string, string>} */
       const headers = { 'content-type': 'application/json', [CLIENT_HEADER]: '1' }
       if (capability !== '') headers[TOKEN_HEADER] = capability
+      // An impression ID already links these events. Only the probe marker
+      // is needed for log routing, never a real conversation identifier.
+      if (['shown', 'ignored', 'undone'].includes(event)) {
+        const { sessionId, ...fields } = data
+        data = sessionId?.startsWith('probe-') ? { ...fields, sessionId: 'probe-' } : fields
+      }
       const payload = JSON.stringify({ event, hasToken: capability !== '', build: BUILD, ...data })
       // Resolved through a promise so a synchronous throw and a rejection are the
       // same thing here; real fetch only ever does the latter.

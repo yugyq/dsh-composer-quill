@@ -99,7 +99,7 @@
       const shownIds = React.useRef(new Set())
       const reportShown = React.useCallback(() => {
         const live = latest.current
-        if (live.capture !== true || document.visibilityState === 'hidden') return
+        if (document.visibilityState === 'hidden') return
         const id = ghost.suggestionId()
         if (id === '' || shownIds.current.has(id)) return
         const visible = [suggestionRef.current, ghostLayer.suggestionElement()].some((element) => {
@@ -112,10 +112,9 @@
         if (!visible) return
         if (shownIds.current.size >= 512) shownIds.current.delete(shownIds.current.values().next().value)
         shownIds.current.add(id)
-        report('shown', { id })
+        report('shown', { id, sessionId: live.sessionId })
       }, [ghost, ghostLayer, report])
       React.useEffect(() => {
-        if (settings.capture !== true) return undefined
         document.addEventListener('visibilitychange', reportShown)
         window.addEventListener('scroll', reportShown, true)
         window.addEventListener('resize', reportShown)
@@ -124,7 +123,7 @@
           window.removeEventListener('scroll', reportShown, true)
           window.removeEventListener('resize', reportShown)
         }
-      }, [settings.capture, reportShown])
+      }, [reportShown])
       const { history, historyRef, bumpHistoryEpoch } = useComposerHistory(sessionId)
       // The ignore limit is a preference; the streak is the store's own count.
       const ignoreLimit = settings.ignoreLimit ?? 1
@@ -167,7 +166,6 @@
       React.useEffect(() => {
         if (typeof ghost.onTurnStarted !== 'function') return undefined
         return ghost.onTurnStarted((seen) => {
-          if (latest.current.capture !== true) return
           if (typeof report !== 'function') return
           report('ignored', { sessionId: latest.current.sessionId || undefined, id: seen.id, reason: 'turn-started' })
         })
@@ -190,7 +188,7 @@
             recordOutcome(shown.features, false)
             const claimed = ghost.outcomeClaimed()
             ghost.noteIgnored()
-            if (!claimed && latest.current.capture === true && typeof report === 'function') {
+            if (!claimed && typeof report === 'function') {
               report('ignored', { sessionId: latest.current.sessionId ?? sessionId, id: ghost.suggestionId(), reason: options?.reason ?? 'dismissed' })
             }
           }
@@ -382,6 +380,7 @@
         if (editor === null) return false
         const editorNow = editor.readDraft()
         reportShown()
+        const acceptedId = ghost.suggestionId()
         const afterInsert = (applied, path) => {
           const shown = learnedShown.current
           if (shown !== null && shown.consumed !== true) {
@@ -417,7 +416,7 @@
           ghostLayer.clear()
           // Keep what it took to get here: the chip offers undo for a few seconds, and the
           // native undo stack only covers the insertText path.
-          setUndoOffer({ before: editorNow, after: applied, at: Date.now(), sessionId: live.sessionId, path, attachmentKey: live.attachmentKey })
+          setUndoOffer({ id: acceptedId, before: editorNow, after: applied, at: Date.now(), sessionId: live.sessionId, path, attachmentKey: live.attachmentKey })
           editor.focus()
           return true
         }
@@ -496,6 +495,7 @@
             return false
           }
           if (!editor.restore(offer)) return false
+          if (offer.id) report('undone', { sessionId, id: offer.id })
           setUndoOffer(null)
           lastRequested.current = null
           ghost.clear(sessionId ?? undefined)
@@ -736,12 +736,13 @@
       h('span', { style: { color: 'var(--dsw-alias-label-primary, #202739)', fontSize: '13px', fontWeight: 600, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' } },
         bucket === null || bucket === undefined
           ? '—'
-          : t('usage.line')
+          : (bucket.missing > 0 ? t('usage.partial') : t('usage.line'))
+            .replace('{missing}', String(bucket.missing ?? 0))
             .replace('{calls}', String(bucket.calls))
             .replace('{input}', formatTokens((Number(bucket.input) || 0)
               + (Number(bucket.cacheRead) || 0) + (Number(bucket.cacheWrite) || 0)))
             .replace('{output}', formatTokens(bucket.output))
-            .replace('{cost}', formatCost(bucket.costMicro, rate))))
+            .replace('{cost}', formatCost(bucket.costMicro, rate) + (bucket.void || bucket.uncosted ? t('usage.incomplete') : ''))))
 
       if (snap === null) {
         return h('div', {
@@ -751,14 +752,11 @@
       }
 
       const uncosted = snap.lifetime?.uncosted ?? 0
-      // Per-session adoption: the ledger counts accepts per session (and separates the
-      // ones that arrived without a session id). A rate you cannot see per conversation
-      // tells you nothing about which kind of conversation the plugin is good at.
+      // A cached acceptance need not incur a call. Keep the two counts separate.
       const sessions = Array.isArray(snap.sessions) ? snap.sessions.slice(0, 5) : []
       const sessionRows = sessions.map((row) => {
         const calls = Number(row?.calls ?? 0)
         const adopted = Number(row?.adopted ?? 0)
-        const share = calls > 0 ? `${Math.round((adopted / calls) * 100)}%` : '—'
         const id = String(row?.sessionId ?? '')
         const short = id.length > 12 ? `${id.slice(0, 6)}…${id.slice(-4)}` : (id === '' ? '—' : id)
         return h('div', {
@@ -773,7 +771,7 @@
           // which looks like a bug in the count.
           calls === 0
             ? t('usage.sessionNoCalls').replace('{adopted}', String(adopted))
-            : `${adopted}/${calls}${t('glue.dot')}${share}`))
+            : t('usage.sessionCounts').replace('{adopted}', String(adopted)).replace('{calls}', String(calls))))
       })
       const unknown = Number(snap.adoptedUnknown ?? 0)
       const rows = [

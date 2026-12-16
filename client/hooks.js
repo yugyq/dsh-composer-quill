@@ -1129,7 +1129,7 @@
           // A suggestion the user typed past never became accepted or dismissed; with
           // no record of it the funnel shows silence, indistinguishable from a closed
           // window. Report it once, and only once the text has left that draft.
-          if (latest.current.capture === true && ghost.typedOver(draft)) {
+          if (ghost.typedOver(draft)) {
             report('ignored', {
               sessionId: latest.current.sessionId ?? undefined,
               id: ghost.suggestionId(),

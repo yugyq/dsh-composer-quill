@@ -18,6 +18,20 @@ const logs = [
 ]
 const isRealModel = (model) => typeof model === 'string' && /^deepseek-(flash|v4)/.test(model)
 
+const candidates = explicit ? [explicit.slice(5)] : ledgerCandidates()
+const targets = []
+for (const file of candidates) {
+  if (!fs.existsSync(file) && file !== candidates[0]) continue
+  const original = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
+  const previous = original === null ? {} : JSON.parse(original)
+  if (original !== null && previous.version !== 1) throw new Error('Unsupported ledger version')
+  targets.push({ file, original, previous, calls: previous.lifetime?.calls ?? 0 })
+}
+// The same generation rule as readLedgerHistory. An older copy must
+// never be promoted past a clear performed by another profile.
+const resetAt = Math.max(0, ...targets.map(t => Number(t.previous.resetAt ?? 0)))
+if (!Number.isFinite(resetAt)) throw new Error('Invalid ledger reset timestamp')
+
 const buckets = new Map()
 const bucket = (key) => {
   if (!buckets.has(key)) buckets.set(key, { ...emptyUsage() })
@@ -37,11 +51,12 @@ for (const file of logs) {
     } catch {
       continue
     }
-    if (!isRealModel(row.model)) {
+    if (row.event !== 'usage-call' || !isRealModel(row.model)) {
       skipped += 1
       continue
     }
     const at = Date.parse(row.at)
+    if (!Number.isFinite(at) || at < resetAt) continue
     const usage = {
       inputTokens: row.input ?? 0,
       outputTokens: row.output ?? 0,
@@ -54,6 +69,10 @@ for (const file of logs) {
     const day = row.at.slice(0, 10)
     for (const target of [bucket('lifetime'), bucket(`mode:${mode}`), bucket(`model:${row.model}`), bucket(`day:${day}`)]) {
       target.calls += 1
+      if (row.hasUsage === false) {
+        target.void += 1
+        continue
+      }
       if (cost === null) target.uncosted += 1
       else target.costMicro += Math.round(cost * 1_000_000)
       target.input += usage.inputTokens
@@ -74,22 +93,9 @@ for (const [key, value] of buckets) {
   if (key.startsWith('day:')) rebuilt.days[key.slice(4)] = value
 }
 
-console.log(`从日志读到 ${counted} 次真实调用，跳过 ${skipped} 条测试数据`)
+console.log(`从日志读到 ${counted} 条可重建的调用记录，跳过 ${skipped} 条无法归类的记录`)
 console.log('  按日期:', JSON.stringify(Object.fromEntries([...perDay.entries()].sort())))
 console.log(`  重建结果: calls=${rebuilt.lifetime.calls}  input=${rebuilt.lifetime.input}  cost≈$${(rebuilt.lifetime.costMicro / 1e6).toFixed(3)}`)
-
-const candidates = explicit ? [explicit.slice(5)] : ledgerCandidates()
-const targets = []
-for (const file of candidates) {
-  let calls = 0
-  try {
-    calls = JSON.parse(fs.readFileSync(file, 'utf8'))?.lifetime?.calls ?? 0
-  } catch {
-    calls = 0
-  }
-  console.log(`  ${fs.existsSync(file) ? '存在' : '不存在'}  calls=${String(calls).padStart(4)}  ${file}`)
-  if (fs.existsSync(file) || file === candidates[0]) targets.push({ file, calls })
-}
 
 if (!write) {
   console.log('\n只做了试算。加 --write 才会写入（写入前会备份每个被改动的文件）。')
@@ -97,13 +103,17 @@ if (!write) {
 }
 
 let wrote = 0
-for (const { file, calls } of targets) {
+for (const { file, calls, original, previous } of targets) {
+  if (Number(previous.resetAt ?? 0) < resetAt) continue
+  if ((fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null) !== original) {
+    throw new Error('Usage ledger changed while rebuilding. Retry with DSH closed.')
+  }
   if (calls >= rebuilt.lifetime.calls) {
     console.log(`  跳过（现有不更小）: ${file}`)
     continue
   }
   if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.before-rebuild-${Date.now()}`)
-  fs.writeFileSync(file, `${JSON.stringify(rebuilt, null, 2)}\n`)
+  fs.writeFileSync(file, `${JSON.stringify({ ...previous, ...rebuilt, resetAt }, null, 2)}\n`)
   console.log(`  已写入 ${file}`)
   wrote += 1
 }

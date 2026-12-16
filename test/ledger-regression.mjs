@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -115,6 +116,89 @@ try {
   `)
   const retried = JSON.parse(await readFile(blocked, 'utf8'))
   assert.equal(retried.sessions.retry.adopted, 2)
+  const record = `
+    await host.loadUsage()
+    const sessionId = 'audited'
+    host.noteUsage({ sessionId, model: 'deepseek-flash', usage: { inputTokens: 1000, outputTokens: 100 } })
+    host.noteAdoption(sessionId, Date.now(), 'q-retry')
+    host.noteAdoption('probe-excluded')
+    await host.flushUsage()
+  `
+  await inHost(record)
+  await inHost(record)
+  await inHost(`
+    import assert from 'node:assert/strict'
+    await host.loadUsage()
+    const snap = host.usageSnapshot({sessionId:'audited'})
+    assert.equal(snap.session.calls, 2)
+    assert.equal(snap.session.input, 2000)
+    assert.ok(snap.session.costMicro > 0)
+    assert.equal(snap.session.costMicro, snap.lifetime.costMicro)
+    assert.equal(snap.sessions.find(r=>r.sessionId==='audited').adopted, 1)
+    assert.ok(!snap.sessions.some(r=>r.sessionId==='probe-excluded'))
+    const prefix = 's'.repeat(64)
+    for (const id of ['a','b']) host.noteUsage({sessionId:prefix+id, model:'fixture',usage:{inputTokens:1}})
+    assert.equal(host.usageSnapshot({sessionId:prefix+'a'}).session.calls,1)
+    assert.equal(host.usageSnapshot({sessionId:prefix+'b'}).session.uncosted,1)
+  `)
+  await inHost(`
+    import assert from 'node:assert/strict'
+    const other = (await import('${hostUrl}?secondary')).__test
+    const sessionId = 'before-clear'
+    host.noteUsage({sessionId, model:'fixture'})
+    await host.flushUsage()
+    await other.flushUsage({clear:true})
+    host.noteUsage({sessionId, model:'fixture'})
+    await host.flushUsage()
+    const snap = host.usageSnapshot({sessionId})
+    assert.equal(snap.lifetime.calls, 1)
+    assert.equal(snap.session.calls, 1)
+    assert.equal(snap.session.void, 1)
+  `)
+  const older = await readLedger()
+  older.sessions.legacy = { calls: 7, adopted: 2, lastAt: Date.now() }
+  await writeFile(join(profile, ledgerName), JSON.stringify(older))
+  await inHost(`
+    import assert from 'node:assert/strict'
+    await host.loadUsage()
+    const sessionId = 'legacy'
+    host.noteUsage({ sessionId, model: 'deepseek-flash', usage: { inputTokens: 99 } })
+    await host.flushUsage()
+    const {session} = host.usageSnapshot({sessionId})
+    assert.equal(session.calls, 8)
+    assert.equal(session.missing, 7)
+    assert.equal(session.input, 99)
+  `)
+  // Maintenance tools must not resurrect pre-reset usage or discard session details.
+  const home = join(dir, '.dsh')
+  await mkdir(home, { recursive: true })
+  const target = join(home, ledgerName)
+  const resetAt = Date.now() - 5000
+  await writeFile(target, JSON.stringify({ ...older, resetAt, lifetime: { calls: 0 } }))
+  const usageRow = { event: 'usage-call', model: 'deepseek-flash', input: 1 }
+  const rows = [
+    { ...usageRow, at: new Date(resetAt - 1000) },
+    { ...usageRow, at: new Date(), hasUsage: false },
+    { event: 'beacon', build: 'old', at: new Date() },
+    { event: 'request', sessionId: 'selected', requestId: 'a', at: new Date() },
+    { event: 'cancelled', requestId: 'a', at: new Date() },
+    { event: 'cancelled', requestId: 'b', at: new Date() },
+    { event: 'first-delta', modelMs: 345, at: new Date() },
+  ]
+  await writeFile(join(home, 'composer-quill.log'), rows.map(row => JSON.stringify(row)).join('\n'))
+  const tool = (name, ...args) => execFileSync(process.execPath, [
+    fileURLToPath(new URL('../dev/tools/' + name + '.mjs', import.meta.url)), ...args,
+  ], { env, cwd: fileURLToPath(new URL('../', import.meta.url)), encoding: 'utf8' })
+  tool('rebuild-usage', '--write', '--to=' + target)
+  const rebuilt = JSON.parse(await readFile(target, 'utf8'))
+  assert.equal(rebuilt.resetAt, resetAt)
+  assert.deepEqual(rebuilt.sessions, older.sessions)
+  assert.equal(rebuilt.lifetime.calls, 1)
+  assert.equal(rebuilt.lifetime.void, 1)
+  const summary = tool('summarize-log')
+  assert.match(summary, /345 ms/)
+  assert.match(tool('summarize-log', '1', 'selected'), /cancelled : 1/)
+  assert.match(summary, /\(unknown\)\s+请求\s+1/)
   console.log('Ledger regression checks passed')
 } finally {
   await rm(dir, { recursive: true, force: true })

@@ -1786,7 +1786,8 @@ def main() -> int:
         page.wait_for_timeout(400)
         record(
             "S38 采纳后可撤销",
-            after_accept != before_accept and bool(undo_chip) and pointer and blank_click_safe and h("draft()") == before_accept,
+            after_accept != before_accept and bool(undo_chip) and pointer and blank_click_safe and h("draft()") == before_accept
+            and h("calls.some((a, _, all) => a.event === 'adopted' && a.id && a.via === 'pointer' && ['shown','undone'].every(stage => all.filter(x => x.id === a.id && x.event === stage && !x.sessionId).length === 1))"),
             f"采纳前={before_accept!r} 采纳后={after_accept[:16]!r} 按钮={undo_chip!r} 撤销后={h('draft()')!r}",
         )
 
@@ -2033,12 +2034,11 @@ def main() -> int:
             """() => { const n = document.querySelector('[data-composer-quill="usage-session-unknown"]'); return n ? n.textContent : null }"""
         )
         record(
-            "S77 用量面板按会话列出采纳率",
+            "S77 用量面板分开显示采纳与调用",
             len(rows) == 3
-            and "2/5" in rows[0]
-            and "40%" in rows[0]
-            and "1/4" in rows[1]
-            and "25%" in rows[1]
+            and "采纳 2 · 调用 5" in rows[0]
+            and "采纳 1 · 调用 4" in rows[1]
+            and all("%" not in row for row in rows)
             and "采纳 1（无调用）" in rows[2]
             and unknown_row is not None
             and "1" in unknown_row,
@@ -2741,8 +2741,7 @@ def main() -> int:
         # 等 running 翻成 true 时屏上已经没有建议可报。这条钉住「清空那一刻记下的身份，
         # 在 1.5 秒窗口内没人认领就补报」（窗口在 store 里，不依赖 React 那次提交），
         # 并且要求 id 与当初那条建议相同。
-        # capture is opt-in (default off) and the turn-started report sits behind it,
-        # so this scenario turns it on the same way a user would: a stored setting.
+        # Verify that optional text capture does not duplicate the outcome.
         page.add_init_script(
             "localStorage.setItem('dsh.composer-quill.config', JSON.stringify({ capture: true }))"
         )

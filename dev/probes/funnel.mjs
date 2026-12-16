@@ -8,7 +8,7 @@
  *   node dev/probes/funnel.mjs --build=0.33.24       # one plugin version
  *   DSH_COMPOSER_QUILL_LOG=/path/to.log node dev/probes/funnel.mjs
  *
- * Join key: the suggestion `id` (`<draftHash>-<run><seq>`). Rows without it — anything
+ * Join key: the opaque suggestion `id`. Rows without it — anything
  * written before the id existed — are counted separately instead of being guessed at,
  * because `(sessionId, draftHash)` cannot tell two showings of the same draft apart.
  */
@@ -39,7 +39,7 @@ const files = [`${base}.1`, base]
 
 if (!Number.isFinite(days) || days < 0) throw new Error('--days must be a nonnegative number')
 const cutoff = Date.now() - days * 86_400_000
-const rows = []
+const windowRows = []
 for (const file of files) {
   if (!existsSync(file)) continue
   for (const line of readFileSync(file, 'utf8').split('\n')) {
@@ -49,12 +49,24 @@ for (const file of files) {
       const row = JSON.parse(text)
       const at = Date.parse(row.at)
       if (!Number.isFinite(at) || at < cutoff) continue
-      if (buildFilter === null || row.build === buildFilter) rows.push(row)
+      windowRows.push(row)
     } catch {
       // A half-written line at a rotation boundary: skip it, never crash the reader.
     }
   }
 }
+
+// Match the two sides before filtering. During an upgrade the browser
+// can already be newer than the host that produced the suggestion.
+const versions = new Map()
+for (const row of windowRows) {
+  if (!row.id || !row.build || !['capture', 'produced', 'beacon'].includes(row.event)) continue
+  if (!versions.has(row.id)) versions.set(row.id, new Set())
+  versions.get(row.id).add(row.build)
+}
+const mixed = new Set([...versions].filter(([, builds]) =>
+  builds.size > 1 && (!buildFilter || builds.has(buildFilter))).map(([id]) => id))
+const rows = windowRows.filter(row => !buildFilter || row.build === buildFilter)
 
 // Nothing read is not a pass. A gate that returned 0 for a missing log would be
 // green on every machine that never ran the plugin, which is worse than no gate.
@@ -75,7 +87,10 @@ if (rows.length === 0) {
 /** `{ id: { produced, accepted, followed, ignored, reasons } }` */
 const byId = new Map()
 let captureWithoutId = 0
-let restoredTaken = 0
+const restoredTaken = new Set()
+const restoredShown = new Set()
+const undone = new Set()
+const excluded = new Map()
 const buildsWithShows = new Set()
 const slot = (id) => {
   if (!byId.has(id)) {
@@ -90,30 +105,37 @@ const acrossBuilds = new Map()
 let noSuggestion = 0
 
 for (const row of rows) {
+  if (buildFilter && mixed.has(row.id)) continue
   if (row.event === 'capture' && (typeof row.id !== 'string' || row.id === '')) {
     // Written before the id existed: it counts nothing, but saying so keeps `produced: 0`
     // from looking like "capture is off".
     captureWithoutId += 1
     continue
   }
-  if (row.event === 'capture' && typeof row.id === 'string') {
+  if (['produced','capture'].includes(row.event) && row.id) {
     const entry = slot(row.id)
     entry.produced += 1
+    entry.expectsShown = row.event === 'produced' || row.id.startsWith('q-')
     entry.captureBuild = row.build ?? null
     if (typeof row.path === 'string') entry.path = row.path
     continue
   }
   if (row.event === 'no-suggestion') {
-    noSuggestion += 1
+    if (['cancelled','error','painted','empty-thread'].includes(row.status)) {
+      excluded.set(row.status, (excluded.get(row.status) ?? 0) + 1)
+    } else noSuggestion += 1
     continue
   }
   if (row.event === 'beacon') {
-    const stage = row.stage ?? row.event2
+    const rawStage = row.stage ?? row.event2
+    const stage = rawStage === 'adopted' ? 'accepted' : rawStage
     // An empty id is not an id: the client reports it when the suggestion it dismissed
     // came from the local cache and never had one, and lumping those under '' would make
     // one phantom entry pretend to be every such dismissal.
     const id = typeof row.id === 'string' && row.id !== '' ? row.id : null
+    if (stage === 'undone' && id) undone.add(id)
     if (stage === 'shown') {
+      if (id?.startsWith('restored-')) restoredShown.add(id)
       if (id !== null && !id.startsWith('restored-')) {
         slot(id).shown = true
         buildsWithShows.add(row.build ?? null)
@@ -125,7 +147,7 @@ for (const row of rows) {
     // never have a capture row: counting it as unpaired would blame capture for
     // something it was never asked about.
     if (typeof row.id === 'string' && row.id.startsWith('restored-')) {
-      if (stage !== 'ignored') restoredTaken += 1
+      if (stage !== 'ignored') restoredTaken.add(id)
       continue
     }
     if (id === null) {
@@ -168,11 +190,11 @@ const entries = [...byId.values()]
 const matched = entries.filter((entry) => entry.produced > 0)
 const displayed = entries.filter((entry) => entry.shown)
 const displayedProduced = matched.filter((entry) => entry.shown).length
-const comparableProduced = matched.filter((entry) => buildsWithShows.has(entry.captureBuild))
+const comparableProduced = matched.filter((entry) => entry.expectsShown || buildsWithShows.has(entry.captureBuild))
 const orphans = entries.filter((entry) => entry.produced === 0 && !entry.shown)
 // Older logs contain outcomes and captures only. Their rates are per produced
 // suggestion. Once show records are available, use actual observed impressions.
-const hasShown = displayed.length > 0
+const hasShown = displayed.length > 0 || matched.some(entry => entry.expectsShown)
 const measured = hasShown ? displayed : matched
 const denominatorLabel = hasShown ? 'shown' : 'produced'
 const denominator = hasShown ? displayed.length : matched.length
@@ -187,12 +209,13 @@ const orphanTaken = sum(orphans, 'accepted') + sum(orphans, 'followed')
 const pct = (part, whole) => (whole === 0 ? '—' : `${((part / whole) * 100).toFixed(1)}%`)
 
 const reasons = {}
-for (const entry of byId.values()) {
+for (const entry of measured) {
   for (const [reason, count] of Object.entries(entry.reasons)) reasons[reason] = (reasons[reason] ?? 0) + count
 }
 
 if (!CHECK) {
 console.log(`log: ${files.filter((file) => existsSync(file)).join(', ') || '(none)'}`)
+console.log(`mixed builds    ${mixed.size} ${buildFilter ? '(excluded)' : '(included)'}`)
 console.log(`rows read: ${rows.length}`)
 console.log('')
 console.log(`produced        ${produced}`)
@@ -200,7 +223,7 @@ console.log(`shown           ${displayed.length}`)
 if (hasShown) {
   const comparableShown = comparableProduced.filter((entry) => entry.shown).length
   console.log(`  show rate     ${pct(comparableShown, comparableProduced.length)} (${comparableShown}/${comparableProduced.length} produced ids in builds with show records)`)
-  console.log(`  without capture ${displayed.length - displayedProduced} (shown before completion, or no capture row in range)`)
+  console.log(`  without production ${displayed.length - displayedProduced} (shown before completion, or no production row in range)`)
   const outcomesWithoutShow = entries.filter((entry) => !entry.shown && entry.resolved !== '').length
   if (outcomesWithoutShow > 0) console.log(`  outcomes without a show record: ${outcomesWithoutShow}`)
 } else {
@@ -210,9 +233,12 @@ console.log(`  accepted      ${accepted}   (${pct(accepted, denominator)} of ${d
 console.log(`  followed      ${followed}   (${pct(followed, denominator)} of ${denominatorLabel})`)
 console.log(`  ignored       ${ignored}   (${pct(ignored, denominator)} of ${denominatorLabel})`)
 console.log(`  silent        ${silent}   (${denominatorLabel} ids with no recorded outcome)`)
-console.log(`no-suggestion   ${noSuggestion}   (asked, nothing worth showing)`)
+console.log(`no-suggestion   ${noSuggestion}`)
+for (const [status, count] of excluded) console.log(`  ${status.padEnd(14)}${count} (excluded)`)
+const reversed = [...undone].filter(id => byId.get(id)?.accepted && byId.get(id)?.shown).length
+console.log(`undone          ${reversed} (explicit undo after visible acceptance)`)
 console.log('')
-console.log(`acceptance (Tab)        ${pct(accepted, denominator)}`)
+console.log(`acceptance              ${pct(accepted, denominator)}`)
 console.log(`acceptance + followed   ${pct(taken, denominator)}`)
 
 // Per path: the three code paths ask the model different questions, so their rates are
@@ -258,9 +284,9 @@ if (conflictTotal > 0) {
   }
   if (acrossBuilds.size > 0) console.log(`  across an upgrade: ${acrossBuilds.size}  e.g. ${crossSample}`)
 }
-if (!CHECK && restoredTaken > 0) {
+if (!CHECK && (restoredTaken.size || restoredShown.size)) {
   console.log('')
-  console.log(`restored from cache: ${restoredTaken} taken (no capture row by design)`)
+  console.log(`restored from cache: ${restoredTaken.size} taken · ${restoredShown.size} shown · ${[...restoredTaken].filter(id => undone.has(id)).length} undone (old IDs may repeat)`)
 }
 if (!CHECK && captureWithoutId > 0) {
   console.log('')
