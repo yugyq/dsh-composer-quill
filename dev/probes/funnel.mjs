@@ -3,6 +3,7 @@
  * how many reached the screen, and what happened to them (accepted / followed /
  * ignored). Reads the plugin's own log locally — nothing here talks to the network.
  *
+ *   node dev/probes/funnel.mjs --check --strict-legacy  # fail on ambiguous historical IDs too
  *   node dev/probes/funnel.mjs                       # three weeks (the rotation keeps them)
  *   node dev/probes/funnel.mjs --days=1              # last 24 hours
  *   node dev/probes/funnel.mjs --build=0.33.24       # one plugin version
@@ -27,6 +28,7 @@ const buildFilter = arg('build')
 // `--check` prints only what a gate needs: the conflicts, and the reason for the exit
 // status. The full report stays the default, because a person reading it wants the
 // buckets, not one line.
+const STRICT_LEGACY = process.argv.includes('--strict-legacy')
 const CHECK = process.argv.includes('--check')
 // Answers exactly one question: may there be no log here? It never softens a
 // finding — a same-build conflict still exits 2 with this flag on.
@@ -96,9 +98,47 @@ let orphanAccepted = 0
 let orphanIgnored = 0
 const sameBuild = new Set()
 const acrossBuilds = new Map()
+const ambiguous = new Set()
+const loads = new Map()
+const outcomes = new Map()
+
+// Before 0.33.24 the host joined a draft fingerprint to a process-local
+// counter. A client module load is a possible boundary, not proof of restart.
+// Keep conflict detection separate from the first-outcome display counters.
+function checkOutcome(id, stage, row) {
+  const build = typeof row.build === 'string' ? row.build.trim() : ''
+  const legacy = /^0\.33\.(?:1[89]|2[0-3])$/.test(build) && /^[a-z0-9]+\.[a-z0-9]{1,7}-[1-9a-z][a-z0-9]{0,10}$/.test(id)
+  const load = legacy ? loads.get(build) ?? 0 : 0
+  if (!outcomes.has(id)) outcomes.set(id, new Map())
+  const builds = outcomes.get(id)
+  for (const [other, prev] of builds) {
+    if (other === build || prev.stage === stage) continue
+    if (!other || !build) sameBuild.add(id)
+    else acrossBuilds.set(id, `${other} → ${build}`)
+  }
+  const prev = builds.get(build)
+  if (prev && prev.stage !== stage) {
+    if (prev.load === load) sameBuild.add(id)
+    else ambiguous.add(id)
+  }
+  if (!prev || prev.load !== load) builds.set(build, { stage, load })
+}
+
 let noSuggestion = 0
 
 for (const row of rows) {
+  if (row.event === 'beacon' && row.stage === 'module' && row.build) {
+    loads.set(row.build, (loads.get(row.build) ?? 0) + 1)
+  }
+  // The build filter excludes mixed IDs from the rates, not from checks
+  // for two outcomes inside the selected build.
+  const stage = suggestionStage(row)
+  if (stage === 'accepted' || stage === 'ignored' || stage === 'followed') {
+    const id = row.id
+    if (typeof id === 'string' && id && (!id.startsWith('restored-') || id.startsWith('restored-v2-'))) {
+      checkOutcome(id, stage, row)
+    }
+  }
   if (buildFilter && mixed.has(row.id)) continue
   if (row.event === 'capture' && (typeof row.id !== 'string' || row.id === '')) {
     // Written before the id existed: it counts nothing, but saying so keeps `produced: 0`
@@ -106,7 +146,6 @@ for (const row of rows) {
     captureWithoutId += 1
     continue
   }
-  const stage = suggestionStage(row)
   const at = Date.parse(row.at)
   const offer = observe(offers, row, at, stage)
   if (stage === 'produced' && offer) {
@@ -147,25 +186,14 @@ for (const row of rows) {
       else orphanIgnored += 1
       continue
     }
-    if (offer.outcome === stage) {
-      if (stage === 'ignored') offer.reason ??= typeof row.reason === 'string' ? row.reason : 'unknown'
-    } else {
-      // Counted per id, not per row: a log that carries three stages for one
-      // suggestion is one thing to look at, not three.
-      const build = typeof row.build === 'string' ? row.build.trim() : ''
-      // Compared as plain strings: `0.33.9` and `0.33.10` differ, and so do
-      // `0.33.1` and `0.33.10`. Ordering is never consulted — the only order the
-      // report shows is which stage the log carried first.
-      if (build !== '' && offer.outcomeBuild !== '' && build !== offer.outcomeBuild) {
-        // Storage carried across an upgrade: the two stages come from two plugins,
-        // so this says nothing about the current one.
-        acrossBuilds.set(id, `${offer.outcomeBuild} → ${build}`)
-      } else {
-        sameBuild.add(id)
-      }
+    if (offer.outcome === 'ignored' && stage === 'ignored') {
+      offer.reason ??= typeof row.reason === 'string' ? row.reason : 'unknown'
     }
   }
 }
+
+// A known conflict always wins, even if another load of this ID is ambiguous.
+for (const id of sameBuild) ambiguous.delete(id)
 
 // Restores have their own legacy counters. A lone undo is not an orphan outcome.
 const entries = [...offers].filter(([id, offer]) =>
@@ -250,7 +278,11 @@ if (CHECK) {
   console.log(`funnel: ${rows.length} rows, ${produced} produced, ${sameBuild.size} same-build conflicts`)
 }
 
-const conflictTotal = sameBuild.size + acrossBuilds.size
+if (ambiguous.size) {
+  console.log(`ambiguous legacy ids: ${ambiguous.size} (module loads between outcomes, reuse possible; ${STRICT_LEGACY ? 'strict: exit 2' : 'warning, use --strict-legacy to fail'})`)
+  if (STRICT_LEGACY) process.exitCode = 2
+}
+const conflictTotal = new Set([...sameBuild, ...acrossBuilds.keys()]).size
 if (conflictTotal > 0) {
   const sample = [...sameBuild].slice(0, 3).join(', ')
   const crossSample = [...acrossBuilds].slice(0, 3).map(([id, pair]) => `${id} (${pair})`).join(', ')

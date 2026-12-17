@@ -124,7 +124,7 @@ npm run test:log -- 1             # 汇总最近 1 小时的诊断日志
 PROTOCOL 的退避阶梯、client 片段数，以及 `docs/*.md` 里的链接是否还能解析；还会核对**接口**：
 文档里出现的每个 `npm run x` 必须真的是脚本、写在某条探针命令后面的每个 `--flag` 必须真被那个脚本解析、
 `config.set({ key })` 的 key 必须在 `DEFAULT_CONFIG` 里（拼错就是静默无效）、每个配置项都必须在设置面板里有控件。
-任一处与代码不符就判失败。391 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
+任一处与代码不符就判失败。392 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
 
 - **host: pure helpers** — 解析器、`transcriptOf`、`sessionDigest`、语言闸、输入清洗、缓存开关
 - **host: compose prompt / one question for both transports** — `composePlan()` 的判定；同一个草稿走 SSE 与走 JSON 时系统提示词、用户提示词、`maxTokens`、`reasoningEffort` 必须逐字相同；JSON 重试并入正在跑的流
@@ -412,7 +412,10 @@ Linux 下先检查 `xdg-user-dir DOCUMENTS` 是否返回可写的绝对路径，
 
    - `npm run check:comments` —— 落在调用实参位置的块注释，上方必须空一行（`dev/tools/lint-comments.mjs`，只判形状不判措辞，JSDoc 与行内注释不在规则内）；
    - `npm run check:scratch` —— 临时脚本一律放 `dev/probes/`、文件名以 `_` 开头（`.gitignore` 已挡），并且要能过语法检查（`node --check` / `compile()` / `bash -n`）。
-   `2` 表示同一条建议在**同一个 build** 里被裁定两次——那是客户端违背了「一次展示只裁定一次」。
+   `2` 表示同版本 ID 有不同结局。按版本分别检测，不能让另一版本较早的事件遮住后续冲突。即使指定 `--build` 后混合 ID 不进入比率，所选版本内的冲突也要检查。新版恢复 ID 同样检查。
+
+   旧版归属不确定时单列 `ambiguous legacy ids`。仅限 0.33.18 至 0.33.23 的「草稿指纹加短进程序号」ID，且相异结局之间记录了该版本的客户端 module 加载。旧宿主重启可以复用序号，客户端重新加载本身不能证明宿主重启。不同加载段之间的此类记录默认告警。同段冲突优先，缺少版本、只有 dock 重挂载或新版 ID 均不豁免。诊断分类可重叠，统计仍采用首个结果。用 `npm run check:funnel -- --strict-legacy` 让不确定记录也返回 2。
+
    升级后出现 `across an upgrade` 是预期的，不会让退出码变红。
    `3` 表示**什么都没读到**（日志不存在，或窗口内 0 行）——那不是通过，是这台机器上没有可查的证据。
    全新 clone、没装过插件的机器上这是正常现象；把它接进自动化时加 `--allow-empty`，会打印
@@ -423,7 +426,8 @@ Linux 下先检查 `xdg-user-dir DOCUMENTS` 是否返回可写的绝对路径，
    | 日志不存在 | 3 | 0 |
    | 文件存在、窗口内 0 行 | 3 | 0 |
    | 有行、只有跨版本冲突 | 0 | 0 |
-   | 有行、出现同版本两阶段 | **2** | **2** |
+   | 仅旧版归属不确定 | 0（告警） | 0（告警） |
+   | 有行、出现同版本确定冲突 | **2** | **2** |
 
    最后一列只有第一、二行会变：这个开关只回答「这里允许没有日志吗」，不软化任何发现。
 5. 更新 `docs/`、`README.md`（英文）与 `README.zh.md`（中文）的变更表。

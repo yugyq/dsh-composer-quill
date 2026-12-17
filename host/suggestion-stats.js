@@ -31,7 +31,6 @@ export function observe(offers, row, at, stage = suggestionStage(row)) {
   else if (stage === 'undone') offer.undone = true
   else if (stage !== 'produced' && !offer.outcome) {
     offer.outcome = stage
-    offer.outcomeBuild = typeof build === 'string' ? build.trim() : ''
   }
   return offer
 }

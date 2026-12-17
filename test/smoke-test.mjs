@@ -7046,6 +7046,47 @@ group('the suggestion id: one per showing, shared by both halves of the join')
     assert.equal(/funnel: 3 rows, 1 produced, 1 same-build conflicts/.test(out), true)
   })
 
+  check('legacy ID reuse needs a module boundary and never hides a local conflict', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'quill-legacy-'))
+    const log = join(dir, 'composer-quill.log')
+    const run = (events, status, flags = []) => {
+      const lines = events.map(([stage, build, id], i) => JSON.stringify({
+        event: 'beacon', stage, build, id: stage === 'module' ? undefined : id,
+        at: new Date(Date.now() - (events.length - i) * 1000),
+      }))
+      writeFileSync(log + '.1', lines[0] + '\n')
+      writeFileSync(log, lines.slice(1).join('\n'))
+      const result = spawnSync(process.execPath, [fileURLToPath(new URL('../dev/probes/funnel.mjs', import.meta.url)), '--check', ...flags], {
+        env: { ...process.env, DSH_COMPOSER_QUILL_LOG: log }, encoding: 'utf8',
+      })
+      assert.equal(result.status, status, result.stderr + result.stdout)
+      return result.stdout
+    }
+    try {
+      const sequence = (build, id) => ['accepted', 'module', 'ignored'].map(stage => [stage, build, id])
+      const ambiguous = sequence('0.33.18', '5.abcd-7')
+      const [accepted, reload, ignored] = ambiguous
+      assert.match(run(ambiguous, 0), /ambiguous legacy ids: 1/)
+      run(ambiguous, 2, ['--strict-legacy'])
+      run([accepted, ignored], 2)
+      run([accepted, ['module', '0.33.19'], ignored], 2)
+      run([accepted, ['dock', '0.33.18'], ignored], 2)
+      run([...ambiguous, accepted], 2, ['--allow-empty'])
+      run([accepted, ignored, reload, accepted], 2)
+      run(sequence('0.33.24', '5.abcd-7'), 2)
+      run(sequence(undefined, '5.abcd-7'), 2)
+      run(sequence('0.33.18', 'q-current-7'), 2)
+      run(sequence('0.35.9', 'restored-v2-example-1'), 2)
+      const mixed = [accepted, ['accepted', '0.35.9', accepted[2]], ['ignored', '0.35.9', accepted[2]]]
+      run(mixed, 2)
+      run(mixed, 2, ['--build=0.35.9'])
+      run(mixed, 0, ['--build=0.33.18'])
+      run([accepted, ['adopted', ...accepted.slice(1)]], 0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   check('allow-empty excuses an absent log, never a same-build conflict', () => {
     // The flag answers one question only: "may there be no log here?". A finding must
     // still fail, or the opt-out becomes a way to silence the thing it exists to catch.
