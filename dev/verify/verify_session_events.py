@@ -29,10 +29,19 @@ DOCK_KEYS = """
       if (!window.__attribution) {
         const observer = window.__attribution = observeDraft()
         const field = e => e.target.closest?.('[data-composer-input]')
+        const text = editor => editor.innerText.replaceAll(String.fromCharCode(8203), '')
+        window.addEventListener('click', e => {
+          const button = e.target.closest?.('button')
+          if (!button || button.disabled || !['发送消息','Send message'].includes(button.ariaLabel)) return
+          const editors = button.closest('[data-composer-card]')?.querySelectorAll('[data-composer-input]')
+          if (editors?.length === 1) observer.submit(text(editors[0]))
+        }, true)
         window.addEventListener('keydown', e => {
           const editor = field(e)
+          if (editor && e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) &&
+              !e.shiftKey && !e.altKey && !e.isComposing) observer.nativeUndo(text(editor))
           if (editor && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 &&
-              !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) observer.submit(editor.innerText.replaceAll(String.fromCharCode(8203), ''))
+              !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) observer.submit(text(editor))
         }, true)
         window.addEventListener('input', e => {
           const editor = field(e)
@@ -41,7 +50,7 @@ DOCK_KEYS = """
         window.addEventListener('offline', () => observer.reset('offline'))
         window.addEventListener('pagehide', () => observer.reset('pagehide'))
       }
-      window.__attribution.render(session?.sessionId, session?.pendingSubmissions, input?.draft)
+      window.__attribution.render(session?.sessionId, session?.pendingSubmissions, input?.draft, input?.attachmentIds)
       for (const [group, value] of Object.entries({props, input, inputActions, session})) {
         for (const key of Object.keys(value ?? {})) seen.add(group + '.' + key)
       }
@@ -88,7 +97,7 @@ def instrument(root):
                 undo = b'if (offer.id) report(\'undone\''
                 assert data.count(hook) == data.count(undo) == 1
                 data = data.replace(marker, marker + DOCK_KEYS.encode())
-                data = data.replace(hook, hook + b'\n window.__attribution.accept(live.sessionId, acceptedId, applied)\n')
+                data = data.replace(hook, hook + b'\n window.__attribution.accept(live.sessionId, acceptedId, applied, editorNow)\n')
                 data = data.replace(undo, b'window.__attribution.undo(sessionId, offer.id)\n' + undo)
                 probe = (ROOT / 'dev/probes/submission.mjs').read_bytes().replace(b'export function', b'function')
                 data = b'(() => {\n' + probe + b'\n' + data + b'\n})()\n'
@@ -142,6 +151,17 @@ class Model(BaseHTTPRequestHandler):
         for event, data in frames:
             body = json.dumps(dict(type=event, **data))
             self.wfile.write(f'event: {event}\ndata: {body}\n\n'.encode())
+
+
+def summarize(rows, receipts):
+    summary = subprocess.run(
+        ['node', '--input-type=module', '-e',
+         "import {summarize} from './dev/probes/submission.mjs';"
+         "import {readFileSync} from 'node:fs';"
+         "console.log(JSON.stringify(summarize(...JSON.parse(readFileSync(0,'utf8')))))"],
+        input=json.dumps([rows, receipts]).encode(),
+        cwd=ROOT, capture_output=True, check=True)
+    return json.loads(summary.stdout)
 
 
 def main():
@@ -337,14 +357,7 @@ def main():
                        matched(peer.evaluate('Array.from(window.__quillPending.keys())'))]
             print('Pending matches by window:', matches)
             assert matches == [[1, 2, 3], [4, 5, 6, 7, 8], [9]], 'submission attribution ambiguous'
-            summary = subprocess.run(
-                ['node', '--input-type=module', '-e',
-                 "import {summarize} from './dev/probes/submission.mjs';"
-                 "import {readFileSync} from 'node:fs';"
-                 "console.log(JSON.stringify(summarize(...JSON.parse(readFileSync(0,'utf8')))))"],
-                input=json.dumps([rows, list(server.receipts.values())]).encode(),
-                cwd=ROOT, capture_output=True, check=True)
-            result = json.loads(summary.stdout)
+            result = summarize(rows, list(server.receipts.values()))
             print('Attribution:', result)
             assert result['unchanged'] == 2 and result['edited'] == result['undone'] == 1
             assert result['unknown'] == 2 and result['reasons'].get('cleared', 0) >= 1

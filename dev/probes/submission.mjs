@@ -2,6 +2,10 @@
 export function observeDraft(lifetime = 30_000) {
   const rows = []
   const seen = new Set()
+  // Per-editor prototype limits. Overload must not produce a partial denominator.
+  const tooLarge = value => typeof value !== 'string' || value.length > 16_384
+  let files = []
+  let overflow = false
   let active = null
   let session
   let blocked = false
@@ -18,13 +22,30 @@ export function observeDraft(lifetime = 30_000) {
   }
 
   return {
-    render(scope, pending = [], draft) {
+    render(scope, pending = [], draft, attachments = []) {
+      files = attachments ?? []
+      if (overflow) return
+      if (pending.length > 64 || pending.some(p => (p.requestId?.length ?? 0) > 256)) {
+        overflow = true
+        stop('capacity')
+        return
+      }
       if (scope !== session) {
         reset('session-change')
         session = scope
       }
+      if (active?.undoIntent && draft !== active.applied) {
+        stop(draft === active.before ? 'native-undo' : 'undo-uncertain')
+      }
       const fresh = pending.filter(p => p.requestId && !seen.has(p.requestId))
-      for (const p of fresh) seen.add(p.requestId)
+      for (const p of fresh) {
+        if (seen.size >= 128) {
+          overflow = true
+          stop('capacity')
+          return
+        }
+        seen.add(p.requestId)
+      }
       if (!fresh.length) {
         if (draft === '' && !active?.submitted) reset('cleared')
         return
@@ -35,7 +56,8 @@ export function observeDraft(lifetime = 30_000) {
         return
       }
       const [item] = fresh
-      if (fresh.length !== 1 || item.text !== active.submitted) {
+      if (fresh.length !== 1 || item.text !== active.submitted ||
+          (item.attachments?.length ?? 0) !== active.files.length) {
         stop('ambiguous-submit')
         return
       }
@@ -47,7 +69,12 @@ export function observeDraft(lifetime = 30_000) {
       clearTimeout(active.timer)
       active = null
     },
-    accept(scope, id, applied) {
+    accept(scope, id, applied, before) {
+      if (overflow || rows.length >= 64) {
+        overflow = true
+        stop('capacity')
+        return
+      }
       if (active) {
         stop('multiple')
         blocked = true
@@ -56,13 +83,21 @@ export function observeDraft(lifetime = 30_000) {
       rows.push(row)
       if (blocked) row.reason = 'multiple'
       else if (!scope || scope !== session || !id || !applied) row.reason = 'invalid'
-      else {
+      else if (tooLarge(applied) || (before != null && tooLarge(before)) ||
+               files.length > 32 || files.some(file => typeof file !== 'string' || file.length > 256)) {
+        row.reason = 'oversized'
+      } else {
         const timer = setTimeout(() => stop('expired'), lifetime)
-        active = { id, applied, row, timer }
+        active = { id, applied, row, timer, before, files: [...files] }
       }
     },
     undo(scope, id) {
       if (active && session === scope && active.id === id) stop('undone')
+    },
+    nativeUndo(text) {
+      if (!active) return
+      if (active.submitted || active.applied !== text || typeof active.before !== 'string') stop('undo-uncertain')
+      else active.undoIntent = true
     },
     input(empty) {
       if (active?.submitted && !empty) stop('changed-after-submit')
@@ -70,7 +105,11 @@ export function observeDraft(lifetime = 30_000) {
       if (!active?.submitted) reset('cleared')
     },
     submit(text) {
-      if (active?.submitted || !text) stop('ambiguous-submit')
+      if (active?.undoIntent) stop('undo-uncertain')
+      if (active && (active.files.length !== files.length || active.files.some((f,i) => f !== files[i]))) {
+        stop('attachment-change')
+      }
+      if (active?.submitted || !text || tooLarge(text)) stop('ambiguous-submit')
       if (active) active.submitted = text
     },
     reset,
@@ -79,6 +118,11 @@ export function observeDraft(lifetime = 30_000) {
       if (active) stop(active.submitted ? 'missing-pending' : 'missing-submit')
       reset('finished')
       seen.clear()
+      files = []
+      if (overflow) {
+        rows.length = 0
+        throw new Error('discard incomplete observation batch')
+      }
       return rows.splice(0)
     },
   }
@@ -101,7 +145,7 @@ export function summarize(rows, receipts) {
   const result = { unchanged: 0, edited: 0, undone: 0, unknown: 0, reasons: {} }
   for (const r of rows) {
     const n = writes.get(key(r))?.size ?? 0
-    if (r.reason === 'undone') result.undone++
+    if (r.reason === 'undone' || r.reason === 'native-undo') result.undone++
     else if (n === 1 && claims.get(key(r)) === 1 && typeof r.edited === 'boolean') {
       if (r.edited) result.edited++
       else result.unchanged++

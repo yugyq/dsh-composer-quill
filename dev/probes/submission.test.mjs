@@ -145,3 +145,78 @@ test('two sessions may reuse a request identifier', () => {
   assert.equal(result.unknown, 1)
   assert.equal(result.unchanged, 1)
 })
+
+test('native undo requires a matching before and after draft', () => {
+  const e = observeDraft()
+  e.render('a')
+  e.accept('a', 'one', text, 'original')
+  e.nativeUndo(text)
+  e.render('a', [], 'original')
+  check(e, 'undone')
+})
+
+test('Ctrl+Z alone or undo of a later edit is not proof of reversal', () => {
+  for (const next of [text, 'another edit']) {
+    const e = observeDraft()
+    e.render('a')
+    e.accept('a', 'one', text, 'original')
+    e.nativeUndo(text)
+    e.render('a', [], next)
+    send(e)
+    check(e, 'unknown')
+  }
+})
+
+test('unchanged attachment set and matching echo count allow text comparison', () => {
+  const e = observeDraft()
+  e.render('a', [], '', ['pic'])
+  e.accept('a', 'one', text)
+  e.submit(text)
+  e.render('a', [{ ...pending, attachments: [{}] }], '', [])
+  check(e, 'unchanged')
+})
+
+test('attachment change or missing attachment in echo stays unknown', () => {
+  for (const files of [['pic'], ['different'], []]) {
+    const e = observeDraft()
+    e.render('a', [], '', ['pic'])
+    e.accept('a', 'one', text)
+    e.render('a', [], text, files)
+    e.submit(text)
+    e.render('a', [{ ...pending, attachments: files[0] === 'pic' ? [] : [{}] }])
+    check(e, 'unknown')
+  }
+})
+
+test('reconnection starts a clean observation after a missed submission', () => {
+  const e = begin()
+  e.submit(text)
+  e.reset('offline')
+  e.render('a', [{ ...pending, requestId: 'stale' }])
+  e.accept('a', 'new', text)
+  send(e)
+  const result = summarize(e.finish(), [receipt, { ...receipt, request: 'stale', seq: 9 }])
+  assert.equal(result.unchanged, 1)
+  assert.deepEqual(result.reasons, { offline: 1 })
+})
+
+test('oversized text is not retained or attributed', () => {
+  const e = observeDraft()
+  e.render('a')
+  e.accept('a', 'one', text.repeat(1024))
+  send(e)
+  check(e, 'unknown')
+})
+
+test('bounded batches reject overflow instead of truncating the denominator', () => {
+  const e = observeDraft()
+  e.render('a')
+  for (let i = 0; i < 65; i++) {
+    e.accept('a', String(i), text)
+    e.reset('offline')
+  }
+  assert.throws(() => e.finish(), /incomplete observation batch/)
+  const busy = observeDraft()
+  for (let i = 0; i < 129; i++) busy.render('a', [{ requestId: String(i) }])
+  assert.throws(() => busy.finish(), /incomplete observation batch/)
+})
