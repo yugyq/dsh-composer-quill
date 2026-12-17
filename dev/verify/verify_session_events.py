@@ -74,10 +74,14 @@ OBSERVER = """
         x.type === 'agent/inbox/spliced' && x.seq < e.seq &&
         x.data.inserted.some(m => m.source?.kind === 'user' && m.source.rpcId === source.rpcId)
       ).map(x => [x.data.target, x.data.removedCount ?? 0]) : []
+      const content = e.data.content
+      const caseId = fixtures.findIndex(f => content?.[0]?.type === 'text' &&
+        typeof content[0].text === 'string' && content[0].text.startsWith(f.before))
+      const sample = fixtures[caseId]
+      const kept = sample ? retainedAppend(sample.before, sample.applied, content) : null
       fetch(process.env.QUILL_TEST_RECEIPT_URL, {
         method:'POST', body:JSON.stringify({seq:e.seq,request:source.rpcId,session:session.id,source:source.kind,op:e.surfaceOp,
-          path, fixture:fixtures.findIndex(text => e.data.content?.length === 1 &&
-            e.data.content[0].type === 'text' && e.data.content[0].text === text)})
+          path, caseId, kept, exact:!!sample && content.length === 1 && content[0].text === sample.expected})
       }).catch(() => {})
     }
     const turns = session.snapshotEvents().filter(x => x.type === 'turn/start').map(x => [x.seq,x.data.turn])
@@ -101,7 +105,8 @@ def instrument(root):
             if item.name == 'package/index.js':
                 marker = b'export function apply(ctx) {'
                 assert data.count(marker) == 1
-                data = b"import {appendFileSync as probeAppend} from 'node:fs'\n" + data.replace(
+                compare = (ROOT / 'dev/probes/retention.mjs').read_bytes().replace(b'export function', b'function')
+                data = compare + b'\n' + b"import {appendFileSync as probeAppend} from 'node:fs'\n" + data.replace(
                     marker, marker + OBSERVER.encode())
                 item.size = len(data)
             if item.name == 'package/client.js':
@@ -169,27 +174,32 @@ class Model(BaseHTTPRequestHandler):
             self.wfile.write(f'event: {event}\ndata: {body}\n\n'.encode())
 
 
-def summarize(rows, receipts):
+def summarize(rows, receipts, displays=None):
+    entry = 'layers' if displays is not None else 'summarize'
+    args = [rows, receipts] if displays is None else [rows, receipts, displays]
     summary = subprocess.run(
         ['node', '--input-type=module', '-e',
-         "import {summarize} from './dev/probes/submission.mjs';"
+         f"import {{{entry}}} from './dev/probes/submission.mjs';"
          "import {readFileSync} from 'node:fs';"
-         "console.log(JSON.stringify(summarize(...JSON.parse(readFileSync(0,'utf8')))))"],
-        input=json.dumps([rows, receipts]).encode(),
+         f"console.log(JSON.stringify({entry}(...JSON.parse(readFileSync(0,'utf8')))))"],
+        input=json.dumps(args).encode(),
         cwd=ROOT, capture_output=True, check=True)
     return json.loads(summary.stdout)
 
 
-def verify_queue(page, peer, server, observed, wait):
+def verify_queue(page, peer, server, observed, wait, events):
     editor = page.locator(EDITOR + ':visible').first
     other = peer.locator(EDITOR + ':visible').first
     remove = page.get_by_role('button', name='删除排队消息', exact=True)
+    accepted = []
+    shown = 0
     for i, action in enumerate(QUEUE_CASES):
         print('Testing queue:', action)
         page.bring_to_front()
         draft = queue_draft(i)
         editor.fill(draft)
         page.locator('[data-composer-quill="proposal-preview"]:visible').wait_for(timeout=6000)
+        shown += 1  # One controlled visible offer per case, not production telemetry.
         editor.press('Tab')
         page.locator('[data-composer-quill="dock-undo"]:visible').wait_for(timeout=4000)
         assert editor.inner_text() == draft + TAIL
@@ -214,10 +224,12 @@ def verify_queue(page, peer, server, observed, wait):
             rows = page.evaluate('window.__attribution.finish()')
             assert len(rows) == 1 and rows[0].get('request') == request, [r['reason'] for r in rows]
             assert rows[0]['edited'] is False
+            accepted.append(dict(rows[0], fixture=i))
             assert not any(r['request'] == request for r in server.receipts.copy().values())
             remove.evaluate("b => b.closest('li').setAttribute('data-test-item','edit')")
             item = page.locator('li[data-test-item=edit]')
-            edits = {'edit': [draft], 'restore': [draft, draft + TAIL]}
+            edits = {'edit': [draft], 'restore': [draft, draft + TAIL],
+                     'extend': [draft + TAIL + EXTRA]}
             for replacement in edits.get(action, []):
                 item.get_by_role('button').first.click(timeout=2500)
                 item.locator('textarea').fill(replacement, timeout=2000)
@@ -242,7 +254,9 @@ def verify_queue(page, peer, server, observed, wait):
             page.wait_for_timeout(50)
         receipts = [server.receipts[e['seq']] for e in writes]
         matches = [r for r in receipts if r['request'] == request and r['session'] == rows[0]['session']]
-        assert [r['fixture'] for r in matches] == ([] if action == 'cancel' else [2*i + int(action == 'edit')])
+        assert [(r['caseId'], r['exact']) for r in matches] == ([] if action == 'cancel' else [(i, True)])
+        if matches:
+            assert matches[0]['kept'] is (action != 'edit')
         result = summarize(rows, receipts)
         assert result['unknown' if action == 'cancel' else 'unchanged'] == 1
         splices = observed('splice')[offset:]
@@ -257,11 +271,26 @@ def verify_queue(page, peer, server, observed, wait):
                 expected.append(['next-step', 0])
             assert path == expected, path
         print(action, 'writes', len(matches), 'replacements', discarded.count(1),
-              'final matches acceptance', matches[0]['fixture'] == 2*i if matches else None)
+              'tail retained', matches[0]['kept'] if matches else None)
         page.wait_for_timeout(500)
 
+    report = summarize(accepted, receipts, {'shown': shown})
+    # IDs are required for the in-memory join, never for the saved trace.
+    trace = events.read_text(encoding='utf-8')
+    aggregate = json.dumps(report, ensure_ascii=False)
+    transport = json.dumps([accepted, receipts], ensure_ascii=False)
+    for marker in [TAIL, EXTRA, *(queue_draft(i) for i in range(shown))]:
+        assert marker not in trace + aggregate + transport, 'fixture text leaked'
+    for row in accepted:
+        assert row['request'] not in trace + aggregate and row['session'] not in trace + aggregate
+    print('Layers:', report)
+    assert report['acceptance'] == dict(shown=6, accepted=6, unknown=0, rate=1)
+    assert report['submission'] == dict(accepted=6, confirmed=5, undone=0, unknown=1, confirmedShare=5/6)
+    assert report['retention'] == dict(kept=4, absent=1, unknown=0, checked=5, rate=4/5)
 
-QUEUE_CASES = ('plain', 'edit', 'restore', 'cancel', 'steer')
+
+EXTRA = '请按优先级排序。'
+QUEUE_CASES = ('plain', 'edit', 'restore', 'cancel', 'steer', 'extend')
 
 
 def queue_draft(i):
@@ -290,8 +319,13 @@ def main():
         if args.queue:
             server.gate = Event()
             server.gate.set()
-            env['QUILL_TEST_FIXTURES'] = json.dumps([queue_draft(i) + suffix for i in range(len(QUEUE_CASES))
-                                                     for suffix in (TAIL, '')])
+            fixtures = []
+            for i, action in enumerate(QUEUE_CASES):
+                before = queue_draft(i)
+                applied = before + TAIL
+                expected = {'edit': before, 'extend': applied + EXTRA}.get(action, applied)
+                fixtures.append(dict(before=before, applied=applied, expected=expected))
+            env['QUILL_TEST_FIXTURES'] = json.dumps(fixtures)
         install(launcher, root, env, instrument(root), version)
         browser = pw.chromium.launch(executable_path=CHROME or None)
         events = root / 'events.jsonl'
@@ -326,7 +360,7 @@ def main():
                 wait('turn/end', 1)
                 peer = connect(url, log)
                 peer.get_by_text('Fixture reply.', exact=True).first.click(timeout=5500)
-                verify_queue(page, peer, server, observed, wait)
+                verify_queue(page, peer, server, observed, wait, events)
                 return
             expected = ['第1组请帮我整理这段日志并指出',
                         '第2组请帮我整理这段日志并指出' + TAIL + '限三项。',

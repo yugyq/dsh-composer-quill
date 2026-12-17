@@ -161,6 +161,11 @@ export function observeDraft(lifetime = 30_000, now = Date.now) {
 // Close a finite batch only once both sides have been observed. Arrival order
 // does not matter. Multiple contenders invalidate all claims on that receipt.
 export function summarize(rows, receipts) {
+  return classify(rows, receipts)
+}
+
+function classify(rows, receipts, confirmed) {
+  const evidence = new Map()
   const key = r => JSON.stringify([r.session, r.request])
   const writes = new Map()
   const claims = new Map()
@@ -177,6 +182,12 @@ export function summarize(rows, receipts) {
     owners.set(slot, key(r))
     if (!writes.has(key(r))) writes.set(key(r), new Set())
     writes.get(key(r)).add(r.seq)
+    if (confirmed) {
+      const prior = evidence.get(key(r))
+      // Conflicting duplicate payloads invalidate retention, not the write.
+      if (prior === undefined) evidence.set(key(r), { fixture: r.caseId, kept: r.kept })
+      else if (prior && (prior.fixture !== r.caseId || prior.kept !== r.kept)) evidence.set(key(r), null)
+    }
   }
   for (const r of rows) {
     if (r.request) claims.set(key(r), (claims.get(key(r)) ?? 0) + 1)
@@ -186,6 +197,7 @@ export function summarize(rows, receipts) {
     const n = writes.get(key(r))?.size ?? 0
     if (r.reason === 'undone' || r.reason === 'native-undo') result.undone++
     else if (n === 1 && !conflicts.has(key(r)) && claims.get(key(r)) === 1 && typeof r.edited === 'boolean') {
+      confirmed?.(r, evidence.get(key(r)))
       if (r.edited) result.edited++
       else result.unchanged++
     } else {
@@ -195,4 +207,28 @@ export function summarize(rows, receipts) {
     }
   }
   return result
+}
+
+// Each row is one observed insertion. Display outcomes are pre-deduplicated
+// upstream. A missing receipt cannot prove that the user did not send.
+export function layers(rows, receipts, { shown, unknown = 0 }) {
+  const accepted = rows.length
+  if (![shown, unknown].every(n => Number.isSafeInteger(n) && n >= 0) || unknown > shown - accepted) {
+    throw new RangeError('inconsistent display counts')
+  }
+  const retention = { kept: 0, absent: 0, unknown: 0 }
+  const result = classify(rows, receipts, (row, evidence) => {
+    if (evidence && Number.isSafeInteger(row.fixture) && row.fixture >= 0 &&
+        row.fixture === evidence.fixture && typeof evidence.kept === 'boolean') {
+      retention[evidence.kept ? 'kept' : 'absent']++
+    } else retention.unknown++
+  })
+  const confirmed = result.unchanged + result.edited
+  const checked = retention.kept + retention.absent
+  return {
+    acceptance: { shown, accepted, unknown, rate: shown > unknown ? accepted / shown : null },
+    submission: { accepted, confirmed, undone: result.undone, unknown: result.unknown,
+      confirmedShare: accepted ? confirmed / accepted : null },
+    retention: { ...retention, checked, rate: checked ? retention.kept / checked : null },
+  }
 }
