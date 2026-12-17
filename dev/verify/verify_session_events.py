@@ -100,7 +100,7 @@ LOCAL_DOCK = """
         if (!binding?.eventSource) return
         const dispose = local.bind(binding)
         window.__localCheck = {
-          ready: local.ready,
+          ready: local.ready, submit: local.submit,
           finish: () => {
             window.__attribution.finish()
             return local.finish()
@@ -150,9 +150,9 @@ def instrument(root, client_only=False):
                     data = data.replace(b'attachments: attachmentPort(ctx)',
                                         b'attachments: attachmentPort(ctx), probeSessions: ctx.sessions')
                     dock = LOCAL_DOCK + dock.replace('observer.submit(text(editors[0]))',
-                                                    '{ local.submit(); observer.submit(text(editors[0])) }')
+                                                    '{ window.__localCheck?.submit(); observer.submit(text(editors[0])) }')
                     dock = dock.replace('observer.submit(text(editor))',
-                                        '{ local.submit(); observer.submit(text(editor)) }')
+                                        '{ window.__localCheck?.submit(); observer.submit(text(editor)) }')
                     dock = dock.replace('window.__attribution.render(', 'const linked = window.__attribution.render(')
                     dock += '\n if (linked) local.link([linked])\n'
                     data = data.replace(hook, hook + b'\n local.accept(live.sessionId, editorNow, applied)\n')
@@ -212,7 +212,7 @@ class Model(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
-        if hasattr(self.server, 'gate') and not self.server.gate.wait(25):
+        if hasattr(self.server, 'gate') and not self.server.gate.wait(55):
             return
         time.sleep(self.server.delay)
         for event, data in frames:
@@ -375,7 +375,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--queue', action='store_true')
     parser.add_argument('--client-only', action='store_true', help='run queue checks without host receipts')
+    parser.add_argument('--overlap', action='store_true', help='client-only multi-page, disconnect and expiry checks')
     args = parser.parse_args()
+    args.client_only = args.client_only or args.overlap
     args.queue = args.queue or args.client_only
     launcher = Path(shutil.which('dsh.cmd' if os.name == 'nt' else 'dsh'))
     version = json.loads((ROOT / 'package.json').read_text())['version']
@@ -420,8 +422,10 @@ def main():
                 page.wait_for_timeout(100)
             raise AssertionError((kind, count, read_rows(events)[-4:]))
 
-        def connect(url, log):
+        def connect(url, log, sockets=None):
             p = browser.new_context(locale='zh-CN').new_page()
+            if sockets:
+                p.route_web_socket('**/*', sockets.route)
             p.route('**/composer-quill/predict', lambda route: mock_completion(route)
                     if route.request.post_data_json.get('mode') == 'compose'
                     else route.fulfill(json={'candidates':[]}))
@@ -430,7 +434,11 @@ def main():
             return p
 
         with start_host(launcher, root, env, 'first') as (url, log):
-            page = connect(url, log)
+            sockets = None
+            if args.overlap:
+                from verify_submission_overlap import SocketGate, verify_overlap
+                sockets = SocketGate()
+            page = connect(url, log, sockets)
             page.get_by_role('button', name=re.compile('^(新建会话|New session|New chat)$')).first.click()
             editor = page.locator(EDITOR + ':visible').first
             page.wait_for_timeout(1000)
@@ -440,7 +448,10 @@ def main():
                 wait('turn/end', 1)
                 peer = connect(url, log)
                 peer.get_by_text('Fixture reply.', exact=True).first.click(timeout=5500)
-                verify_queue(page, peer, server, observed, wait, events, args.client_only)
+                if args.overlap:
+                    verify_overlap(page, peer, server, observed, wait, sockets, events)
+                else:
+                    verify_queue(page, peer, server, observed, wait, events, args.client_only)
                 return
             expected = ['第1组请帮我整理这段日志并指出',
                         '第2组请帮我整理这段日志并指出' + TAIL + '限三项。',

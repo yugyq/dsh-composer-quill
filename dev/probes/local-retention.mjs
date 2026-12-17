@@ -29,9 +29,15 @@ export function localRetention(lifetime = 30000, now = Date.now) {
       const { seq, data } = entry.event
       if (data.source?.kind !== 'user') continue
       const request = data.source.rpcId
-      if (!request || !Number.isSafeInteger(seq) || seq < 0 || state.write) return clear()
+      if (!request || !Number.isSafeInteger(seq) || seq < 0) return clear()
+      // Once both sides agree, another page can append its own message.
+      // Reused IDs, non-increasing sequences and unlinked writes stay ambiguous.
+      if (state.write) {
+        if (state.request && request !== state.request && seq > state.write.seq) continue
+        return clear()
+      }
       if (state.request && state.request !== request) return clear()
-      state.write = { request, kept: retainedAppend(state.before, state.applied, data.content) }
+      state.write = { request, seq, kept: retainedAppend(state.before, state.applied, data.content) }
       // The echo can arrive later. Only the decision and identity are needed.
       state.before = state.applied = undefined
     }

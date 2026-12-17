@@ -82,3 +82,24 @@ test('missing or released bindings cannot start an observation', () => {
   t.link()
   assert.deepEqual(t.probe.finish(), unknown)
 })
+
+test('later independent writes cannot erase a matched local submission', () => {
+  for (const early of [true, false]) {
+    const t = setup()
+    if (early) t.emit()
+    t.link()
+    if (!early) t.emit()
+    t.emit({ request: 'peer', seq: 2, text: 'A' })
+    assert.deepEqual(t.probe.finish(), { confirmed: true, kept: true })
+  }
+})
+
+test('overlapping request or sequence still invalidates the match', () => {
+  for (const next of [{ request: 'peer', seq: 1 }, { seq: 2 }, { request: 'peer', seq: 0 }]) {
+    const t = setup()
+    t.link()
+    t.emit()
+    t.emit(next)
+    assert.deepEqual(t.probe.finish(), unknown)
+  }
+})
