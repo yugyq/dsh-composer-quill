@@ -1,5 +1,6 @@
 """Isolated DSH Web capability probe. Uses a synthetic Messages endpoint only."""
 from contextlib import ExitStack
+import argparse
 import io
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from playwright.sync_api import sync_playwright
 from verify_installed import CHROME, EDITOR, install, mock_completion, TAIL, open_composer, read_rows, start_host
 
@@ -32,7 +33,7 @@ DOCK_KEYS = """
         const text = editor => editor.innerText.replaceAll(String.fromCharCode(8203), '')
         window.addEventListener('click', e => {
           const button = e.target.closest?.('button')
-          if (!button || button.disabled || !['发送消息','Send message'].includes(button.ariaLabel)) return
+          if (!button || button.disabled || !['发送消息','Send message','排队发送'].includes(button.ariaLabel)) return
           const editors = button.closest('[data-composer-card]')?.querySelectorAll('[data-composer-input]')
           if (editors?.length === 1) observer.submit(text(editors[0]))
         }, true)
@@ -56,14 +57,27 @@ DOCK_KEYS = """
       }
 """
 OBSERVER = """
+  const fixtures = JSON.parse(process.env.QUILL_TEST_FIXTURES || '[]')
   const note = row => probeAppend(process.env.DSH_HOME + '/events.jsonl', JSON.stringify(row) + '\\n')
   ctx.on('session/event', (session, e) => {
+    if (fixtures.length && e.type === 'agent/inbox/spliced') {
+      const { target, removedCount = 0, inserted, outcome } = e.data
+      note({type:'splice', target, removedCount, added:inserted.length, outcome})
+    }
     if (e.type.includes('compact')) note({type:e.type,seq:e.seq})
     if (!['user/message','turn/start','turn/end','assistant/message'].includes(e.type)) return
     const source = e.data?.source
     if (source?.kind === 'user' && source.rpcId != null) {
+      // Only the synthetic probe scans its short session history. Return
+      // structural flags, never content or hashes of content.
+      const path = fixtures.length ? session.snapshotEvents().filter(x =>
+        x.type === 'agent/inbox/spliced' && x.seq < e.seq &&
+        x.data.inserted.some(m => m.source?.kind === 'user' && m.source.rpcId === source.rpcId)
+      ).map(x => [x.data.target, x.data.removedCount ?? 0]) : []
       fetch(process.env.QUILL_TEST_RECEIPT_URL, {
-        method:'POST', body:JSON.stringify({seq:e.seq,request:source.rpcId,session:session.id,source:source.kind,op:e.surfaceOp})
+        method:'POST', body:JSON.stringify({seq:e.seq,request:source.rpcId,session:session.id,source:source.kind,op:e.surfaceOp,
+          path, fixture:fixtures.findIndex(text => e.data.content?.length === 1 &&
+            e.data.content[0].type === 'text' && e.data.content[0].text === text)})
       }).catch(() => {})
     }
     const turns = session.snapshotEvents().filter(x => x.type === 'turn/start').map(x => [x.seq,x.data.turn])
@@ -147,6 +161,8 @@ class Model(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
+        if hasattr(self.server, 'gate') and not self.server.gate.wait(25):
+            return
         time.sleep(self.server.delay)
         for event, data in frames:
             body = json.dumps(dict(type=event, **data))
@@ -164,7 +180,98 @@ def summarize(rows, receipts):
     return json.loads(summary.stdout)
 
 
+def verify_queue(page, peer, server, observed, wait):
+    editor = page.locator(EDITOR + ':visible').first
+    other = peer.locator(EDITOR + ':visible').first
+    remove = page.get_by_role('button', name='删除排队消息', exact=True)
+    for i, action in enumerate(QUEUE_CASES):
+        print('Testing queue:', action)
+        page.bring_to_front()
+        draft = queue_draft(i)
+        editor.fill(draft)
+        page.locator('[data-composer-quill="proposal-preview"]:visible').wait_for(timeout=6000)
+        editor.press('Tab')
+        page.locator('[data-composer-quill="dock-undo"]:visible').wait_for(timeout=4000)
+        assert editor.inner_text() == draft + TAIL
+        # Quill suppresses predictions while running. Start work from another
+        # page only AFTER a genuine acceptance. No overrides of running state.
+        starts = len(observed('turn/start'))
+        offset = len(observed('splice'))
+        server.gate.clear()
+        try:
+            peer.bring_to_front()
+            other.fill(f'Hold the model {i}')
+            other.press('Enter')
+            wait('turn/start', starts + 1)
+            page.bring_to_front()
+            queue = page.get_by_role('button', name='排队发送', exact=True)
+            queue.wait_for(timeout=4000)
+            assert editor.inner_text() == draft + TAIL
+            queue.click(timeout=3000)
+            remove.wait_for(timeout=3000)
+            page.wait_for_function('n => window.__quillPending.size === n', arg=i + 2, timeout=3000)
+            request = page.evaluate('Array.from(window.__quillPending).at(-1)')
+            rows = page.evaluate('window.__attribution.finish()')
+            assert len(rows) == 1 and rows[0].get('request') == request, [r['reason'] for r in rows]
+            assert rows[0]['edited'] is False
+            assert not any(r['request'] == request for r in server.receipts.copy().values())
+            remove.evaluate("b => b.closest('li').setAttribute('data-test-item','edit')")
+            item = page.locator('li[data-test-item=edit]')
+            edits = {'edit': [draft], 'restore': [draft, draft + TAIL]}
+            for replacement in edits.get(action, []):
+                item.get_by_role('button').first.click(timeout=2500)
+                item.locator('textarea').fill(replacement, timeout=2000)
+                item.get_by_role('button').first.click(timeout=2000)
+                remove.wait_for(timeout=2500)
+            if action == 'cancel':
+                remove.click(timeout=2500)
+            if action == 'steer':
+                item.get_by_role('button').last.click(timeout=2500)
+            if action in ('cancel', 'steer'):
+                remove.wait_for(state='hidden', timeout=3000)
+        finally:
+            server.gate.set()
+        turns = 1 if action in ('cancel', 'steer') else 2
+        wait('turn/end', starts + turns)
+        assert all(e['reason'] == 'completed' for e in observed('turn/end')[starts:])
+        # Wait for asynchronous loopback delivery of every user append.
+        writes = [e for e in observed('user/message') if e['source'] == 'user' and e['op'] == 'append']
+        for _ in range(50):
+            if all(e['seq'] in server.receipts for e in writes):
+                break
+            page.wait_for_timeout(50)
+        receipts = [server.receipts[e['seq']] for e in writes]
+        matches = [r for r in receipts if r['request'] == request and r['session'] == rows[0]['session']]
+        assert [r['fixture'] for r in matches] == ([] if action == 'cancel' else [2*i + int(action == 'edit')])
+        result = summarize(rows, receipts)
+        assert result['unknown' if action == 'cancel' else 'unchanged'] == 1
+        splices = observed('splice')[offset:]
+        # The synthetic session contains only one pending message at a time.
+        # Even a steer or edit can report canceled for the original queue slot.
+        discarded = [s['added'] for s in splices if s.get('outcome') == 'canceled']
+        assert discarded == ([0] if action in ('cancel', 'steer') else [1] * len(edits.get(action, [])))
+        if matches:
+            path = matches[0]['path']
+            expected = [['next-turn', 0]] + [['next-turn', 1]] * len(edits.get(action, []))
+            if action == 'steer':
+                expected.append(['next-step', 0])
+            assert path == expected, path
+        print(action, 'writes', len(matches), 'replacements', discarded.count(1),
+              'final matches acceptance', matches[0]['fixture'] == 2*i if matches else None)
+        page.wait_for_timeout(500)
+
+
+QUEUE_CASES = ('plain', 'edit', 'restore', 'cancel', 'steer')
+
+
+def queue_draft(i):
+    return f'第{i}组请帮我整理这段日志并指出'
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--queue', action='store_true')
+    args = parser.parse_args()
     launcher = Path(shutil.which('dsh.cmd' if os.name == 'nt' else 'dsh'))
     version = json.loads((ROOT / 'package.json').read_text())['version']
     with tempfile.TemporaryDirectory(prefix='quill-events-', ignore_cleanup_errors=True) as td, \
@@ -180,6 +287,11 @@ def main():
         env.update(QUILL_TEST_RECEIPT_URL=f'http://127.0.0.1:{server.server_port}/receipt',
                    DSH_HOME=str(root), DEEPSEEK_API_KEY='test-only-not-a-key',
                    DEEPSEEK_BASE_URL=f'http://127.0.0.1:{server.server_port}/anthropic')
+        if args.queue:
+            server.gate = Event()
+            server.gate.set()
+            env['QUILL_TEST_FIXTURES'] = json.dumps([queue_draft(i) + suffix for i in range(len(QUEUE_CASES))
+                                                     for suffix in (TAIL, '')])
         install(launcher, root, env, instrument(root), version)
         browser = pw.chromium.launch(executable_path=CHROME or None)
         events = root / 'events.jsonl'
@@ -208,6 +320,14 @@ def main():
             page.get_by_role('button', name=re.compile('^(新建会话|New session|New chat)$')).first.click()
             editor = page.locator(EDITOR + ':visible').first
             page.wait_for_timeout(1000)
+            if args.queue:
+                editor.fill('Initialize shared session')
+                editor.press('Enter')
+                wait('turn/end', 1)
+                peer = connect(url, log)
+                peer.get_by_text('Fixture reply.', exact=True).first.click(timeout=5500)
+                verify_queue(page, peer, server, observed, wait)
+                return
             expected = ['第1组请帮我整理这段日志并指出',
                         '第2组请帮我整理这段日志并指出' + TAIL + '限三项。',
                         '第3组请帮我整理这段日志并指出' + TAIL]
