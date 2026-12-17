@@ -1,7 +1,11 @@
 // Test-only. One observer per visible editor. Never persist its state.
-export function observeDraft(lifetime = 30_000) {
+export function observeDraft(lifetime = 30_000, now = Date.now) {
   const rows = []
   const seen = new Set()
+  // Remember recent echoes across finish(), never their text. A bounded history
+  // cannot distinguish a never-seen delayed echo from a genuine new request.
+  const recent = new Map()
+  const echoKey = (scope, id) => JSON.stringify([scope, id])
   // Per-editor prototype limits. Overload must not produce a partial denominator.
   const tooLarge = value => typeof value !== 'string' || value.length > 16_384
   let files = []
@@ -16,6 +20,13 @@ export function observeDraft(lifetime = 30_000) {
     active = null
   }
 
+  function expire() {
+    if (!active) return
+    // Background timers can fire late. Recheck synchronously before each action.
+    const elapsed = now() - active.started
+    if (elapsed < 0 || elapsed >= lifetime) stop('expired')
+  }
+
   function reset(reason) {
     stop(reason)
     blocked = false
@@ -23,9 +34,10 @@ export function observeDraft(lifetime = 30_000) {
 
   return {
     render(scope, pending = [], draft, attachments = []) {
+      expire()
       files = attachments ?? []
       if (overflow) return
-      if (pending.length > 64 || pending.some(p => (p.requestId?.length ?? 0) > 256)) {
+      if ((scope?.length ?? 0) > 256 || pending.length > 64 || pending.some(p => (p.requestId?.length ?? 0) > 256)) {
         overflow = true
         stop('capacity')
         return
@@ -37,14 +49,18 @@ export function observeDraft(lifetime = 30_000) {
       if (active?.undoIntent && draft !== active.applied) {
         stop(draft === active.before ? 'native-undo' : 'undo-uncertain')
       }
-      const fresh = pending.filter(p => p.requestId && !seen.has(p.requestId))
-      for (const p of fresh) {
+      const fresh = []
+      for (const p of pending) {
+        if (!p.requestId) continue
+        const key = echoKey(scope, p.requestId)
+        if (seen.has(key)) continue
         if (seen.size >= 128) {
           overflow = true
           stop('capacity')
           return
         }
-        seen.add(p.requestId)
+        seen.add(key)
+        if (!recent.has(key)) fresh.push(p)
       }
       if (!fresh.length) {
         if (draft === '' && !active?.submitted) reset('cleared')
@@ -70,6 +86,7 @@ export function observeDraft(lifetime = 30_000) {
       active = null
     },
     accept(scope, id, applied, before) {
+      expire()
       if (overflow || rows.length >= 64) {
         overflow = true
         stop('capacity')
@@ -88,23 +105,27 @@ export function observeDraft(lifetime = 30_000) {
         row.reason = 'oversized'
       } else {
         const timer = setTimeout(() => stop('expired'), lifetime)
-        active = { id, applied, row, timer, before, files: [...files] }
+        active = { id, applied, row, timer, started: now(), before, files: [...files] }
       }
     },
     undo(scope, id) {
+      expire()
       if (active && session === scope && active.id === id) stop('undone')
     },
     nativeUndo(text) {
+      expire()
       if (!active) return
       if (active.submitted || active.applied !== text || typeof active.before !== 'string') stop('undo-uncertain')
       else active.undoIntent = true
     },
     input(empty) {
+      expire()
       if (active?.submitted && !empty) stop('changed-after-submit')
       if (!empty) return
       if (!active?.submitted) reset('cleared')
     },
     submit(text) {
+      expire()
       if (active?.undoIntent) stop('undo-uncertain')
       if (active && (active.files.length !== files.length || active.files.some((f,i) => f !== files[i]))) {
         stop('attachment-change')
@@ -115,8 +136,17 @@ export function observeDraft(lifetime = 30_000) {
     reset,
     // End of this bounded observation window. Do not serialize these rows to disk.
     finish() {
+      expire()
       if (active) stop(active.submitted ? 'missing-pending' : 'missing-submit')
       reset('finished')
+      for (const key of seen) {
+        recent.delete(key)
+        recent.set(key, now())
+        if (recent.size > 128) recent.delete(recent.keys().next().value)
+      }
+      for (const [key, at] of recent) {
+        if (now() - at >= lifetime) recent.delete(key)
+      }
       seen.clear()
       files = []
       if (overflow) {
@@ -134,8 +164,17 @@ export function summarize(rows, receipts) {
   const key = r => JSON.stringify([r.session, r.request])
   const writes = new Map()
   const claims = new Map()
+  const owners = new Map()
+  const conflicts = new Set()
   for (const r of receipts) {
     if (r.source !== 'user' || r.op !== 'append' || !r.session || !r.request || !Number.isInteger(r.seq)) continue
+    const slot = JSON.stringify([r.session, r.seq])
+    const owner = owners.get(slot)
+    if (owner && owner !== key(r)) {
+      conflicts.add(owner)
+      conflicts.add(key(r))
+    }
+    owners.set(slot, key(r))
     if (!writes.has(key(r))) writes.set(key(r), new Set())
     writes.get(key(r)).add(r.seq)
   }
@@ -146,7 +185,7 @@ export function summarize(rows, receipts) {
   for (const r of rows) {
     const n = writes.get(key(r))?.size ?? 0
     if (r.reason === 'undone' || r.reason === 'native-undo') result.undone++
-    else if (n === 1 && claims.get(key(r)) === 1 && typeof r.edited === 'boolean') {
+    else if (n === 1 && !conflicts.has(key(r)) && claims.get(key(r)) === 1 && typeof r.edited === 'boolean') {
       if (r.edited) result.edited++
       else result.unchanged++
     } else {

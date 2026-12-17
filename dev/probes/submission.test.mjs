@@ -220,3 +220,41 @@ test('bounded batches reject overflow instead of truncating the denominator', ()
   for (let i = 0; i < 129; i++) busy.render('a', [{ requestId: String(i) }])
   assert.throws(() => busy.finish(), /incomplete observation batch/)
 })
+
+test('same-session echo replay across batches cannot inherit a new acceptance', () => {
+  const e = observeDraft()
+  e.render('a', [pending])
+  e.finish()
+  e.accept('a', 'another', text)
+  send(e)
+  check(e, 'unknown')
+})
+
+test('a request seen on another session does not suppress a legitimate echo', () => {
+  const e = observeDraft()
+  e.render('fork', [pending])
+  e.render('a')
+  e.accept('a', 'offer', text)
+  send(e)
+  check(e, 'unchanged')
+})
+
+test('two request IDs cannot own the same session sequence, even in reverse order', () => {
+  const e = begin()
+  send(e)
+  check(e, 'unknown', [receipt, { ...receipt, request: 'peer' }])
+})
+
+test('delayed timer cannot admit an expired action before its callback runs', () => {
+  for (const when of ['before-submit', 'before-echo']) {
+    let clock = 0
+    const e = observeDraft(30000, () => clock)
+    e.render('a')
+    e.accept('a', 'offer', text)
+    if (when === 'before-submit') clock = 30001
+    e.submit(text)
+    clock = 30001
+    e.render('a', [pending])
+    assert.deepEqual(summarize(e.finish(), [receipt]).reasons, { expired: 1 })
+  }
+})
