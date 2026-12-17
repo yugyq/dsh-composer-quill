@@ -1,4 +1,5 @@
 """Isolated DSH Web capability probe. Uses a synthetic Messages endpoint only."""
+from contextlib import ExitStack
 import io
 import json
 import os
@@ -19,8 +20,28 @@ ROOT = Path(__file__).resolve().parents[2]
 # stores its ordinary synthetic conversation until TemporaryDirectory exits.
 DOCK_KEYS = """
       const seen = (window.__quillProbeKeys ??= new Set())
-      const observed = (window.__quillPending ??= new Map())
-      for (const item of session?.pendingSubmissions ?? []) observed.set(item.requestId, item.text)
+      const observed = (window.__quillPending ??= new Set())
+      for (const item of session?.pendingSubmissions ?? []) {
+        observed.add(item.requestId)
+        const expected = window.__expectedTestTexts
+        if (expected) (window.__testTextMatches ??= new Map()).set(item.requestId, expected.indexOf(item.text))
+      }
+      if (!window.__attribution) {
+        const observer = window.__attribution = observeDraft()
+        const field = e => e.target.closest?.('[data-composer-input]')
+        window.addEventListener('keydown', e => {
+          const editor = field(e)
+          if (editor && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 &&
+              !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) observer.submit(editor.innerText.replaceAll(String.fromCharCode(8203), ''))
+        }, true)
+        window.addEventListener('input', e => {
+          const editor = field(e)
+          if (editor) observer.input(!editor.innerText.replaceAll(String.fromCharCode(8203), '').trim())
+        }, true)
+        window.addEventListener('offline', () => observer.reset('offline'))
+        window.addEventListener('pagehide', () => observer.reset('pagehide'))
+      }
+      window.__attribution.render(session?.sessionId, session?.pendingSubmissions, input?.draft)
       for (const [group, value] of Object.entries({props, input, inputActions, session})) {
         for (const key of Object.keys(value ?? {})) seen.add(group + '.' + key)
       }
@@ -33,7 +54,7 @@ OBSERVER = """
     const source = e.data?.source
     if (source?.kind === 'user' && source.rpcId != null) {
       fetch(process.env.QUILL_TEST_RECEIPT_URL, {
-        method:'POST', body:JSON.stringify({seq:e.seq,id:source.rpcId})
+        method:'POST', body:JSON.stringify({seq:e.seq,request:source.rpcId,session:session.id,source:source.kind,op:e.surfaceOp})
       }).catch(() => {})
     }
     const turns = session.snapshotEvents().filter(x => x.type === 'turn/start').map(x => [x.seq,x.data.turn])
@@ -63,7 +84,14 @@ def instrument(root):
             if item.name == 'package/client.js':
                 marker = b'const { session, input, inputActions, t, attachments } = props'
                 assert data.count(marker) == 1
+                hook = b'const afterInsert = (applied, path) => {'
+                undo = b'if (offer.id) report(\'undone\''
+                assert data.count(hook) == data.count(undo) == 1
                 data = data.replace(marker, marker + DOCK_KEYS.encode())
+                data = data.replace(hook, hook + b'\n window.__attribution.accept(live.sessionId, acceptedId, applied)\n')
+                data = data.replace(undo, b'window.__attribution.undo(sessionId, offer.id)\n' + undo)
+                probe = (ROOT / 'dev/probes/submission.mjs').read_bytes().replace(b'export function', b'function')
+                data = b'(() => {\n' + probe + b'\n' + data + b'\n})()\n'
                 item.size = len(data)
             dst.addfile(item, io.BytesIO(data))
     return str(target)
@@ -89,7 +117,7 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         msg = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         if self.path == '/receipt':
-            self.server.receipts[msg['seq']] = msg['id']
+            self.server.receipts[msg['seq']] = msg
             self.send_response(204)
             self.end_headers()
             return
@@ -120,13 +148,14 @@ def main():
     launcher = Path(shutil.which('dsh.cmd' if os.name == 'nt' else 'dsh'))
     version = json.loads((ROOT / 'package.json').read_text())['version']
     with tempfile.TemporaryDirectory(prefix='quill-events-', ignore_cleanup_errors=True) as td, \
-            ThreadingHTTPServer(('127.0.0.1', 0), Model) as server, sync_playwright() as pw:
+            ThreadingHTTPServer(('127.0.0.1', 0), Model) as server, ExitStack() as cleanup, sync_playwright() as pw:
         root = Path(td).resolve()
         server.fail = False
         server.receipts = {}
         server.calls = 0
         server.delay = 0.2
         Thread(target=server.serve_forever, daemon=True).start()
+        cleanup.callback(server.shutdown)
         env = {k: v for k, v in os.environ.items() if not re.search('DSH_|DEEPSEEK|API_KEY|AUTH_TOKEN', k, re.I)}
         env.update(QUILL_TEST_RECEIPT_URL=f'http://127.0.0.1:{server.server_port}/receipt',
                    DSH_HOME=str(root), DEEPSEEK_API_KEY='test-only-not-a-key',
@@ -159,6 +188,10 @@ def main():
             page.get_by_role('button', name=re.compile('^(新建会话|New session|New chat)$')).first.click()
             editor = page.locator(EDITOR + ':visible').first
             page.wait_for_timeout(1000)
+            expected = ['第1组请帮我整理这段日志并指出',
+                        '第2组请帮我整理这段日志并指出' + TAIL + '限三项。',
+                        '第3组请帮我整理这段日志并指出' + TAIL]
+            page.evaluate('items => { window.__expectedTestTexts = items }', expected)
             for i, action in enumerate(['clear', 'undo', 'edit', 'accept']):
                 draft = f'第{i}组请帮我整理这段日志并指出'
                 editor.fill(draft)
@@ -187,7 +220,9 @@ def main():
             dock_keys = page.evaluate('Array.from(window.__quillProbeKeys).sort()')
             assert 'input.draft' in dock_keys
             assert 'session.pendingSubmissions' in dock_keys
-            first_ids = dict(page.evaluate('Array.from(window.__quillPending)'))
+            first_ids = page.evaluate('Array.from(window.__quillPending)')
+            text_matches = dict(page.evaluate('Array.from(window.__testTextMatches)'))
+            rows = page.evaluate('window.__attribution.finish()')
             page.context.close()
         with start_host(launcher, root, env, 'restart') as (url, log):
             page = connect(url, log)
@@ -203,10 +238,19 @@ def main():
             cancelled = observed('turn/end')[-1]
             assert cancelled['reason'] == 'aborted' and cancelled['turns'][:3] == first_turns
             page.wait_for_timeout(600)
+            server.delay = 8
             editor.fill('Synthetic active')
             editor.press('Enter')
             wait('turn/start', 5)
             page.wait_for_timeout(400)
+            editor.fill('Synthetic cancelled queue')
+            page.get_by_role('button', name='排队发送').first.click(timeout=3000)
+            remove = page.get_by_role('button', name='删除排队消息').first
+            remove.wait_for(timeout=3000)
+            page.wait_for_function('window.__quillPending.size >= 3', timeout=2500)
+            queued = page.evaluate('Array.from(window.__quillPending)')
+            remove.click(timeout=2500)
+            remove.wait_for(state='hidden', timeout=2000)
             editor.fill('Synthetic queue')
             page.get_by_role('button', name='排队发送').first.click(timeout=3000)
             server.delay = 0.2
@@ -234,12 +278,23 @@ def main():
             before_peer = observed('turn/end')[-1]['turns']
             assert len(before_peer) == 8
             peer = page.context.new_page()
-            peer.route('**/composer-quill/predict', lambda route: route.fulfill(json={'candidates':[]}))
+            peer.route('**/composer-quill/predict', lambda route: mock_completion(route)
+                       if route.request.post_data_json.get('mode') == 'compose'
+                       else route.fulfill(json={'candidates':[]}))
             open_composer(peer, url, log, version)
             peer.get_by_text('Fixture reply.', exact=True).first.click(timeout=5500)
             peer.wait_for_timeout(900)
             other = peer.locator(EDITOR + ':visible').first
-            other.fill('Synthetic peer')
+            # Same text, same session, different pages. Only the second page submits.
+            server.delay = 0
+            draft = '请把两份报告的差异整理出来，并列出'
+            for tab, field in [(page, editor), (peer, other)]:
+                tab.bring_to_front()
+                field.fill(draft)
+                tab.locator('[data-composer-quill="proposal-preview"]:visible').wait_for(timeout=6000)
+                field.press('Tab')
+                tab.locator('[data-composer-quill="dock-undo"]:visible').wait_for(timeout=4000)
+                assert field.inner_text() == draft + TAIL
             other.press('Enter')
             wait('turn/end', 9)
             assert observed('turn/end')[-1]['turns'][:8] == before_peer
@@ -258,9 +313,21 @@ def main():
             for start, user, end in zip(observed('turn/start'), users, observed('turn/end')):
                 assert start['seq'] < user['seq'] < end['seq']
             peer.wait_for_timeout(500)
+            owner_rows = page.evaluate('window.__attribution.finish()')
+            peer_rows = peer.evaluate('window.__attribution.finish()')
+            assert len(owner_rows) == len(peer_rows) == 1
+            assert 'request' not in owner_rows[0]
+            assert peer_rows[0].get('request') == server.receipts[users[-1]['seq']]['request']
+            rows.extend(owner_rows + peer_rows)
             assert len(server.receipts) == 9
-            ids = [server.receipts[x['seq']] for x in users]
+            ids = [server.receipts[x['seq']]['request'] for x in users]
             assert len(set(ids)) == 9
+            assert [text_matches[key] for key in ids[:3]] == [0, 1, 2], 'pending text mismatch'
+            assert [row.get('request') for row in rows[:4]] == [None, None, ids[1], ids[2]]
+            assert [row.get('edited') for row in rows[:4]] == [None, None, True, False]
+            cancelled_queue = [key for key in queued if key not in ids]
+            assert len(cancelled_queue) == 1, 'removed queue must have an echo without a write'
+            print('Removed queue, pending only:', len(cancelled_queue))
 
             def matched(values):
                 return [i for i, value in enumerate(ids, 1) if value in values]
@@ -270,10 +337,17 @@ def main():
                        matched(peer.evaluate('Array.from(window.__quillPending.keys())'))]
             print('Pending matches by window:', matches)
             assert matches == [[1, 2, 3], [4, 5, 6, 7, 8], [9]], 'submission attribution ambiguous'
-            expected = ['第1组请帮我整理这段日志并指出',
-                        '第2组请帮我整理这段日志并指出' + TAIL + '限三项。',
-                        '第3组请帮我整理这段日志并指出' + TAIL]
-            assert [first_ids[key] for key in ids[:3]] == expected, 'pending text mismatch'
+            summary = subprocess.run(
+                ['node', '--input-type=module', '-e',
+                 "import {summarize} from './dev/probes/submission.mjs';"
+                 "import {readFileSync} from 'node:fs';"
+                 "console.log(JSON.stringify(summarize(...JSON.parse(readFileSync(0,'utf8')))))"],
+                input=json.dumps([rows, list(server.receipts.values())]).encode(),
+                cwd=ROOT, capture_output=True, check=True)
+            result = json.loads(summary.stdout)
+            print('Attribution:', result)
+            assert result['unchanged'] == 2 and result['edited'] == result['undone'] == 1
+            assert result['unknown'] == 2 and result['reasons'].get('cleared', 0) >= 1
             print('A6/A7:', json.dumps({
                 'ends': [e['reason'] for e in observed('turn/end')],
                 'user_appends': len(users), 'rpc_present': sum(e['rpc'] for e in users),
@@ -282,7 +356,6 @@ def main():
                 'session_sample': users[0]['sample'], 'session_sampleThread': users[0]['sampleThread']
             }, sort_keys=True))
         browser.close()
-        server.shutdown()
 
 
 if __name__ == '__main__':
