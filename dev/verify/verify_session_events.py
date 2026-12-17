@@ -67,7 +67,7 @@ OBSERVER = """
     if (e.type.includes('compact')) note({type:e.type,seq:e.seq})
     if (!['user/message','turn/start','turn/end','assistant/message'].includes(e.type)) return
     const source = e.data?.source
-    if (source?.kind === 'user' && source.rpcId != null) {
+    if (process.env.QUILL_TEST_RECEIPT_URL && source?.kind === 'user' && source.rpcId != null) {
       // Only the synthetic probe scans its short session history. Return
       // structural flags, never content or hashes of content.
       const path = fixtures.length ? session.snapshotEvents().filter(x =>
@@ -92,7 +92,33 @@ OBSERVER = """
 """
 
 
-def instrument(root):
+LOCAL_DOCK = """
+      const [local] = React.useState(() => localRetention())
+      React.useEffect(() => {
+        if (!session?.sessionId) return
+        const binding = props.probeSessions.binding(session.sessionId)
+        if (!binding?.eventSource) return
+        const dispose = local.bind(binding)
+        window.__localCheck = {
+          ready: local.ready,
+          finish: () => {
+            window.__attribution.finish()
+            return local.finish()
+          },
+        }
+        window.addEventListener('pagehide', local.clear)
+        window.addEventListener('offline', local.clear)
+        return () => {
+          window.removeEventListener('pagehide', local.clear)
+          window.removeEventListener('offline', local.clear)
+          delete window.__localCheck
+          dispose()
+        }
+      }, [local, session?.sessionId, props.probeSessions])
+"""
+
+
+def instrument(root, client_only=False):
     source = root / 'original.tgz'
     npm = shutil.which('npm.cmd' if os.name == 'nt' else 'npm')
     subprocess.run([npm, 'pack', '--ignore-scripts', '--silent', '--pack-destination', str(root)],
@@ -115,10 +141,30 @@ def instrument(root):
                 hook = b'const afterInsert = (applied, path) => {'
                 undo = b'if (offer.id) report(\'undone\''
                 assert data.count(hook) == data.count(undo) == 1
-                data = data.replace(marker, marker + DOCK_KEYS.encode())
+                dock = DOCK_KEYS
+                if client_only:
+                    assert data.count(b"['slots', 'locale', 'conversation']") == 1
+                    assert data.count(b'attachments: attachmentPort(ctx)') == 1
+                    data = data.replace(b"['slots', 'locale', 'conversation']",
+                                        b"['slots', 'locale', 'conversation', 'sessions']")
+                    data = data.replace(b'attachments: attachmentPort(ctx)',
+                                        b'attachments: attachmentPort(ctx), probeSessions: ctx.sessions')
+                    dock = LOCAL_DOCK + dock.replace('observer.submit(text(editors[0]))',
+                                                    '{ local.submit(); observer.submit(text(editors[0])) }')
+                    dock = dock.replace('observer.submit(text(editor))',
+                                        '{ local.submit(); observer.submit(text(editor)) }')
+                    dock = dock.replace('window.__attribution.render(', 'const linked = window.__attribution.render(')
+                    dock += '\n if (linked) local.link([linked])\n'
+                    data = data.replace(hook, hook + b'\n local.accept(live.sessionId, editorNow, applied)\n')
+                data = data.replace(marker, marker + dock.encode())
                 data = data.replace(hook, hook + b'\n window.__attribution.accept(live.sessionId, acceptedId, applied, editorNow)\n')
                 data = data.replace(undo, b'window.__attribution.undo(sessionId, offer.id)\n' + undo)
                 probe = (ROOT / 'dev/probes/submission.mjs').read_bytes().replace(b'export function', b'function')
+                if client_only:
+                    for name in ('retention.mjs', 'local-retention.mjs'):
+                        code = (ROOT / 'dev/probes' / name).read_bytes()
+                        code = re.sub(rb'(?m)^import .*', b'', code)
+                        probe += b'\n' + code.replace(b'export function', b'function')
                 data = b'(() => {\n' + probe + b'\n' + data + b'\n})()\n'
                 item.size = len(data)
             dst.addfile(item, io.BytesIO(data))
@@ -186,26 +232,38 @@ def summarize(rows, receipts, displays=None):
         cwd=ROOT, capture_output=True, check=True)
     return json.loads(summary.stdout)
 
-
-def verify_queue(page, peer, server, observed, wait, events):
+def verify_queue(page, peer, server, observed, wait, events, client_only=False):
     editor = page.locator(EDITOR + ':visible').first
     other = peer.locator(EDITOR + ':visible').first
     remove = page.get_by_role('button', name='删除排队消息', exact=True)
     accepted = []
     shown = 0
-    for i, action in enumerate(QUEUE_CASES):
-        print('Testing queue:', action)
+    cases = (*QUEUE_CASES, 'direct') if client_only else QUEUE_CASES
+    for i, action in enumerate(cases):
+        print('Testing:', action)
         page.bring_to_front()
         draft = queue_draft(i)
         editor.fill(draft)
         page.locator('[data-composer-quill="proposal-preview"]:visible').wait_for(timeout=6000)
         shown += 1  # One controlled visible offer per case, not production telemetry.
+        if client_only:
+            page.wait_for_function('!!window.__localCheck', timeout=2500)
         editor.press('Tab')
         page.locator('[data-composer-quill="dock-undo"]:visible').wait_for(timeout=4000)
         assert editor.inner_text() == draft + TAIL
         # Quill suppresses predictions while running. Start work from another
         # page only AFTER a genuine acceptance. No overrides of running state.
         starts = len(observed('turn/start'))
+        if action == 'direct':
+            server.delay = 0
+            editor.press('Enter')
+            wait('turn/end', starts + 1)
+            page.wait_for_function('window.__localCheck.ready()', timeout=3000)
+            result = page.evaluate('window.__localCheck.finish()')
+            print(action, result)
+            assert result == dict(confirmed=True, kept=True)
+            assert not server.receipts
+            continue
         offset = len(observed('splice'))
         server.gate.clear()
         try:
@@ -220,12 +278,13 @@ def verify_queue(page, peer, server, observed, wait, events):
             queue.click(timeout=3000)
             remove.wait_for(timeout=3000)
             page.wait_for_function('n => window.__quillPending.size === n', arg=i + 2, timeout=3000)
-            request = page.evaluate('Array.from(window.__quillPending).at(-1)')
-            rows = page.evaluate('window.__attribution.finish()')
-            assert len(rows) == 1 and rows[0].get('request') == request, [r['reason'] for r in rows]
-            assert rows[0]['edited'] is False
-            accepted.append(dict(rows[0], fixture=i))
-            assert not any(r['request'] == request for r in server.receipts.copy().values())
+            if not client_only:
+                request = page.evaluate('Array.from(window.__quillPending).at(-1)')
+                rows = page.evaluate('window.__attribution.finish()')
+                assert len(rows) == 1 and rows[0].get('request') == request, [r['reason'] for r in rows]
+                assert rows[0]['edited'] is False
+                accepted.append(dict(rows[0], fixture=i))
+                assert not any(r['request'] == request for r in server.receipts.copy().values())
             remove.evaluate("b => b.closest('li').setAttribute('data-test-item','edit')")
             item = page.locator('li[data-test-item=edit]')
             edits = {'edit': [draft], 'restore': [draft, draft + TAIL],
@@ -246,6 +305,16 @@ def verify_queue(page, peer, server, observed, wait, events):
         turns = 1 if action in ('cancel', 'steer') else 2
         wait('turn/end', starts + turns)
         assert all(e['reason'] == 'completed' for e in observed('turn/end')[starts:])
+        if client_only:
+            if action != 'cancel':
+                page.wait_for_function('window.__localCheck.ready()', timeout=3000)
+            outcome = page.evaluate('window.__localCheck.finish()')
+            print(action, outcome)
+            expected_kept = None if action == 'cancel' else action != 'edit'
+            assert outcome == dict(confirmed=action != 'cancel', kept=expected_kept)
+            assert not server.receipts
+            page.wait_for_timeout(500)
+            continue
         # Wait for asynchronous loopback delivery of every user append.
         writes = [e for e in observed('user/message') if e['source'] == 'user' and e['op'] == 'append']
         for _ in range(50):
@@ -274,6 +343,11 @@ def verify_queue(page, peer, server, observed, wait, events):
               'tail retained', matches[0]['kept'] if matches else None)
         page.wait_for_timeout(500)
 
+    if client_only:
+        trace = events.read_text(encoding='utf-8')
+        assert all(t not in trace for t in [TAIL, EXTRA, *(queue_draft(i) for i in range(shown))])
+        print('Client-only checks passed, host receipts:', len(server.receipts))
+        return
     report = summarize(accepted, receipts, {'shown': shown})
     # IDs are required for the in-memory join, never for the saved trace.
     trace = events.read_text(encoding='utf-8')
@@ -300,7 +374,9 @@ def queue_draft(i):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--queue', action='store_true')
+    parser.add_argument('--client-only', action='store_true', help='run queue checks without host receipts')
     args = parser.parse_args()
+    args.queue = args.queue or args.client_only
     launcher = Path(shutil.which('dsh.cmd' if os.name == 'nt' else 'dsh'))
     version = json.loads((ROOT / 'package.json').read_text())['version']
     with tempfile.TemporaryDirectory(prefix='quill-events-', ignore_cleanup_errors=True) as td, \
@@ -319,6 +395,10 @@ def main():
         if args.queue:
             server.gate = Event()
             server.gate.set()
+        if args.client_only:
+            env.pop('QUILL_TEST_RECEIPT_URL', None)
+            env.pop('QUILL_TEST_FIXTURES', None)
+        elif args.queue:
             fixtures = []
             for i, action in enumerate(QUEUE_CASES):
                 before = queue_draft(i)
@@ -326,7 +406,7 @@ def main():
                 expected = {'edit': before, 'extend': applied + EXTRA}.get(action, applied)
                 fixtures.append(dict(before=before, applied=applied, expected=expected))
             env['QUILL_TEST_FIXTURES'] = json.dumps(fixtures)
-        install(launcher, root, env, instrument(root), version)
+        install(launcher, root, env, instrument(root, args.client_only), version)
         browser = pw.chromium.launch(executable_path=CHROME or None)
         events = root / 'events.jsonl'
 
@@ -360,7 +440,7 @@ def main():
                 wait('turn/end', 1)
                 peer = connect(url, log)
                 peer.get_by_text('Fixture reply.', exact=True).first.click(timeout=5500)
-                verify_queue(page, peer, server, observed, wait, events)
+                verify_queue(page, peer, server, observed, wait, events, args.client_only)
                 return
             expected = ['第1组请帮我整理这段日志并指出',
                         '第2组请帮我整理这段日志并指出' + TAIL + '限三项。',

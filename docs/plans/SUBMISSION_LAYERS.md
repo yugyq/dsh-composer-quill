@@ -45,3 +45,5 @@ node --expose-gc dev/probes/submission-stress.mjs 50000 359
 - 还未验证原生桌面、多队列并发、跨版本及正常用户样本。若无法获得可靠的提交身份和最终内容，建议停止扩展本项，继续优化现有采纳统计。
 
 参考 [GitHub Copilot 指标定义](https://docs.github.com/en/copilot/reference/copilot-usage-metrics/copilot-usage-metrics)区分展示和采纳；[补全评估研究](https://arxiv.org/abs/2205.06537)提示保留不能替代主观效率。采用 [MDN 的 String.includes](https://developer.mozilla.org/zh-CN/docs/Web/JavaScript/Reference/Global_Objects/String/includes) 做字面比较，避免引入模糊匹配依赖。
+
+[客户端本地核对验证](CLIENT_RETENTION.md)已在独立模式关闭宿主统计回执并核对七项场景。

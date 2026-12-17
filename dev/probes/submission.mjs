@@ -82,8 +82,10 @@ export function observeDraft(lifetime = 30_000, now = Date.now) {
         edited: active.applied !== item.text,
         reason: 'missing-receipt',
       })
+      const linked = active.row
       clearTimeout(active.timer)
       active = null
+      return linked
     },
     accept(scope, id, applied, before) {
       expire()
