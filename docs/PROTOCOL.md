@@ -1,6 +1,6 @@
 # 接口与流式协议
 
-> 适用版本：0.35.8 ｜ 五条路由、两种响应形态（JSON / SSE）
+> 适用版本：0.35.9 ｜ 五条路由、两种响应形态（JSON / SSE）
 
 ## 1. 鉴权
 
@@ -138,7 +138,7 @@ start{full} → done{reason:'unchanged', cached:true}  // 缓存里记着「无�
 | 400 | 请求体非法 / `draft` 为空 | 视为失败，重试一次 |
 | 401 | 鉴权失败 | 记 `not-live` 之外的失败；不重试 |
 | 405 | 方法不是 POST | — |
-| 409 | 会话未在本 Host 加载 / 无可用模型路由 | **退避重试**（1 s / 4 s / 12 s，最多 3 次） |
+| 409 | 会话未在本 Host 加载 / 无可用模型路由 | 预测首次失败后最多重试 6 次，退避从 700 ms 增至 15 s；耗尽后停止自动重试 |
 | 413 | body 超限 | 失败 |
 | 499 | 请求被取消（客户端断开） | 忽略 |
 | 500 / 504 | 模型失败 / 超时 | 自动模式下可在 1.2 s 后重试一次，仅手动模式等待用户操作 |
@@ -152,6 +152,8 @@ SSE 路径的状态码在 `flushHeaders()` 之前确定：会话不活会在发�
 DSH 的 `inputTokens`、`cacheReadTokens`、`cacheWriteTokens` 是三项独立的输入计数。账本分别保存为 `input`、`cacheRead`、`cacheWrite`。面板显示三者之和。费用估算将普通输入和写入按未命中价计算，读取按命中价计算，输出按输出价计算。历史金额不重算。依据为 @deepseek-ai/dsh-token-meter 0.3.0-rc.1 的 `usageTokens()`、@deepseek-ai/dsh-llm-deepseek 同版本的 `translate()` 和 [DeepSeek 公开价格表](https://api-docs.deepseek.com/quick_start/pricing/)。
 
 调用和采纳在当前事件循环中合并，随后异步写入共享账本。首次保存的定时器保持进程活跃，写盘失败后保留增量并安排 2 秒后重试，重试定时器不阻止进程退出。新记录可提前触发重试。插件卸载时返回写盘任务，供宿主等待。强制终止进程或持续写入失败仍可能丢失未保存的记录。
+
+带令牌的 `POST /composer-quill/usage` 收到 `{"activity":true}` 后，仅读取当前状态目录的常规日志及一份轮转日志，返回 `activity` 对象，按 `1`、`7`、`30` 三个滚动天数分组。窗口下限受账本清空时间限制。各组只含展示与结果计数、缓存恢复数、跨版本排除数、流式请求结束和取消数、模型首段延迟样本数与 P50/P95 毫秒值。无延迟样本时百分位为 null。不返回日志原文、事件 ID 或会话 ID。普通用量读取不触发扫描。
 
 带令牌的 `POST /composer-quill/usage` 也接受 `{"diagnostics":true}`，返回 `{diagnostics:{dshVersion,hostVersion,source,clientBundle}}`。该查询只读，优先于同一请求中的 `reset`。无法识别的宿主版本为 `null`，无法确认的安装来源为 `unknown`。
 
@@ -170,7 +172,7 @@ DSH 的 `inputTokens`、`cacheReadTokens`、`cacheWriteTokens` 是三项独立�
 ```
 
 - 只返回 `user/message`，去重（保留最后一次出现的位置与时间），最多 200 条，单条截断到 600 字符。
-- 不发模型调用；会话未加载 → 409；读取超时 30 s。
+- 不发模型调用；会话未加载 → 409，历史读取独立**退避重试**（1 s / 4 s / 12 s，最多 3 次）；读取超时 30 s。
 - 客户端进入会话时拉一次，回合结束后再拉一次（新消息可立即被历史补全命中）。
 
 ## 4. `POST /composer-quill/beacon`

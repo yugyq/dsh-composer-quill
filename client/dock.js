@@ -709,10 +709,97 @@
       })
     }
 
+    // Read the two local log files only on explicit expansion or refresh.
+    function ActivityPanel({ t }) {
+      const [open, setOpen] = React.useState(false)
+      const [days, setDays] = React.useState(7)
+      const [revision, refresh] = React.useReducer(n => n + 1, 0)
+      const [result, setResult] = React.useState(null)
+      React.useEffect(() => {
+        if (!open) return undefined
+        const controller = new AbortController()
+        setResult(null)
+        callRoute('/composer-quill/usage', { activity: true }, controller.signal)
+          .then(body => {
+            if (!controller.signal.aborted) setResult(body?.activity ?? false)
+          })
+          .catch(() => { if (!controller.signal.aborted) setResult(false) })
+        return () => controller.abort()
+      }, [open, revision])
+
+      const count = (key, n) => t(key).replace('{n}', String(n))
+      const primary = 'var(--dsw-alias-label-primary, #202739)'
+      const secondary = 'var(--dsw-alias-label-secondary, #586376)'
+      const accent = 'var(--dsw-alias-brand-primary, #4d6bfe)'
+      const border = '1px solid color-mix(in srgb, currentColor 16%, transparent)'
+      const flex = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 12px' }
+      const control = { fontSize: 'inherit', fontFamily: 'inherit', lineHeight: 'inherit', border: 'none', borderRadius: '6px', cursor: 'pointer', padding: '5px 9px', background: 'transparent', color: secondary }
+      const data = result?.[days]
+      const percent = (n, total) => total ? Number((100 * n / total).toFixed(1)) + '%' : '—'
+      const time = ms => ms == null ? '—' : ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s'
+      const metric = (title, value) => h('div', { style: { display: 'grid', gap: '3px', justifyItems: 'center', minWidth: 0 } },
+        h('span', null, t(title)), h('strong', { style: { fontSize: '19px', lineHeight: '24px', color: primary } }, value))
+
+      function summary(d) {
+        const unknown = d.shown - d.accepted - d.ignored - d.followed
+        const groups = [
+          ['activity.accepted', d.accepted, accent], ['activity.followed', d.followed, '#159885'],
+          ['activity.ignored', d.ignored, '#d48b32'], ['activity.unknown', unknown, '#9aa5b5'],
+        ]
+        if (!d.shown && !d.samples && !d.streams) return h('div', { role: 'status' }, t('activity.empty'))
+        return h('div', { 'data-composer-quill': 'activity-summary', style: { display: 'grid', gap: '10px' } },
+          h('div', { style: {
+            display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '4px', padding: '10px 0',
+            borderRadius: '8px', background: 'color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 6%, transparent)',
+          } }, metric('activity.shown', d.shown), metric('activity.rate', d.shown === unknown ? '—' : percent(d.accepted, d.shown)), metric('activity.undo', d.undone)),
+          d.shown > 0 && h('div', { 'aria-hidden': true, style: { display: 'flex', height: '8px', borderRadius: '6px', overflow: 'hidden' } },
+            ...groups.map(([key, n, color]) => h('span', { key, style: { flex: n + ' 0 0px', background: color } }))),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,130px),1fr))', gap: '6px 8px' } }, ...groups.map(([key, n, color]) =>
+            h('span', { key, style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+              h('span', { style: { background: color, borderRadius: '50%', width: '7px', height: '7px' } }),
+              t(key), h('b', { style: { color: primary } }, n)))),
+          d.shown > 0 && unknown === d.shown && h('div', null, t('activity.noOutcomes')),
+          d.restored > 0 && h('div', null, count('activity.restored', d.restored)),
+          h('div', { style: { ...flex, paddingTop: '10px', borderTop: border } },
+            h('span', { style: { marginInlineEnd: 'auto' } }, t('activity.latency'), ' · ', count('activity.samples', d.samples)),
+            h('span', { style: flex },
+              h('b', { style: { color: primary } }, 'P50 ', time(d.p50)), h('b', { style: { color: primary } }, 'P95 ', time(d.p95)))),
+          h('div', { style: { ...flex, justifyContent: 'space-between' } }, t('activity.cancel'),
+            h('b', { style: { color: primary } }, d.cancelled + ' / ' + d.streams + ' · ' + percent(d.cancelled, d.streams))))
+      }
+
+      return h('div', { 'data-composer-quill': 'activity', style: {
+        minWidth: 0, color: secondary, fontSize: '12px', lineHeight: '18px', fontVariantNumeric: 'tabular-nums',
+        padding: '6px 12px', border, borderRadius: '10px', marginBottom: '10px', overflowWrap: 'anywhere',
+      } },
+      h('button', {
+        type: 'button', 'aria-expanded': open, 'data-composer-quill': 'activity-toggle',
+        style: { ...control, ...flex, padding: '5px 0', justifyContent: 'space-between', width: '100%' },
+        onClick: () => { setResult(null); setOpen(!open) },
+      }, h('strong', { style: { fontSize: '13px', color: primary } }, t('activity.title')),
+      h('span', { style: { color: accent } }, t(open ? 'activity.close' : 'activity.open'), open ? ' ▴' : ' ▾')),
+      open && h('div', { style: { display: 'grid', minWidth: 0, gap: '12px', padding: '6px 0' } },
+        h('div', { style: { ...flex, justifyContent: 'space-between' } },
+          h('div', { role: 'group', 'aria-label': t('activity.period'), style: { ...flex, gap: '2px' } },
+            ...[[1, 'activity.day'], [7, 'activity.week'], [30, 'activity.month']].map(([value, key]) =>
+              h('button', { type: 'button', key, 'aria-pressed': days === value, onClick: () => setDays(value),
+                'data-composer-quill': 'activity-' + value,
+                style: days === value ? { ...control, background: accent, fontWeight: 600, color: '#fff' } : control,
+              }, t(key)))),
+          h('button', { type: 'button', disabled: result === null, 'data-composer-quill': 'activity-refresh',
+            onClick: () => refresh(), style: { ...control, border } }, t('activity.refresh'))),
+        data ? summary(data) : h('span', { role: 'status' }, result === null ? t('usage.loading') : t('activity.failed')),
+        data?.mixed > 0 && h('span', null, count('activity.mixed', data.mixed)),
+        h('details', { style: { fontSize: '12px', lineHeight: '18px' } },
+          h('summary', { style: { cursor: 'pointer' } }, t('activity.about')),
+          h('div', { style: { paddingTop: '5px' } }, t('activity.note'), ' ', t('activity.reset')))))
+    }
+
     function UsagePanel(props) {
       const { t } = props
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
       const [snap, setSnap] = React.useState(null)
+      const [generation, resetActivity] = React.useReducer(n => n + 1, 0)
       const [busy, setBusy] = React.useState(false)
       const [failed, setFailed] = React.useState(null)
       const reload = React.useCallback(() => {
@@ -785,6 +872,7 @@
         style: { display: 'flex', flexDirection: 'column' },
       },
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 184px), 1fr))', gap: '8px', marginBottom: '8px' } }, ...rows),
+      h(ActivityPanel, { t, key: generation }),
       sessionRows.length === 0 ? null : h('div', {
         style: { color: 'var(--dsw-alias-label-tertiary, #8a8f98)', fontSize: '11px', marginTop: '6px' },
       }, t('usage.sessions')),
@@ -810,7 +898,7 @@
             onClick: () => {
               setBusy(true)
               resetUsageTotals()
-                .then((body) => { if (body !== null) setSnap(body) })
+                .then((body) => { if (body !== null) { setSnap(body); resetActivity() } })
                 .catch((error) => setFailed(String(error?.message ?? error).slice(0, 120)))
                 .finally(() => setBusy(false))
             },

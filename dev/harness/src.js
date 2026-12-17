@@ -5,6 +5,7 @@ const calls = []
 window.__harnessCalls = calls
 let composeMode = 'ok'
 let modelsMode = 'ok'
+let activityCleared = false
 // How many of the first history reads answer 409, the way a Session the Host has not
 // loaded yet does. 0 means "answer normally".
 let historyPending = 0
@@ -40,6 +41,19 @@ window.fetch = async (url, init) => {
   // an aborted signal is counted at the same place, once.
   calls.push({ url: String(url), model: body.model ?? null, reasoning: body.reasoning ?? null, mode: body.mode ?? (String(url).includes('beacon') ? 'beacon' : String(url).includes('history') ? 'history' : 'next'), draft: body.draft ?? '', event: body.event ?? '', via: body.via ?? '', type: body.type ?? '', detail: body.detail ?? '', sessionId: body.sessionId ?? '', id: body.id ?? '', reason: body.reason ?? '', capture: body.capture === true })
   if (String(url).includes('/composer-quill/usage')) {
+    if (body.reset) activityCleared = true
+    if (body.activity) {
+      const stats = (shown, accepted, ignored, followed, undone, samples, streams, cancelled) => ({
+        shown, accepted, ignored, followed, undone, samples, streams, cancelled,
+        p50: samples ? 840 : null, p95: samples ? 2340 : null, mixed: 0, restored: Math.floor(shown / 8),
+      })
+      const empty = stats(0, 0, 0, 0, 0, 0, 0, 0)
+      const activity = activityCleared ? { 1: empty, 7: empty, 30: empty } : {
+        1: empty, 7: stats(120, 45, 28, 15, 3, 72, 100, 18),
+        30: { ...stats(405, 162, 94, 50, 6, 200, 258, 43), mixed: 4 },
+      }
+      return { ok: true, status: 200, json: async () => ({ activity }) }
+    }
     if (body.diagnostics === true) return { ok: true, status: 200, json: async () => ({
       diagnostics: { dshVersion: '0.2.2-rc.5', hostVersion: '0.33.29', source: 'local-link', clientBundle: 'registered',
         internalPath: 'private-fixture-path' },
@@ -314,7 +328,8 @@ async function main() {
     effect: (fn) => { const off = fn(); return typeof off === 'function' ? off : () => {} },
     locale: {
       register: (_namespace, dictionaries) => {
-        for (const [key, text] of Object.entries(dictionaries.zh)) labels[key] ??= text
+        if (new URLSearchParams(location.search).get('lang') === 'en') Object.assign(labels, dictionaries.en)
+        else for (const [key, text] of Object.entries(dictionaries.zh)) labels[key] ??= text
         return () => {}
       },
     },

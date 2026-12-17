@@ -5024,6 +5024,10 @@ group('host: stream telemetry')
     for (const [draft, tail, user, accept] of [
       ['先别', '等备份好再清理。', backup, false],
       ['先不要', '等备份完成后再删除旧数据。', backup, false],
+      ['先不要', '等备份完成后再删除旧数据。', '请先做完整备份。', false],
+      ['先别', '等备份完成后再清理。', '先进行一次完整备份。', false],
+      ['先别', '等备份完成后再清理。', '不用先做完整备份。', true],
+      ['先别', '等备份结束再整理。', '先做完整性检查。', true],
       ['先别', '删，等我备份完再说。', backup, true],
       ['先别', '等我，直接开会吧。', '', true],
       ['请先排查', edit, analysis, false],
@@ -8148,6 +8152,79 @@ await checkAsync('long-draft transports and funnel date regressions', async () =
 
 await checkAsync('usage ledger merges processes and persists reset across restart', async () => {
   execFileSync(process.execPath, [fileURLToPath(new URL('./ledger-regression.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'] })
+})
+
+await checkAsync('local activity counts visible suggestions, explicit undo and response samples', async () => {
+  execFileSync(process.execPath, [fileURLToPath(new URL('./activity-regression.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'] })
+})
+
+await checkAsync('activity includes client restores while the diagnostic funnel lists them separately', async () => {
+  const { readActivity } = await import('../host/activity.js')
+  const dir = mkdtempSync(join(tmpdir(), 'quill-views-'))
+  try {
+    const file = join(dir, 'composer-quill.log')
+    const now = Date.now()
+    const rows = []
+    for (const [id, outcome] of [['a', 'accepted'], ['b', 'ignored'], ['restored-v2-x-1', 'ignored'], ['restored-v2-x-2', null]]) {
+      const emit = (event, stage) => rows.push({
+        id, event, stage, build: '0.35.9', at: new Date(now - 1000 + rows.length),
+        reason: stage === 'ignored' ? 'typed-over' : undefined,
+      })
+      if (!id.startsWith('restored-')) emit('produced')
+      emit('beacon', 'shown')
+      if (outcome) emit('beacon', outcome)
+    }
+    writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n'))
+    const week = (await readActivity(dir, 0, now))[7]
+    assert.deepEqual([week.shown, week.accepted, week.ignored, week.followed, week.restored], [4, 1, 2, 0, 2])
+    const report = execFileSync(process.execPath, [
+      fileURLToPath(new URL('../dev/probes/funnel.mjs', import.meta.url)), '--days=7', '--build=0.35.9',
+    ], { encoding: 'utf8', env: { ...process.env, DSH_COMPOSER_QUILL_LOG: file } })
+    assert.match(report, /^  ordinary: 1\/2 accepted \(50\.0%\), 0 followed, 1 ignored, 0 unknown, 0 undone$/m)
+    assert.match(report, /^  restored: 0\/2 accepted \(0\.0%\), 0 followed, 1 ignored, 1 unknown, 0 undone$/m)
+    assert.match(report, /^  all: 1\/4 accepted \(25\.0%\), 0 followed, 2 ignored, 1 unknown, 0 undone$/m)
+    assert.match(report, /^shown\s+2$/m)
+    assert.match(report, /^acceptance\s+50\.0%$/m)
+    assert.match(report, /restored from cache: 0 taken · 2 shown · 0 undone/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await checkAsync('visible projections partition recovered, mixed, unknown and early outcomes', async () => {
+  const { observe, visibleStats } = await import('../host/suggestion-stats.js')
+  const offers = new Map()
+  const put = (id, stage, at = 100, build = '0.35.9') =>
+    observe(offers, { id, stage, build, event: 'beacon', detail: 'SECRET' }, at)
+  put('early', 'adopted')
+  put('early', 'shown')
+  put('early', 'ignored')
+  put('early', 'undone')
+  put('early', 'undone')
+  put('early', 'shown', 110)
+  put('mixed', 'shown')
+  put('mixed', 'accepted', 101, '0.35.8')
+  put('restored-v2-a', 'shown')
+  put('restored-v2-a', 'followed')
+  put('restored-v2-b', 'shown')
+  put('restored-old', 'shown')
+  put('legacy', 'shown', 100, '0.35.7')
+  put('', 'accepted')
+  put('absent', 'accepted')
+  put('irrelevant', 'paint')
+  assert.equal(JSON.stringify([...offers]).includes('SECRET'), false)
+  const all = visibleStats(offers, 100)
+  assert.deepEqual(all, { shown: 3, accepted: 1, ignored: 0, followed: 1, undone: 1, restored: 2, mixed: 1 })
+  const normal = visibleStats(offers, 100, 'ordinary')
+  const restored = visibleStats(offers, 100, 'restored')
+  for (const field of Object.keys(all)) assert.equal(normal[field] + restored[field], all[field], field)
+  assert.equal(visibleStats(offers, 101).shown, 0)
+})
+
+check('synthetic requests replay twice without fetching a model or reading a conversation', () => {
+  execFileSync(process.execPath, [fileURLToPath(new URL('../dev/probes/replay.mjs', import.meta.url))], {
+    stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000,
+  })
 })
 
 function checkDocumentationCounts() {

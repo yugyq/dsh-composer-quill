@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "sha256": "9795924e503aa468706b54f342b368c3cb200774ed2263f344683b5d1ff15086",
+  "counts": {
+    "complete": {
+      "zh": 7,
+      "en": 3
+    },
+    "intent": {
+      "zh": 7,
+      "en": 3
+    },
+    "silent": {
+      "zh": 7,
+      "en": 3
+    }
+  },
+  "excludedFamilies": [
+    "backup",
+    "confirmation",
+    "constraints",
+    "debug",
+    "docs",
+    "fragment",
+    "logs",
+    "math",
+    "schedule",
+    "scope",
+    "summary",
+    "table",
+    "test",
+    "translation",
+    "voice",
+    "workflow-blank",
+    "workflow-cached",
+    "workflow-cooldown",
+    "workflow-disabled",
+    "workflow-dismissed",
+    "workflow-empty",
+    "workflow-loading",
+    "workflow-off",
+    "workflow-ready",
+    "workflow-recent",
+    "workflow-running",
+    "writing"
+  ],
+  "reservedDomains": [
+    "museum",
+    "gardening",
+    "cycling",
+    "packing",
+    "library",
+    "recipes",
+    "choir",
+    "astronomy"
+  ]
+}

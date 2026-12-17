@@ -12,6 +12,7 @@ import {
   normalizeAttachments, normalizeAttachmentTotal, attachmentStamp, attachmentContent,
   formatBytes, safeName, fenceFor, readFileInsight,
 } from './host/attachments.js'
+import { readActivity } from './host/activity.js'
 import { createComposeStream, replayCompose, sseWriter } from './host/stream.js'
 import { ABORTED, cancelled, createRequestPool, withAbort } from './host/requests.js'
 import { createSuggestionCache, CACHE_CAPACITY, CACHE_TTL_MS, NEGATIVE_TTL_MS, fresh } from './host/cache.js'
@@ -1460,7 +1461,7 @@ function diagnosisOnly(draft, context) {
 function backupFirst(draft, context) {
   if (!/(?:别|不要)$/.test(draft.trimEnd()) || !context) return false
   const last = JSON.parse(context).findLast(row => row.role === 'user')
-  return /(?<!不需要|不用|不要|别)先(?:做个?|进行)?备份/.test(last?.text ?? '')
+  return /(?<!不需要|不用|不要|别)先(?:做|进行)?(?:一次|一份|一个|个)?(?:完整|全量)?备份/.test(last?.text ?? '')
 }
 
 function requestsExample(draft) {
@@ -2080,6 +2081,7 @@ function appendUsageChange(change) {
 
 function applyPending(history, pending, resetAt) {
   const next = addLedgerData(history, emptyLedger())
+  next.resetAt = resetAt
   for (const change of pending) {
     if (change.recordedAt >= resetAt) applyUsageChange(next, change)
   }
@@ -2226,7 +2228,7 @@ function flushUsage(options = {}) {
   })
 }
 
-function loadUsage() {
+function loadUsage(strict = false) {
   return queueLedger(async () => {
     const target = usageLedgerPath()
     try {
@@ -2237,6 +2239,7 @@ function loadUsage() {
       })
     } catch (error) {
       trace('usage-load-failed', { code: error.code ?? 'read' })
+      if (strict) throw error
     }
     return usageLedger.data
   })
@@ -3271,6 +3274,12 @@ async function handleUsage(token, req, res, diagnostics) {
       }
       if (body?.diagnostics === true) {
         respond(res, 200, { diagnostics: diagnostics?.() ?? null })
+        return
+      }
+      if (body?.activity === true) {
+        const ledger = await loadUsage(true)
+        const activity = await readActivity(stateDirectory(), ledger.resetAt)
+        respond(res, 200, { activity })
         return
       }
       if (body?.reset === true) {

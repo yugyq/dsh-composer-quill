@@ -3,7 +3,7 @@
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.35.8'
+    const BUILD = '0.35.9'
     const CLIENT_REVISION = '@@CLIENT_REVISION@@'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
@@ -67,6 +67,32 @@ const COVERED_DEBOUNCE_MS = 1200
     const DEDUPE_MS = 900
 
     const zh = {
+      'activity.title': '建议表现',
+      'activity.open': '查看统计',
+      'activity.close': '收起',
+      'activity.period': '统计周期',
+      'activity.day': '24 小时',
+      'activity.week': '7 天',
+      'activity.month': '30 天',
+      'activity.refresh': '刷新',
+      'activity.failed': '读取本地统计失败，请重试。',
+      'activity.noOutcomes': '尚无可匹配的结果，暂不显示采纳率。',
+      'activity.empty': '这段时间还没有可统计的记录。',
+      'activity.shown': '可见建议',
+      'activity.rate': '采纳率',
+      'activity.undo': '插件撤销',
+      'activity.accepted': '已采纳',
+      'activity.followed': '手动跟写',
+      'activity.ignored': '已忽略',
+      'activity.unknown': '结果未知',
+      'activity.restored': '含缓存恢复 {n} 条',
+      'activity.mixed': '已排除 {n} 条跨版本展示',
+      'activity.latency': '模型首段延迟',
+      'activity.samples': '{n} 个样本',
+      'activity.cancel': '流式请求取消',
+      'activity.about': '统计口径与隐私',
+      'activity.note': '统计本机从 0.35.8 起仍保留的补写和下一句记录。采纳率为采纳次数除以展示次数，含缓存恢复的展示和后来撤销的采纳。结果全部未知时显示「—」。插件撤销仅统计点击撤销按钮的次数。结果未知不代表拒绝。P50 为中位数，P95 表示约 95% 的样本不超过该值。延迟不含排队和渲染。',
+      'activity.reset': '清空用量也会重置此处统计，诊断日志仍保留。',
       'hint.accept': '按 {key} 采纳',
       'hint.complete': '按 {key} 补全',
       'hint.replace': '按 {key} 采用改写',
@@ -170,6 +196,32 @@ const COVERED_DEBOUNCE_MS = 1200
       'usage.line': '{calls} 次 · {input} 入 · {output} 出 · {cost}',
     }
     const en = {
+      'activity.title': 'Suggestion activity',
+      'activity.open': 'View stats',
+      'activity.close': 'Collapse',
+      'activity.period': 'Time range',
+      'activity.day': '24h',
+      'activity.week': '7 days',
+      'activity.month': '30 days',
+      'activity.refresh': 'Refresh',
+      'activity.failed': 'Could not read local stats. Try again.',
+      'activity.noOutcomes': 'No outcomes matched these impressions, so the acceptance rate is unavailable.',
+      'activity.empty': 'No eligible records for this period.',
+      'activity.shown': 'Shown',
+      'activity.rate': 'Acceptance',
+      'activity.undo': 'Undo actions',
+      'activity.accepted': 'Accepted',
+      'activity.followed': 'Typed manually',
+      'activity.ignored': 'Ignored',
+      'activity.unknown': 'Unknown',
+      'activity.restored': '{n} restored from cache',
+      'activity.mixed': '{n} mixed-version impressions excluded',
+      'activity.latency': 'First model response',
+      'activity.samples': '{n} samples',
+      'activity.cancel': 'Cancelled streams',
+      'activity.about': 'How these stats work',
+      'activity.note': 'Includes retained local completions and next sentences since 0.35.8. Acceptance counts all shown suggestions, including cache restores, in the denominator. Later undos still count as accepted. A dash means all outcomes are unknown. Only the plugin Undo button counts. Unknown outcomes may include missed events. P50 is the median. About 95% of samples fall at or below P95. Latency excludes queuing and rendering.',
+      'activity.reset': 'Clearing usage resets these stats but keeps diagnostic logs.',
       'hint.accept': 'Press {key} to accept',
       'hint.complete': 'Press {key} to complete',
       'hint.replace': 'Press {key} to use the rewrite',

@@ -61,11 +61,15 @@ Open **Settings → Quill** and choose when suggestions should appear:
 | Next message | Writes the candidate into an empty draft. Use `←` and `→` when several are offered. |
 | History completion | If your draft starts like a message you sent in this session, adds the rest of that message. |
 
-For Chinese drafts, Quill may withhold a continuation that sounds like an assistant replying, repeats a request, or adds an unrequested edit after you asked for analysis only. Quill also checks for wording that reverses a backup-first instruction and allows first-person examples when you ask for a sample reply. In those cases a preview may wait for the full reply. Some rewrites that turn a short acknowledgement into a refusal are also filtered. Review any proposed action before accepting.
+For Chinese drafts, Quill may withhold a continuation that sounds like an assistant replying, repeats a request, or adds an unrequested edit after you asked for analysis only. Quill also checks for wording that reverses a backup-first instruction, including requests for a full backup, and allows first-person examples when you ask for a sample reply. In those cases a preview may wait for the full reply. Some rewrites that turn a short acknowledgement into a refusal are also filtered. Review any proposed action before accepting.
 
 When **Undo** appears in the composer header, click it to revert that acceptance. It is normally available for about 8 seconds and disappears if the draft or attachments change. Undo may not fully restore multi-paragraph drafts or drafts containing file references, so check line breaks and references afterward.
 
 ## Usage and privacy
+
+Open **Suggestion activity** under **Usage** in settings. Choose the last 24 hours, 7 days or 30 days to see impressions, acceptance, manual follow-through, dismissals, plugin undos, cancelled streams and time to the first model response. Switching periods uses the same snapshot. Select **Refresh** to read the logs again.
+
+Only retained local records from 0.35.8 onward are counted. Mixed-version impressions are excluded. Acceptance divides acceptances by visible suggestions, including cache restores and later undos. A dash means there are no impressions or all outcomes are unknown. Log rotation may shorten coverage. Clearing usage resets the reporting window and keeps diagnostic logs.
 
 - **History completion itself does not call a model.** Automatic mode may still request model suggestions separately for the same input.
 - **One completion request may make several model calls.** If the first reply is unusable, Quill may submit the same attachments again. Costs in the usage panel are estimates; your provider’s bill is authoritative.
@@ -79,6 +83,8 @@ When **Undo** appears in the composer header, click it to revert that acceptance
 ## Troubleshooting
 
 **Cannot find the settings?** Check whether you installed the Desktop or Web version, then fully restart that version of DSH.
+
+If the session stays unavailable (409), Quill retries a prediction at most six times after the initial request. Once retries stop, request a suggestion manually, edit the draft or reopen the session.
 
 **The settings appear, but there is no grey text?** Check that **Completion** is on. In **Manual only** mode, press `Ctrl+Shift+Space` or click Retry to request a suggestion. Then check that the selected model is available. An occasional reply with nothing suitable to add does not mean the installation failed.
 

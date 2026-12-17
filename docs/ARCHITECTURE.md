@@ -1,6 +1,6 @@
 # 架构设计
 
-> 适用版本：0.35.8 ｜ 代码：`index.js`（宿主）、`client.js`（浏览器，由 `client/` 源文件拼接生成）
+> 适用版本：0.35.9 ｜ 代码：`index.js`（宿主）、`client.js`（浏览器，由 `client/` 源文件拼接生成）
 
 ## 1. 定位与边界
 
@@ -20,6 +20,7 @@
 - `POST /composer-quill/history` —— 用户自己的历史消息，零模型调用
 - `POST /composer-quill/beacon` —— 浏览器侧诊断，只收受限字段
 - `host/attachments.js` 用上传回执获取图片和文件摘录，生成附件指纹。
+- `host/suggestion-stats.js` 按建议 ID 归并展示与首个结局，供 `host/activity.js` 和诊断工具共用。宿主保留流式读取，诊断工具保留旧版计数与冲突报告。
 - `host/cache.js` 管理缓存键、过期、淘汰及磁盘读写。
 - `host/requests.js` 管理共享调用和等待者。补写使用 `runCompose`，下一句使用 `runNext`。
 - `host/stream.js` 处理 SSE 分帧、改写标记和缓存回放。
@@ -52,7 +53,7 @@
 ```
 
 - 会话尚无 transcript 时宿主直接返回 `{candidates:[], reason:'empty-thread'}`，不发模型请求。
-- 宿主 409（会话未在本 Host 加载）时，客户端进入**指数退避**（0.7s→15s，最多 6 次），退避到期若草稿仍为空会强制重发。
+- 宿主 409（会话未在本 Host 加载）时，客户端进入**指数退避**（0.7s→15s，首次失败后最多重试 6 次）。退避到期若草稿仍为空会重发。耗尽后同一输入不再自动请求，可手动请求、编辑或切换会话恢复。
 
 ### 3.2 「补写 + 整理」（compose，草稿非空时）
 

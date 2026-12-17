@@ -683,10 +683,15 @@
         timer, lastRequested, retriedFor, composing, notLive, servedFromStore, lastCall, historyRef,
       } = refs
       const requestRef = React.useRef(null)
-      const liveBlocked = () => Date.now() < notLive.current.until
       const markNotLive = () => {
         const state = notLive.current
-        state.attempts = Math.min(state.attempts + 1, 6)
+        // The initial request has already failed. Stop after six retries,
+        // including safety-net polls for a non-empty draft.
+        if (state.attempts >= 6) {
+          state.until = Infinity
+          return
+        }
+        state.attempts += 1
         const delay = Math.min(15000, 700 * 2 ** (state.attempts - 1))
         state.until = Date.now() + delay
         if (state.timer !== null) clearTimeout(state.timer)
@@ -701,7 +706,7 @@
           if (live.draftEmpty) requestRef.current?.('next', '', true)
         }, delay + 50)
       }
-      const markLive = () => {
+      const resetBackoff = () => {
         const state = notLive.current
         if (state.timer !== null) clearTimeout(state.timer)
         state.timer = null
@@ -709,6 +714,12 @@
         state.attempts = 0
       }
   
+      // A changed question or a new turn may try again. Keep a finite
+      // cooldown during typing so every keystroke cannot bypass it.
+      React.useEffect(() => {
+        if (notLive.current.until === Infinity) resetBackoff()
+      }, [sessionId, running, draft, scope, enabled, composeEnabled, settings.mode, latest.current.attachmentKey, latest.current.nextEnabled])
+
       // A request that was just answered for the same draft is reused instead of
       // repeated, and two triggers aimed at the same draft within a moment share
       // one network call.
@@ -783,7 +794,7 @@
             done: (data) => {
               if (!current()) return
               flush()
-              markLive()
+              resetBackoff()
               ghost.streamDone(data ?? {}, request)
               // Most compose suggestions arrive over SSE: persist them too, or
               // only the JSON fallback would ever be reused.
@@ -842,7 +853,7 @@
           .then(() => callRoute(ROUTE, { sessionId: live.sessionId, draft: draftNow, mode, epoch, attachments: live.attachments ?? [], attachmentTotal: live.attachmentTotal ?? 0, capture: live.capture === true, beacons: beaconTally() }, active.signal))
           .then((body) => {
             if (active.signal.aborted || !stillCurrent(live, epoch)) return
-            markLive()
+            resetBackoff()
             const items = mode === 'next'
               ? (Array.isArray(body?.candidates) ? body.candidates : [])
               : rebaseItems(typeof body?.text === 'string' && body.text !== '' ? [body.text] : [], draftNow)
@@ -901,6 +912,7 @@
           // hand-written chain did (two reads could disagree mid-flight).
           const stored = ghost.getSnapshot()
           const now = Date.now()
+          if (explicit && notLive.current.until === Infinity) resetBackoff()
           const verdict = gateFor({
             mode,
             forDraft,

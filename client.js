@@ -29,8 +29,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.35.8'
-    const CLIENT_REVISION = '299eaf321e9a'
+    const BUILD = '0.35.9'
+    const CLIENT_REVISION = '4872e59f06c1'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -93,6 +93,32 @@ const COVERED_DEBOUNCE_MS = 1200
     const DEDUPE_MS = 900
 
     const zh = {
+      'activity.title': '建议表现',
+      'activity.open': '查看统计',
+      'activity.close': '收起',
+      'activity.period': '统计周期',
+      'activity.day': '24 小时',
+      'activity.week': '7 天',
+      'activity.month': '30 天',
+      'activity.refresh': '刷新',
+      'activity.failed': '读取本地统计失败，请重试。',
+      'activity.noOutcomes': '尚无可匹配的结果，暂不显示采纳率。',
+      'activity.empty': '这段时间还没有可统计的记录。',
+      'activity.shown': '可见建议',
+      'activity.rate': '采纳率',
+      'activity.undo': '插件撤销',
+      'activity.accepted': '已采纳',
+      'activity.followed': '手动跟写',
+      'activity.ignored': '已忽略',
+      'activity.unknown': '结果未知',
+      'activity.restored': '含缓存恢复 {n} 条',
+      'activity.mixed': '已排除 {n} 条跨版本展示',
+      'activity.latency': '模型首段延迟',
+      'activity.samples': '{n} 个样本',
+      'activity.cancel': '流式请求取消',
+      'activity.about': '统计口径与隐私',
+      'activity.note': '统计本机从 0.35.8 起仍保留的补写和下一句记录。采纳率为采纳次数除以展示次数，含缓存恢复的展示和后来撤销的采纳。结果全部未知时显示「—」。插件撤销仅统计点击撤销按钮的次数。结果未知不代表拒绝。P50 为中位数，P95 表示约 95% 的样本不超过该值。延迟不含排队和渲染。',
+      'activity.reset': '清空用量也会重置此处统计，诊断日志仍保留。',
       'hint.accept': '按 {key} 采纳',
       'hint.complete': '按 {key} 补全',
       'hint.replace': '按 {key} 采用改写',
@@ -196,6 +222,32 @@ const COVERED_DEBOUNCE_MS = 1200
       'usage.line': '{calls} 次 · {input} 入 · {output} 出 · {cost}',
     }
     const en = {
+      'activity.title': 'Suggestion activity',
+      'activity.open': 'View stats',
+      'activity.close': 'Collapse',
+      'activity.period': 'Time range',
+      'activity.day': '24h',
+      'activity.week': '7 days',
+      'activity.month': '30 days',
+      'activity.refresh': 'Refresh',
+      'activity.failed': 'Could not read local stats. Try again.',
+      'activity.noOutcomes': 'No outcomes matched these impressions, so the acceptance rate is unavailable.',
+      'activity.empty': 'No eligible records for this period.',
+      'activity.shown': 'Shown',
+      'activity.rate': 'Acceptance',
+      'activity.undo': 'Undo actions',
+      'activity.accepted': 'Accepted',
+      'activity.followed': 'Typed manually',
+      'activity.ignored': 'Ignored',
+      'activity.unknown': 'Unknown',
+      'activity.restored': '{n} restored from cache',
+      'activity.mixed': '{n} mixed-version impressions excluded',
+      'activity.latency': 'First model response',
+      'activity.samples': '{n} samples',
+      'activity.cancel': 'Cancelled streams',
+      'activity.about': 'How these stats work',
+      'activity.note': 'Includes retained local completions and next sentences since 0.35.8. Acceptance counts all shown suggestions, including cache restores, in the denominator. Later undos still count as accepted. A dash means all outcomes are unknown. Only the plugin Undo button counts. Unknown outcomes may include missed events. P50 is the median. About 95% of samples fall at or below P95. Latency excludes queuing and rendering.',
+      'activity.reset': 'Clearing usage resets these stats but keeps diagnostic logs.',
       'hint.accept': 'Press {key} to accept',
       'hint.complete': 'Press {key} to complete',
       'hint.replace': 'Press {key} to use the rewrite',
@@ -3889,10 +3941,15 @@ const COVERED_DEBOUNCE_MS = 1200
         timer, lastRequested, retriedFor, composing, notLive, servedFromStore, lastCall, historyRef,
       } = refs
       const requestRef = React.useRef(null)
-      const liveBlocked = () => Date.now() < notLive.current.until
       const markNotLive = () => {
         const state = notLive.current
-        state.attempts = Math.min(state.attempts + 1, 6)
+        // The initial request has already failed. Stop after six retries,
+        // including safety-net polls for a non-empty draft.
+        if (state.attempts >= 6) {
+          state.until = Infinity
+          return
+        }
+        state.attempts += 1
         const delay = Math.min(15000, 700 * 2 ** (state.attempts - 1))
         state.until = Date.now() + delay
         if (state.timer !== null) clearTimeout(state.timer)
@@ -3907,7 +3964,7 @@ const COVERED_DEBOUNCE_MS = 1200
           if (live.draftEmpty) requestRef.current?.('next', '', true)
         }, delay + 50)
       }
-      const markLive = () => {
+      const resetBackoff = () => {
         const state = notLive.current
         if (state.timer !== null) clearTimeout(state.timer)
         state.timer = null
@@ -3915,6 +3972,12 @@ const COVERED_DEBOUNCE_MS = 1200
         state.attempts = 0
       }
   
+      // A changed question or a new turn may try again. Keep a finite
+      // cooldown during typing so every keystroke cannot bypass it.
+      React.useEffect(() => {
+        if (notLive.current.until === Infinity) resetBackoff()
+      }, [sessionId, running, draft, scope, enabled, composeEnabled, settings.mode, latest.current.attachmentKey, latest.current.nextEnabled])
+
       // A request that was just answered for the same draft is reused instead of
       // repeated, and two triggers aimed at the same draft within a moment share
       // one network call.
@@ -3989,7 +4052,7 @@ const COVERED_DEBOUNCE_MS = 1200
             done: (data) => {
               if (!current()) return
               flush()
-              markLive()
+              resetBackoff()
               ghost.streamDone(data ?? {}, request)
               // Most compose suggestions arrive over SSE: persist them too, or
               // only the JSON fallback would ever be reused.
@@ -4048,7 +4111,7 @@ const COVERED_DEBOUNCE_MS = 1200
           .then(() => callRoute(ROUTE, { sessionId: live.sessionId, draft: draftNow, mode, epoch, attachments: live.attachments ?? [], attachmentTotal: live.attachmentTotal ?? 0, capture: live.capture === true, beacons: beaconTally() }, active.signal))
           .then((body) => {
             if (active.signal.aborted || !stillCurrent(live, epoch)) return
-            markLive()
+            resetBackoff()
             const items = mode === 'next'
               ? (Array.isArray(body?.candidates) ? body.candidates : [])
               : rebaseItems(typeof body?.text === 'string' && body.text !== '' ? [body.text] : [], draftNow)
@@ -4107,6 +4170,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // hand-written chain did (two reads could disagree mid-flight).
           const stored = ghost.getSnapshot()
           const now = Date.now()
+          if (explicit && notLive.current.until === Infinity) resetBackoff()
           const verdict = gateFor({
             mode,
             forDraft,
@@ -5160,10 +5224,97 @@ const COVERED_DEBOUNCE_MS = 1200
       })
     }
 
+    // Read the two local log files only on explicit expansion or refresh.
+    function ActivityPanel({ t }) {
+      const [open, setOpen] = React.useState(false)
+      const [days, setDays] = React.useState(7)
+      const [revision, refresh] = React.useReducer(n => n + 1, 0)
+      const [result, setResult] = React.useState(null)
+      React.useEffect(() => {
+        if (!open) return undefined
+        const controller = new AbortController()
+        setResult(null)
+        callRoute('/composer-quill/usage', { activity: true }, controller.signal)
+          .then(body => {
+            if (!controller.signal.aborted) setResult(body?.activity ?? false)
+          })
+          .catch(() => { if (!controller.signal.aborted) setResult(false) })
+        return () => controller.abort()
+      }, [open, revision])
+
+      const count = (key, n) => t(key).replace('{n}', String(n))
+      const primary = 'var(--dsw-alias-label-primary, #202739)'
+      const secondary = 'var(--dsw-alias-label-secondary, #586376)'
+      const accent = 'var(--dsw-alias-brand-primary, #4d6bfe)'
+      const border = '1px solid color-mix(in srgb, currentColor 16%, transparent)'
+      const flex = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 12px' }
+      const control = { fontSize: 'inherit', fontFamily: 'inherit', lineHeight: 'inherit', border: 'none', borderRadius: '6px', cursor: 'pointer', padding: '5px 9px', background: 'transparent', color: secondary }
+      const data = result?.[days]
+      const percent = (n, total) => total ? Number((100 * n / total).toFixed(1)) + '%' : '—'
+      const time = ms => ms == null ? '—' : ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s'
+      const metric = (title, value) => h('div', { style: { display: 'grid', gap: '3px', justifyItems: 'center', minWidth: 0 } },
+        h('span', null, t(title)), h('strong', { style: { fontSize: '19px', lineHeight: '24px', color: primary } }, value))
+
+      function summary(d) {
+        const unknown = d.shown - d.accepted - d.ignored - d.followed
+        const groups = [
+          ['activity.accepted', d.accepted, accent], ['activity.followed', d.followed, '#159885'],
+          ['activity.ignored', d.ignored, '#d48b32'], ['activity.unknown', unknown, '#9aa5b5'],
+        ]
+        if (!d.shown && !d.samples && !d.streams) return h('div', { role: 'status' }, t('activity.empty'))
+        return h('div', { 'data-composer-quill': 'activity-summary', style: { display: 'grid', gap: '10px' } },
+          h('div', { style: {
+            display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: '4px', padding: '10px 0',
+            borderRadius: '8px', background: 'color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 6%, transparent)',
+          } }, metric('activity.shown', d.shown), metric('activity.rate', d.shown === unknown ? '—' : percent(d.accepted, d.shown)), metric('activity.undo', d.undone)),
+          d.shown > 0 && h('div', { 'aria-hidden': true, style: { display: 'flex', height: '8px', borderRadius: '6px', overflow: 'hidden' } },
+            ...groups.map(([key, n, color]) => h('span', { key, style: { flex: n + ' 0 0px', background: color } }))),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,130px),1fr))', gap: '6px 8px' } }, ...groups.map(([key, n, color]) =>
+            h('span', { key, style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+              h('span', { style: { background: color, borderRadius: '50%', width: '7px', height: '7px' } }),
+              t(key), h('b', { style: { color: primary } }, n)))),
+          d.shown > 0 && unknown === d.shown && h('div', null, t('activity.noOutcomes')),
+          d.restored > 0 && h('div', null, count('activity.restored', d.restored)),
+          h('div', { style: { ...flex, paddingTop: '10px', borderTop: border } },
+            h('span', { style: { marginInlineEnd: 'auto' } }, t('activity.latency'), ' · ', count('activity.samples', d.samples)),
+            h('span', { style: flex },
+              h('b', { style: { color: primary } }, 'P50 ', time(d.p50)), h('b', { style: { color: primary } }, 'P95 ', time(d.p95)))),
+          h('div', { style: { ...flex, justifyContent: 'space-between' } }, t('activity.cancel'),
+            h('b', { style: { color: primary } }, d.cancelled + ' / ' + d.streams + ' · ' + percent(d.cancelled, d.streams))))
+      }
+
+      return h('div', { 'data-composer-quill': 'activity', style: {
+        minWidth: 0, color: secondary, fontSize: '12px', lineHeight: '18px', fontVariantNumeric: 'tabular-nums',
+        padding: '6px 12px', border, borderRadius: '10px', marginBottom: '10px', overflowWrap: 'anywhere',
+      } },
+      h('button', {
+        type: 'button', 'aria-expanded': open, 'data-composer-quill': 'activity-toggle',
+        style: { ...control, ...flex, padding: '5px 0', justifyContent: 'space-between', width: '100%' },
+        onClick: () => { setResult(null); setOpen(!open) },
+      }, h('strong', { style: { fontSize: '13px', color: primary } }, t('activity.title')),
+      h('span', { style: { color: accent } }, t(open ? 'activity.close' : 'activity.open'), open ? ' ▴' : ' ▾')),
+      open && h('div', { style: { display: 'grid', minWidth: 0, gap: '12px', padding: '6px 0' } },
+        h('div', { style: { ...flex, justifyContent: 'space-between' } },
+          h('div', { role: 'group', 'aria-label': t('activity.period'), style: { ...flex, gap: '2px' } },
+            ...[[1, 'activity.day'], [7, 'activity.week'], [30, 'activity.month']].map(([value, key]) =>
+              h('button', { type: 'button', key, 'aria-pressed': days === value, onClick: () => setDays(value),
+                'data-composer-quill': 'activity-' + value,
+                style: days === value ? { ...control, background: accent, fontWeight: 600, color: '#fff' } : control,
+              }, t(key)))),
+          h('button', { type: 'button', disabled: result === null, 'data-composer-quill': 'activity-refresh',
+            onClick: () => refresh(), style: { ...control, border } }, t('activity.refresh'))),
+        data ? summary(data) : h('span', { role: 'status' }, result === null ? t('usage.loading') : t('activity.failed')),
+        data?.mixed > 0 && h('span', null, count('activity.mixed', data.mixed)),
+        h('details', { style: { fontSize: '12px', lineHeight: '18px' } },
+          h('summary', { style: { cursor: 'pointer' } }, t('activity.about')),
+          h('div', { style: { paddingTop: '5px' } }, t('activity.note'), ' ', t('activity.reset')))))
+    }
+
     function UsagePanel(props) {
       const { t } = props
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
       const [snap, setSnap] = React.useState(null)
+      const [generation, resetActivity] = React.useReducer(n => n + 1, 0)
       const [busy, setBusy] = React.useState(false)
       const [failed, setFailed] = React.useState(null)
       const reload = React.useCallback(() => {
@@ -5236,6 +5387,7 @@ const COVERED_DEBOUNCE_MS = 1200
         style: { display: 'flex', flexDirection: 'column' },
       },
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 184px), 1fr))', gap: '8px', marginBottom: '8px' } }, ...rows),
+      h(ActivityPanel, { t, key: generation }),
       sessionRows.length === 0 ? null : h('div', {
         style: { color: 'var(--dsw-alias-label-tertiary, #8a8f98)', fontSize: '11px', marginTop: '6px' },
       }, t('usage.sessions')),
@@ -5261,7 +5413,7 @@ const COVERED_DEBOUNCE_MS = 1200
             onClick: () => {
               setBusy(true)
               resetUsageTotals()
-                .then((body) => { if (body !== null) setSnap(body) })
+                .then((body) => { if (body !== null) { setSnap(body); resetActivity() } })
                 .catch((error) => setFailed(String(error?.message ?? error).slice(0, 120)))
                 .finally(() => setBusy(false))
             },

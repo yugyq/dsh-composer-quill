@@ -1,6 +1,6 @@
 {
   "name": "dsh-composer-quill",
-  "version": "0.35.8",
+  "version": "0.35.9",
   "type": "module",
   "description": "Quill for DeepSeek Harness: inline composer completion, draft rewrites, follow-up suggestions, and history completion.",
   "license": "MIT",

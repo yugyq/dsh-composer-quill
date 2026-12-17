@@ -82,6 +82,91 @@ def _use_utf8_stdout():
             pass
 
 
+def verify_prediction_backoff(browser):
+    page = browser.new_page()
+    try:
+        page.goto(URL)
+        page.wait_for_function("window.__harnessReady === true")
+        page.clock.install(time=1700000000)
+        page.clock.pause_at(1700000001)
+        page.evaluate("""() => {
+          const original = window.fetch
+          window.attempts = []
+          window.online = false
+          window.fetch = async (url, init) => {
+            const body = JSON.parse(init?.body || '{}')
+            if (String(url).endsWith('/predict') && body.sessionId === 's-harness') {
+              attempts.push(body.mode)
+              if (!online) return {ok:false, status:409, json:async () => ({error:{message:'not live'}})}
+            }
+            return original(url, init)
+          }
+          __harness.clearSuggestions()
+          __harness.setSession('s-harness')
+        }""")
+        page.wait_for_timeout(80)
+        # Advance both the backoff and the subsequent dispatch timer.
+        for _ in range(12):
+            page.clock.fast_forward(16000)
+            page.clock.fast_forward(500)
+        blocked = page.evaluate("attempts.slice()")
+        page.evaluate("window.online = true")
+        page.locator('[contenteditable=true]').first.focus()
+        page.keyboard.press("Control+Shift+Space")
+        page.clock.fast_forward(500)
+        page.clock.fast_forward(1000)
+        manual = page.evaluate("attempts.slice()")
+        ready = page.evaluate("__harness.store()?.phase")
+        page.evaluate("window.online = false; __harness.type('帮我看下这个报错')")
+        for _ in range(24):
+            page.clock.fast_forward(16000)
+            page.clock.fast_forward(500)
+        compose = page.evaluate("attempts.slice(8)")
+        page.evaluate("window.online = true; __harness.type('帮我看下这个报错的原因')")
+        page.clock.fast_forward(500)
+        resumed = page.evaluate("attempts.slice(8)")
+        record("S118 409 持续时下一句和补写各重试六次，手动或编辑恢复",
+               blocked == ['next'] * 7 and manual == ['next'] * 8 and ready == 'ready'
+               and compose == ['compose'] * 7 and resumed == ['compose'] * 8,
+               f"下一句={len(blocked)}/{len(manual)} 状态={ready} 补写={len(compose)}/{len(resumed)}")
+    finally:
+        page.close()
+
+
+def verify_restored_outcomes(browser, errors):
+    # A remount allocates a fresh impression. Only an observed action can resolve it.
+    observed = {}
+    for action, expected in (("Tab", ["adopted"]), ("Escape", ["ignored"]), ("switch", [])):
+        page = browser.new_page()
+        try:
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(URL)
+            page.wait_for_function("window.__harnessReady === true")
+            page.evaluate("__harness.setSession('restore-a')")
+            page.wait_for_function("__harness.calls.some(c => c.event === 'shown')")
+            page.evaluate("__harness.setSession('restore-b')")
+            page.wait_for_function("window.__harnessLastProps.sessionId === 'restore-b'")
+            page.evaluate("__harness.calls.length = 0; __harness.setSession('restore-a')")
+            page.wait_for_function("__harness.calls.some(c => c.event === 'shown' && c.id.startsWith('restored-v2-'))")
+            page.locator('[contenteditable=true]').first.focus()
+            if action == "switch":
+                page.evaluate("__harness.setSession('restore-c')")
+                page.wait_for_function("window.__harnessLastProps.sessionId === 'restore-c'")
+            else:
+                page.keyboard.press(action)
+                page.wait_for_function("__harness.calls.some(c => ['ignored','adopted','accepted'].includes(c.event))")
+            page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))")
+            events = page.evaluate("__harness.calls.filter(c => c.id.startsWith('restored-v2-'))")
+            ids = [c["id"] for c in events if c["event"] == "shown"]
+            outcomes = [c for c in events if c["event"] in ("accepted", "adopted", "ignored", "followed")]
+            observed[action] = [c["event"] for c in outcomes]
+            if len(ids) != 1 or observed[action] != expected or any(c["id"] != ids[0] for c in outcomes):
+                return False, observed
+        finally:
+            page.close()
+    return True, observed
+
+
 def verify_editor_snapshots(browser, errors):
     for case in ("lag", "break", "pane"):
         page = browser.new_page()
@@ -1148,10 +1233,11 @@ def main() -> int:
         predicts = [c for c in h("calls") if c.get("mode") in ("next", "compose")]
         print('   [S22 全部调用]', [(c.get('mode'), c.get('event'), c.get('draft')) for c in h('calls')])
         again = proposal_of(h("snapshot()"))
+        paired, outcomes = verify_restored_outcomes(browser, errors)
         record(
             "S22 切回会话命中存储（hydrated）",
-            bool(first_chip) and bool(hydrated) and bool(again),
-            f"首次={first_chip[:14]!r} 切回={again[:14]!r} hydrated={len(hydrated)} 模型请求={[(c.get('mode'), c.get('draft')) for c in predicts]}",
+            bool(first_chip) and bool(hydrated) and bool(again) and paired,
+            f"首次={first_chip[:14]!r} 切回={again[:14]!r} hydrated={len(hydrated)} 结果={outcomes} 模型请求={[(c.get('mode'), c.get('draft')) for c in predicts]}",
         )
 
         # ---- S17 手动模式下只在真实请求期间显示进度，状态切换不挪动输入框
@@ -1988,6 +2074,18 @@ def main() -> int:
         page.wait_for_timeout(300)
         h("showSettings()")
         page.wait_for_timeout(600)
+        def activity_control(key):
+            return page.locator(f'[data-composer-quill="activity-{key}"]')
+        activity_control("toggle").click()
+        activity_control("summary").wait_for()
+        week = activity_control("summary").inner_text()
+        activity_control("1").click()
+        empty = page.locator('[data-composer-quill="activity"]').inner_text()
+        activity_control("30").click()
+        month = activity_control("summary").inner_text()
+        activity_control("refresh").click()
+        activity_control("summary").wait_for()
+        activity_ok = "37.5%" in week and "840 ms" in week and "还没有" in empty and "40%" in month
         reset_copy = page.evaluate(
             """() => {
                 const button = document.querySelector('[data-composer-quill="usage-reset"]');
@@ -2003,7 +2101,7 @@ def main() -> int:
         )
         record(
             "S45 消耗面板显示用量",
-            panel is not None
+            activity_ok and panel is not None
             and "147" in panel
             and "12 次" in panel
             and "2.9k 入" in panel
@@ -2022,11 +2120,12 @@ def main() -> int:
         )
         record(
             "S45 重置后归零",
-            after is not None and "147" not in after and "0 次" in after,
+            after is not None and "147" not in after and "0 次" in after
+            and activity_control("toggle").get_attribute("aria-expanded") == "false",
             f"重置后={(after or '')[:80]!r}",
         )
 
-        # ---- S77 用量面板按会话显示采纳率（账本里的 sessions，不是日志）
+        # ---- S77 用量面板按会话显示采纳和调用次数
         rows = page.evaluate(
             """() => Array.from(document.querySelectorAll('[data-composer-quill="usage-session"]')).map((n) => n.textContent)"""
         )
@@ -2853,6 +2952,7 @@ def main() -> int:
         record("S106 逐字连续输入只请求最终草稿", sent == [burst] and bool(proposal_of(h("snapshot()"))),
                f"请求的草稿长度={[len(text) for text in sent]}")
 
+        verify_prediction_backoff(browser)
         verify_editor_snapshots(browser, errors)
         verify_peer_dock(browser)
         verify_copy_and_model_fallback(browser)
@@ -2872,7 +2972,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 117
+EXPECTED_SCENARIOS = 118
 
 
 if __name__ == "__main__":

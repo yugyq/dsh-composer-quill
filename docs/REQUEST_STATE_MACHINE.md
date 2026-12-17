@@ -2,7 +2,7 @@
 
 > **状态：已实施（0.31.33）。** `request()` 先问 `gateFor()`，再按返回的 `effects` 执行；顺序写法的闸门链已删除。
 >
-> 适用版本：0.35.8 ｜ `gateFor()` 与 `request()` 相邻（`client/hooks.js`）
+> 适用版本：0.35.9 ｜ `gateFor()` 与 `request()` 相邻（`client/hooks.js`）
 >
 > **行号说明**：下表「现状行」是 0.31.65 单文件 `client.js` 的行号。0.32.0 起 `client.js` 由 `client/` 九个源文件拼接生成（开头多 9 行分隔注释），行号整体后移；按函数名（`gateFor` / `request`）在 `client/hooks.js` 里查找更稳。
 
@@ -35,7 +35,7 @@ request(mode, forDraft, force = false, delayOverride = null, explicit = false)
 | **G0** | 这一路的功能关着 | `mode==='next'` 且 `nextEnabled===false`，或 `mode==='compose'` 且 `composeEnabled===false` | `latest.current` | return | 无 | `client/store.js:53`, `:54` |
 | **G1** | 未启用 | `!enabled` | `latest.current` | return | 无 | `client/store.js:51` |
 | **G1'** | 无会话 | `sessionId === null` | `latest.current` | return | 无 | `client/store.js:51` |
-| **G2** | 会话未加载（退避中） | `liveBlocked()` = `Date.now() < notLive.until` | `notLive` | return | 退避到期由 `markNotLive` 的定时器自行重发 | `client/store.js:55` |
+| **G2** | 会话未加载（退避中） | `Date.now() < notLive.current.until` | `notLive` | return | 最多 6 次。定时器触发下一句或解除补写占用，耗尽后暂停自动请求 | `client/store.js:55` |
 | **G3** | 存储刚答过 | `!explicit` 且同 `mode｜draft` 且 `servedFromStore.at` 在 5s 内 | `servedFromStore` | `report('reuse','store')` + return | **不写 `lastCall`** | `client/store.js:65` |
 | **G4a** | 900ms 去重 | `!force` 且同 `mode｜draft` 且 `lastCall.at` 在 900ms 内 | `lastCall` | `report('dedupe')`，按 `max(80, 900-Δ)` 重新 `request(...)` + return | **不改 `lastCall`**，重排一次可能再次被拦 | `client/store.js:73` |
 | **G4b** | store 已有结果 | `mode==='compose'` 且 `store.request` 的 `sessionId`/`kind`/`draft` 与本请求相同、相位是 `ready`/`empty` | `ghost.getSnapshot()` | `report('reuse',phase)` + return | **写 `lastCall`**（与 G3 不同） | `client/store.js:86` |
@@ -61,6 +61,8 @@ request(mode, forDraft, force = false, delayOverride = null, explicit = false)
 | 回合结束 | `('next', '', true)` | G1, G1', G2, G5a, G5d（跳过 G3/G4/G6） |
 | 手动（空输入框） | `('next', '', true, 0, true)` | G1, G1', G2, G5a, G5d |
 | 手动（有草稿） | `('compose', live.draft, true, 0, true)` | G1, G1', G2, G5a, G5b |
+
+预测连续返回 409 时，首次请求加最多 6 次自动重试，耗尽后暂停。手动请求可解除耗尽状态。编辑、切换会话、附件变化或新回合也会解除耗尽状态。普通有限退避仍遵守 G2。
 
 **手动是 `force + explicit`**：用户按下的是一份明确的意图，Esc 关掉后唯一的回来方式就是它，所以它要覆盖 G3（刚复用过的存储结果）、G4a/G4b（去重与 store 已有结果）和 G5c（已按 Esc）。它仍然受 G1/G1'/G2/G5a/G5b 约束——没有会话、退避中、回合进行中、草稿太短时，手动也不该强行发。空输入框没有可补写的草稿，因此手动在那里要的是「下一句」，不是一次注定被 G5b 拦下的补写。
 

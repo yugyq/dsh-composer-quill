@@ -13,6 +13,7 @@
  * because `(sessionId, draftHash)` cannot tell two showings of the same draft apart.
  */
 import { readFileSync, existsSync, statSync, writeSync } from 'node:fs'
+import { observe, suggestionStage, visibleStats } from '../../host/suggestion-stats.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -38,7 +39,8 @@ const base = process.env.DSH_COMPOSER_QUILL_LOG ?? join(homedir(), '.dsh', 'comp
 const files = [`${base}.1`, base]
 
 if (!Number.isFinite(days) || days < 0) throw new Error('--days must be a nonnegative number')
-const cutoff = Date.now() - days * 86_400_000
+const now = Date.now()
+const cutoff = now - days * 86_400_000
 const windowRows = []
 for (const file of files) {
   if (!existsSync(file)) continue
@@ -48,7 +50,7 @@ for (const file of files) {
     try {
       const row = JSON.parse(text)
       const at = Date.parse(row.at)
-      if (!Number.isFinite(at) || at < cutoff) continue
+      if (!Number.isFinite(at) || at < cutoff || at > now) continue
       windowRows.push(row)
     } catch {
       // A half-written line at a rotation boundary: skip it, never crash the reader.
@@ -84,20 +86,12 @@ if (rows.length === 0) {
   process.exit(3)
 }
 
-/** `{ id: { produced, accepted, followed, ignored, reasons } }` */
-const byId = new Map()
+const offers = new Map()
 let captureWithoutId = 0
 const restoredTaken = new Set()
 const restoredShown = new Set()
-const undone = new Set()
 const excluded = new Map()
 const buildsWithShows = new Set()
-const slot = (id) => {
-  if (!byId.has(id)) {
-    byId.set(id, { produced: 0, captureBuild: null, shown: false, accepted: 0, followed: 0, ignored: 0, reasons: {}, path: null, resolved: '', build: '' })
-  }
-  return byId.get(id)
-}
 let orphanAccepted = 0
 let orphanIgnored = 0
 const sameBuild = new Set()
@@ -112,12 +106,14 @@ for (const row of rows) {
     captureWithoutId += 1
     continue
   }
-  if (['produced','capture'].includes(row.event) && row.id) {
-    const entry = slot(row.id)
-    entry.produced += 1
-    entry.expectsShown = row.event === 'produced' || row.id.startsWith('q-')
-    entry.captureBuild = row.build ?? null
-    if (typeof row.path === 'string') entry.path = row.path
+  const stage = suggestionStage(row)
+  const at = Date.parse(row.at)
+  const offer = observe(offers, row, at, stage)
+  if (stage === 'produced' && offer) {
+    offer.produced = true
+    offer.expectsShown = row.event === 'produced' || row.id.startsWith('q-')
+    offer.captureBuild = row.build ?? null
+    if (typeof row.path === 'string') offer.path = row.path
     continue
   }
   if (row.event === 'no-suggestion') {
@@ -127,17 +123,13 @@ for (const row of rows) {
     continue
   }
   if (row.event === 'beacon') {
-    const rawStage = row.stage ?? row.event2
-    const stage = rawStage === 'adopted' ? 'accepted' : rawStage
     // An empty id is not an id: the client reports it when the suggestion it dismissed
     // came from the local cache and never had one, and lumping those under '' would make
     // one phantom entry pretend to be every such dismissal.
     const id = typeof row.id === 'string' && row.id !== '' ? row.id : null
-    if (stage === 'undone' && id) undone.add(id)
     if (stage === 'shown') {
       if (id?.startsWith('restored-')) restoredShown.add(id)
       if (id !== null && !id.startsWith('restored-')) {
-        slot(id).shown = true
         buildsWithShows.add(row.build ?? null)
       }
       continue
@@ -155,30 +147,19 @@ for (const row of rows) {
       else orphanIgnored += 1
       continue
     }
-    const entry = slot(id)
-    // One showing resolves once. A log that spans an upgrade can carry two different
-    // stages for the same id; counting both would let the buckets overlap and make
-    // `produced` disagree with their sum, so the first row wins and the rest are
-    // reported as conflicts instead of silently inflated.
-    if (entry.resolved === '') {
-      entry.resolved = stage
-      entry.build = typeof row.build === 'string' ? row.build.trim() : ''
-      entry[stage] += 1
-      if (stage === 'ignored') {
-        const reason = typeof row.reason === 'string' ? row.reason : 'unknown'
-        entry.reasons[reason] = (entry.reasons[reason] ?? 0) + 1
-      }
-    } else if (entry.resolved !== stage) {
+    if (offer.outcome === stage) {
+      if (stage === 'ignored') offer.reason ??= typeof row.reason === 'string' ? row.reason : 'unknown'
+    } else {
       // Counted per id, not per row: a log that carries three stages for one
       // suggestion is one thing to look at, not three.
       const build = typeof row.build === 'string' ? row.build.trim() : ''
       // Compared as plain strings: `0.33.9` and `0.33.10` differ, and so do
       // `0.33.1` and `0.33.10`. Ordering is never consulted — the only order the
       // report shows is which stage the log carried first.
-      if (build !== '' && entry.build !== '' && build !== entry.build) {
+      if (build !== '' && offer.outcomeBuild !== '' && build !== offer.outcomeBuild) {
         // Storage carried across an upgrade: the two stages come from two plugins,
         // so this says nothing about the current one.
-        acrossBuilds.set(id, `${entry.build} → ${build}`)
+        acrossBuilds.set(id, `${offer.outcomeBuild} → ${build}`)
       } else {
         sameBuild.add(id)
       }
@@ -186,31 +167,34 @@ for (const row of rows) {
   }
 }
 
-const entries = [...byId.values()]
-const matched = entries.filter((entry) => entry.produced > 0)
+// Restores have their own legacy counters. A lone undo is not an orphan outcome.
+const entries = [...offers].filter(([id, offer]) =>
+  !id.startsWith('restored-') && (offer.produced || offer.outcome || offer.shown !== null)
+).map(([, offer]) => offer)
+const matched = entries.filter((entry) => entry.produced)
 const displayed = entries.filter((entry) => entry.shown)
 const displayedProduced = matched.filter((entry) => entry.shown).length
 const comparableProduced = matched.filter((entry) => entry.expectsShown || buildsWithShows.has(entry.captureBuild))
-const orphans = entries.filter((entry) => entry.produced === 0 && !entry.shown)
+const orphans = entries.filter((entry) => !entry.produced && !entry.shown)
 // Older logs contain outcomes and captures only. Their rates are per produced
 // suggestion. Once show records are available, use actual observed impressions.
 const hasShown = displayed.length > 0 || matched.some(entry => entry.expectsShown)
 const measured = hasShown ? displayed : matched
 const denominatorLabel = hasShown ? 'shown' : 'produced'
 const denominator = hasShown ? displayed.length : matched.length
-const sum = (list, field) => list.reduce((total, entry) => total + entry[field], 0)
+const sum = (list, field) => list.reduce((total, entry) => total + Number(entry.outcome === field), 0)
 const produced = matched.length
 const accepted = sum(measured, 'accepted')
 const followed = sum(measured, 'followed')
 const ignored = sum(measured, 'ignored')
 const taken = accepted + followed
-const silent = measured.filter((entry) => entry.resolved === '').length
+const silent = measured.filter((entry) => !entry.outcome).length
 const orphanTaken = sum(orphans, 'accepted') + sum(orphans, 'followed')
 const pct = (part, whole) => (whole === 0 ? '—' : `${((part / whole) * 100).toFixed(1)}%`)
 
-const reasons = {}
+const reasons = Object.create(null)
 for (const entry of measured) {
-  for (const [reason, count] of Object.entries(entry.reasons)) reasons[reason] = (reasons[reason] ?? 0) + count
+  if (entry.outcome === 'ignored') reasons[entry.reason] = (reasons[entry.reason] ?? 0) + 1
 }
 
 if (!CHECK) {
@@ -224,7 +208,7 @@ if (hasShown) {
   const comparableShown = comparableProduced.filter((entry) => entry.shown).length
   console.log(`  show rate     ${pct(comparableShown, comparableProduced.length)} (${comparableShown}/${comparableProduced.length} produced ids in builds with show records)`)
   console.log(`  without production ${displayed.length - displayedProduced} (shown before completion, or no production row in range)`)
-  const outcomesWithoutShow = entries.filter((entry) => !entry.shown && entry.resolved !== '').length
+  const outcomesWithoutShow = entries.filter((entry) => !entry.shown && entry.outcome).length
   if (outcomesWithoutShow > 0) console.log(`  outcomes without a show record: ${outcomesWithoutShow}`)
 } else {
   console.log('No show records in range. Historical outcome rates below use produced suggestions.')
@@ -235,7 +219,7 @@ console.log(`  ignored       ${ignored}   (${pct(ignored, denominator)} of ${den
 console.log(`  silent        ${silent}   (${denominatorLabel} ids with no recorded outcome)`)
 console.log(`no-suggestion   ${noSuggestion}`)
 for (const [status, count] of excluded) console.log(`  ${status.padEnd(14)}${count} (excluded)`)
-const reversed = [...undone].filter(id => byId.get(id)?.accepted && byId.get(id)?.shown).length
+const reversed = displayed.filter(entry => entry.outcome === 'accepted' && entry.undone).length
 console.log(`undone          ${reversed} (explicit undo after visible acceptance)`)
 console.log('')
 console.log(`acceptance              ${pct(accepted, denominator)}`)
@@ -249,9 +233,7 @@ for (const entry of measured) {
   if (!paths.has(key)) paths.set(key, { count: 0, accepted: 0, followed: 0, ignored: 0 })
   const row = paths.get(key)
   row.count += 1
-  row.accepted += entry.accepted
-  row.followed += entry.followed
-  row.ignored += entry.ignored
+  if (entry.outcome) row[entry.outcome]++
 }
 if (paths.size > 0) {
   console.log('')
@@ -286,7 +268,7 @@ if (conflictTotal > 0) {
 }
 if (!CHECK && (restoredTaken.size || restoredShown.size)) {
   console.log('')
-  console.log(`restored from cache: ${restoredTaken.size} taken · ${restoredShown.size} shown · ${[...restoredTaken].filter(id => undone.has(id)).length} undone (old IDs may repeat)`)
+  console.log(`restored from cache: ${restoredTaken.size} taken · ${restoredShown.size} shown · ${[...restoredTaken].filter(id => offers.get(id)?.undone).length} undone (old IDs may repeat)`)
 }
 if (!CHECK && captureWithoutId > 0) {
   console.log('')
@@ -308,6 +290,17 @@ const unlabelled = orphanAccepted + orphanIgnored
 if (!CHECK && unlabelled > 0) {
   console.log('')
   console.log(`rows without an id: ${unlabelled} (written before the id existed; not counted above)`)
+}
+// Keep historical rates and exit codes above. These comparable views use
+// the CLI window, independent of the user's local usage-reset timestamp.
+if (!CHECK) {
+  console.log('\nvisible suggestions since 0.35.8 (CLI window, no usage reset, mixed builds excluded)')
+  for (const source of ['ordinary', 'restored', 'all']) {
+    const stats = visibleStats(offers, cutoff, source)
+    const unknown = stats.shown - stats.accepted - stats.followed - stats.ignored
+    const rate = unknown === stats.shown ? '—' : pct(stats.accepted, stats.shown)
+    console.log(`  ${source}: ${stats.accepted}/${stats.shown} accepted (${rate}), ${stats.followed} followed, ${stats.ignored} ignored, ${unknown} unknown, ${stats.undone} undone`)
+  }
 }
 const newest = files.map((file) => (existsSync(file) ? statSync(file).mtime : null)).filter(Boolean).sort((a, b) => a - b).pop()
 if (!CHECK && newest !== undefined) console.log(`\nnewest file written: ${newest.toISOString()}`)
