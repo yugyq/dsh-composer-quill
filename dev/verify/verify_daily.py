@@ -85,9 +85,10 @@ def _use_utf8_stdout():
 def verify_prediction_backoff(browser):
     page = browser.new_page()
     try:
+        # Install before navigation so the first dock cannot leave a real timer behind.
+        page.clock.install(time=1700000000)
         page.goto(URL)
         page.wait_for_function("window.__harnessReady === true")
-        page.clock.install(time=1700000000)
         page.clock.pause_at(1700000001)
         page.evaluate("""() => {
           const original = window.fetch
