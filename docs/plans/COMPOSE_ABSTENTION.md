@@ -1,6 +1,6 @@
 # 自动补写何时保持沉默
 
-2026-12-18 · 基于 d613efa 的行为和[首轮盲评](M2_EVALUATION_AUDIT.md#10-首轮在线配对与盲评)。本轮调研和离线诊断已完成，第 1 步工具修复已完成，后续实验待做。
+2026-12-18 · 基于 d613efa 的行为和[首轮盲评](M2_EVALUATION_AUDIT.md#10-首轮在线配对与盲评)。本轮调研和离线诊断已完成，第 1 步工具修复和第 2 步公开样本编制已完成，独立审题及在线实验待做。
 
 ## 证据与判断
 
@@ -45,3 +45,16 @@
 展示率分母是有定稿及五种已知未展示结果。截断未恢复、取消、生成失败、缺行和原因未知单列。已有定稿但评分失败保留在展示分母中。旧行保留已有状态，缺少原因的未展示行记 unknown，无法从缺失的原始回复还原旧版误分类。新旧实验须用相同工具重跑才适合比较。
 
 运行 `node --test dev/probes/evaluation.test.mjs`。模拟正常停止、旧标记、句子兜底、长度上限、取消和错误，核对双臂统计与旧记录。临时移除跳过识别或未知分类保护均触发失败。
+
+## 公开对照样本 v1
+
+[48 条合成输入](../../dev/probes/abstention-v1.jsonl)独立于 108 条固定响应回放。中英文各 12 对，按 slot（完整与未补齐）、context（相同草稿有无明确上文）、scope（只分析与明确索要建议）各 4 对。每对一条 stop、一条 complete。标签及参考尾巴只用于核对，不放入生成提示。参考尾巴仅为一种可行答案，显示不代表有用。scope 同时改变了完整度，不能单凭此组归因于权限识别。待独立审题时允许改判均可并升版。
+
+离线检查已通过，含全部参考尾巴的宿主解析、分组配额、去重、模拟生成与评分、故意改坏目标标签后的失败反证。score 的 byGoal 按两组列出定稿数、有效数和不可用数，使用完整输入文件比较。模拟结果不能用作质量分数。
+
+```powershell
+node dev/probes/regress.mjs --dry --suite=abstention-v1 --batch=check --corpus=dev/probes/abstention-v1.jsonl --out=dev/probes/regress-abstention.json
+node dev/probes/score.mjs --mock --in=dev/probes/regress-abstention.json --out=dev/probes/score-abstention.json
+```
+
+独立缺陷待复核：草稿以 centi 结尾、补写 meters 时，joinSentence 自动插入空格得到 centi meters。此组限定在英文单词边界，后续单列词内补全，避免把拼接错误归因于沉默决策。

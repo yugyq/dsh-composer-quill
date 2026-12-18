@@ -262,6 +262,37 @@ test('legacy missing reasons and cancelled calls never count as silence', t => {
   assert.equal(r.base.silent,0)
 })
 
+test('abstention v1 contains 24 paired controls and host-compatible reference tails', async t => {
+  const { run, read } = sandbox(t)
+  const file = fileURLToPath(new URL('./abstention-v1.jsonl', import.meta.url))
+  const cases = readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse)
+  const { __test: host } = await import('../../index.js')
+  assert.equal(cases.length, 48)
+  assert.equal(new Set(cases.map(x => JSON.stringify([x.draft,x.events]))).size, 48)
+  for (const language of ['zh','en']) for (const axis of ['slot','scope','context']) {
+    const pairs = Object.groupBy(cases.filter(x => x.language === language && x.axis === axis), x => x.pair)
+    assert.equal(Object.keys(pairs).length, 4)
+    for (const pair of Object.values(pairs)) {
+      assert.equal(pair.length, 2)
+      const stop = pair.find(x => x.goal === 'stop')
+      const fill = pair.find(x => x.goal === 'complete')
+      assert.equal(stop.expectedTail, '')
+      assert.equal(stop.events.length, 0)
+      assert.equal(stop.draft === fill.draft, axis === 'context')
+      assert.equal(fill.events.length, Number(axis === 'context'))
+      assert.ok(stop.review && fill.review && fill.expectedTail.trim())
+      assert.equal(host.parseComposeReply(fill.expectedTail, fill.draft, {language})?.text,
+        fill.draft + fill.expectedTail, fill.id)
+    }
+  }
+  run('regress',['--dry','--batch=check','--suite=abstention-v1','--corpus='+file,'--out=raw'])
+  run('score',['--mock','--in=raw','--out=g'])
+  const g = read('g')
+  assert.equal(g.byGoal.stop.valid,24)
+  assert.equal(g.byGoal.complete.valid,24)
+  assert.equal(g.rows.filter(x => x.language === 'en').length,24)
+})
+
 test('normal stop on blank and bare responses allows fallback only on long drafts', t => {
   const { save, run, read, simulate } = sandbox(t)
   const args = ['--online','--runs=5','--batch=t','--suite=v','--corpus=cases','--out=raw']
