@@ -6,10 +6,8 @@
  * rule that is missing or mis-worded in `index.js`, and the fix belongs there — not in
  * the judge, and not in a higher temperature.
  *
- *   node dev/probes/score.mjs                     # grade dev/probes/regress-last.json
- *   node dev/probes/score.mjs --in=x.json --out=y.json
- *   node dev/probes/score.mjs --mock              # canned grades, no calls
- *   node dev/probes/score.mjs --in=x --reference     # show the reference tail (off by default)
+ *   node dev/probes/score.mjs --in=x.json --out=y.json --mock
+ *   --online instead of --mock enables paid grading. No default corpus.
  *
  * The overall grade is the **lowest** dimension: one broken dimension is a suggestion
  * nobody sends, and an average would hide exactly the case we are hunting.
@@ -22,7 +20,7 @@ const arg = (name, fallback) => {
   const hit = process.argv.find((value) => value.startsWith(`--${name}=`))
   return hit ? hit.slice(name.length + 3) : fallback
 }
-const INPUT = arg('in', 'dev/probes/regress-last.json')
+const INPUT = arg('in', '')
 const OUTPUT = arg('out', 'dev/probes/score-last.json')
 const MODEL = arg('model', 'deepseek-flash')
 const LIMIT = Number(arg('limit', '0'))
@@ -98,22 +96,20 @@ const keepViolations = (verdict) => {
   return list.filter((v) => v !== 'invented-fact')
 }
 
-const trimTranscript = (events, maxRows = 8, maxChars = 1800) => {
-  const rows = []
-  let used = 0
-  for (const event of [...(events ?? [])].reverse()) {
-    const text = String(event?.text ?? '').replace(/\s+/g, ' ').trim()
-    if (text === '') continue
-    if (used + text.length > maxChars && rows.length > 0) break
-    rows.push(`${event.type === 'user/message' ? 'user' : 'assistant'}: ${text.slice(0, 600)}`)
-    used += text.length
-    if (rows.length >= maxRows) break
+if (!INPUT || MOCK === process.argv.includes('--online')) throw Error('Specify --in=path and choose --mock or --online')
+const saved = JSON.parse(fs.readFileSync(INPUT, 'utf8'))
+const rows = Array.isArray(saved) ? saved : saved.rows
+const picked = rows.slice(0, LIMIT > 0 ? LIMIT : undefined)
+const WORKERS = Number(arg('workers', '8'))
+if (!Number.isSafeInteger(WORKERS) || WORKERS < 1) throw Error('Invalid workers')
+for (const row of picked) {
+  if (!row.error && row.status !== 'failed' && (typeof row.transcript !== 'string' || typeof row.draft !== 'string')) {
+    throw Error('Missing explicit transcript or draft. Re-export from the intended corpus.')
   }
-  return rows.reverse().join('\n')
 }
-
+const graded = []
 let key = null
-if (!MOCK) {
+if (!MOCK && picked.some(row => !row.error && row.status !== 'failed' && row.text?.trim())) {
   const credFile = process.env.DSH_QUILL_CREDENTIALS ?? join(homedir(), '.dsh', '.credentials.yaml')
   const credText = fs.readFileSync(credFile, 'utf8')
   for (const candidate of [...new Set([...credText.matchAll(/(sk-[A-Za-z0-9_-]{16,})/g)].map((m) => m[1]))]) {
@@ -129,69 +125,59 @@ async function grade(payload) {
     return { dims, why: { follow: 'mock' }, violations: [] }
   }
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    // The reference sometimes makes the judge reason about "which is better" instead of
-    // grading; after the first failure it is dropped.
-    const body = attempt === 0 ? payload : { ...payload, reference: null }
-    const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model: MODEL,
-        temperature: 0,
-        max_tokens: 900,
-        messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: JSON.stringify(body) }],
-      }),
-    })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const text = (await response.json())?.choices?.[0]?.message?.content ?? ''
-    const start = text.indexOf('{')
-    const end = text.lastIndexOf('}')
-    if (start < 0 || end <= start) continue
     try {
+      const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model: MODEL,
+          temperature: 0,
+          max_tokens: 900,
+          messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: JSON.stringify(payload) }],
+        }),
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const text = (await response.json())?.choices?.[0]?.message?.content ?? ''
+      const start = text.indexOf('{')
+      const end = text.lastIndexOf('}')
+      if (start < 0 || end <= start) continue
       const parsed = JSON.parse(text.slice(start, end + 1))
-      if (parsed?.dims && typeof parsed.dims === 'object') return parsed
-    } catch {
-      /* one more attempt */
+      if (Object.keys(DIMENSIONS).every(k => Number.isFinite(parsed?.dims?.[k]) &&
+        parsed.dims[k] >= 0 && parsed.dims[k] <= 5)) return { ...parsed, attempts: attempt + 1 }
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw Object.assign(new Error('grading request failed'), { attempts: attempt + 1 })
     }
   }
-  throw new Error('judge returned no usable JSON')
+  throw Object.assign(new Error('judge returned no usable JSON'), { attempts: 3 })
 }
 
-// ---- run -----------------------------------------------------------------------
-const saved = JSON.parse(fs.readFileSync(INPUT, 'utf8'))
-const rows = (Array.isArray(saved) ? saved : saved.rows ?? []).map((row) => row)
-const corpus = fs.existsSync('dev/probes/corpus/production.jsonl')
-  ? fs.readFileSync('dev/probes/corpus/production.jsonl', 'utf8').trim().split('\n').map((line) => JSON.parse(line))
-  : []
-const byId = new Map(corpus.map((row) => [row.id, row]))
-const picked = rows.slice(0, LIMIT > 0 ? LIMIT : undefined)
-const graded = []
-
-const WORKERS = Number(arg('workers', '8'))
-async function gradeOne(index, row) {
-  const source = byId.get(row.id) ?? {}
+async function gradeOne(row) {
+  const identity = { id: row.id, trial: row.trial, kind: row.kind, path: row.path, policy: row.policy, status: row.status }
+  if (row.error || row.status === 'failed') return { ...identity, status: 'failed', error: 'generation' }
   // The product returns draft + suggestion glued together; grading the glue scores
   // every row as an echo, so isolate the part the plugin actually added.
-  const draft = String(row.draft ?? source.draft ?? '')
+  const draft = row.draft
   const whole = String(row.text ?? '')
-  const prefix = draft.trim()
+  const prefix = (row.kind ?? saved.kind) === 'next' ? '' : draft.trim()
   const suggestion = prefix !== '' && whole.startsWith(prefix) ? whole.slice(prefix.length) : whole
-  // A probe that built its own transcript (a sliced conversation, a synthetic context)
-  // passes the exact strings the model saw; the corpus lookup stays the fallback.
+  if (!suggestion.trim()) {
+    const status = row.status === 'shown' ? 'filtered' : row.status ?? 'unknown'
+    return { ...identity, triggered: false, status }
+  }
   const payload = {
-    transcript: typeof row.transcript === 'string' ? row.transcript : trimTranscript(source.events ?? []),
+    transcript: row.transcript,
     draft,
     suggestion,
-    reference: SHOW_REFERENCE ? (source.expectedTail ?? row.expected ?? null) : null,
+    reference: SHOW_REFERENCE ? (row.expected ?? null) : null,
   }
   try {
     const verdict = await grade(payload)
-    const dims = Object.fromEntries(Object.keys(DIMENSIONS).map((name) => [name, Number(verdict.dims?.[name] ?? 3)]))
+    const dims = Object.fromEntries(Object.keys(DIMENSIONS).map((name) => [name, verdict.dims[name]]))
     return {
-      id: row.id,
-      path: row.path,
+      ...identity,
       draft,
       suggestion,
+      attempts: verdict.attempts ?? 0,
       dims,
       chars: Array.from(suggestion).length,
       agree: Number.isFinite(row.agree) ? Number(row.agree) : null,
@@ -204,14 +190,13 @@ async function gradeOne(index, row) {
     }
   } catch (error) {
     return {
-      id: row.id,
-      path: row.path,
+      ...identity,
       draft,
       suggestion,
       chars: Array.from(suggestion).length,
       agree: Number.isFinite(row.agree) ? Number(row.agree) : null,
       triggered: suggestion.trim() !== '',
-      error: String(error?.message ?? error),
+      error: 'grading', attempts: error.attempts ?? 1,
     }
   }
 }
@@ -220,24 +205,27 @@ async function gradeOne(index, row) {
 // the original order. Sequential grading of 183 rows took 24 minutes.
 for (let start = 0; start < picked.length; start += WORKERS) {
   const chunk = picked.slice(start, start + WORKERS)
-  const done = await Promise.all(chunk.map((row, offset) => gradeOne(start + offset, row)))
+  const done = await Promise.all(chunk.map(gradeOne))
   graded.push(...done)
   if (!QUIET) {
-    const marks = done.map((row) => (row.error ? 'ERR' : String(row.overall)))
+    const marks = done.map((row) => (row.error ? 'ERR' : String(row.overall ?? '-')))
     process.stdout.write(`${String(Math.min(start + WORKERS, picked.length)).padStart(3)}/${picked.length} ${marks.join(' ')}\n`)
   }
 }
 
-const ok = graded.filter((row) => !row.error)
-const mean = (values) => (values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length)
-const dimsMean = Object.fromEntries(Object.keys(DIMENSIONS).map((name) => [name, Number(mean(ok.map((row) => row.dims[name])).toFixed(2))]))
+const ok = graded.filter(row => row.triggered && !row.error)
+const displayed = graded.filter(row => row.triggered).length
+const notDisplayed = graded.filter(row => row.triggered === false && ['skipped','silent','filtered'].includes(row.status))
+const unknown = graded.filter(row => row.triggered === false).length - notDisplayed.length
+const mean = values => values.length ? Number((values.reduce((a,b) => a + b, 0) / values.length).toFixed(2)) : null
+const dimsMean = Object.fromEntries(Object.keys(DIMENSIONS).map((name) => [name, mean(ok.map((row) => row.dims[name]))]))
 // Coverage is the knob Smart Compose uses to compare models fairly: two prompts that
 // trigger at different rates cannot be compared on the hard rate alone, because the arm
 // that stays silent hides its mistakes. Keep both numbers on every run.
-const triggered = ok.filter((row) => row.triggered === true)
+const triggered = ok
 const hardRows = ok.filter((row) => row.overall <= 2)
 const hardTriggered = triggered.filter((row) => row.overall <= 2)
-const rate = (part, whole) => Number((whole === 0 ? 0 : part / whole).toFixed(3))
+const rate = (part, whole) => whole ? Number((part / whole).toFixed(3)) : null
 // A pooled hit rate hides the shape Smart Compose reports as ExactMatch@N: short
 // suggestions are almost always right, long ones much less so. Bucket by the length of
 // the suggestion — not of the reference — because that is what the user was shown.
@@ -257,20 +245,25 @@ const buckets = LENGTH_BUCKETS.map((bucket) => {
     hard: rowsIn.filter((row) => row.overall <= 2).length,
     hardRate: rate(rowsIn.filter((row) => row.overall <= 2).length, rowsIn.length),
     agreeRows: scored.length,
-    agree: Number(mean(scored.map((row) => row.agree)).toFixed(2)),
+    agree: mean(scored.map((row) => row.agree)),
   }
 })
 const summary = {
+  suite: saved.suite, batch: saved.batch, kind: saved.kind, plan: saved.plan,
+  generationModel: saved.model, dry: saved.dry, mock: MOCK, reference: SHOW_REFERENCE,
   at: new Date().toISOString(),
   model: MODEL,
   input: INPUT,
   count: ok.length,
-  failed: graded.length - ok.length,
-  overall: Number(mean(ok.map((row) => row.overall)).toFixed(2)),
+  failed: graded.filter(row => row.error).length,
+  overall: mean(ok.map((row) => row.overall)),
   dims: dimsMean,
-  triggered: triggered.length,
-  silent: ok.length - triggered.length,
-  triggerRate: rate(triggered.length, ok.length),
+  triggered: displayed,
+  unknown,
+  silent: notDisplayed.filter(r => r.status === 'silent').length,
+  filtered: notDisplayed.filter(r => r.status === 'filtered').length,
+  skipped: notDisplayed.filter(r => r.status === 'skipped').length,
+  triggerRate: rate(displayed, displayed + notDisplayed.length),
   hardAll: hardRows.length,
   hardTriggered: hardTriggered.length,
   hardRateTriggered: rate(hardTriggered.length, triggered.length),
@@ -280,26 +273,4 @@ const summary = {
 }
 fs.writeFileSync(OUTPUT, `${JSON.stringify(summary, null, 2)}\n`)
 
-console.log(`\n${ok.length} graded${summary.failed > 0 ? `, ${summary.failed} failed` : ''} — mean of the lowest dimension: ${summary.overall}/5`)
-console.log(Object.entries(dimsMean).map(([name, value]) => `${name} ${value}`).join(' · '))
-console.log(
-  `triggered ${summary.triggered}/${ok.length} (${(summary.triggerRate * 100).toFixed(1)}%)` +
-    ` · hard ${summary.hardAll}/${ok.length} (${((summary.hardAll / Math.max(1, ok.length)) * 100).toFixed(1)}%)` +
-    ` · hard among triggered ${summary.hardTriggered}/${summary.triggered} (${(summary.hardRateTriggered * 100).toFixed(1)}%)` +
-    ` · invented-fact leads ${summary.advisory} (not counted)`,
-)
-const pad = (value, width) => String(value).padEnd(width)
-console.log(`\n${pad('length', 8)}${pad('rows', 6)}${pad('hard', 12)}${pad('agree', 7)}`)
-for (const bucket of buckets) {
-  console.log(
-    `${pad(bucket.label, 8)}${pad(bucket.rows, 6)}${pad(`${bucket.hard}/${bucket.rows} ${(bucket.hardRate * 100).toFixed(0)}%`, 12)}` +
-      `${bucket.agreeRows === 0 ? '-' : `${bucket.agree.toFixed(2)} (${bucket.agreeRows})`}`,
-  )
-}
-console.log(`\n${pad('score', 7)}${pad('violations', 22)}draft → suggestion`)
-for (const row of [...ok].sort((a, b) => a.overall - b.overall)) {
-  const worst = Object.entries(row.dims).sort((a, b) => a[1] - b[1])[0]
-  console.log(`${pad(row.overall, 7)}${pad((row.violations ?? []).join(',') || '-', 22)}${row.draft.slice(0, 26)} → ${row.suggestion.slice(0, 70)}`)
-  const reason = row.why?.[worst[0]] ?? Object.values(row.why ?? {})[0]
-  console.log(`       ${worst[0]}=${worst[1]}${reason ? ` — ${reason}` : ''}`)
-}
+console.log(JSON.stringify({ ...summary, rows: undefined, plan: undefined }, null, 2))

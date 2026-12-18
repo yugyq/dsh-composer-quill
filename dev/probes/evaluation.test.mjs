@@ -1,0 +1,206 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+function sandbox(t) {
+  const cwd = mkdtempSync(join(tmpdir(), 'quill-eval-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  mkdirSync(join(cwd, 'dev/probes/corpus'), { recursive: true })
+  const save = (file, data) => writeFileSync(join(cwd, file), JSON.stringify(data))
+  writeFileSync(join(cwd, 'dev/probes/corpus/production.jsonl'), 'TRAP: do not open')
+  writeFileSync(join(cwd, 'block.mjs'), "globalThis.fetch = () => { throw Error('unexpected network') }")
+  function run(name, args, ok = true) {
+    const r = spawnSync(process.execPath, ['--import', './block.mjs',
+      fileURLToPath(new URL('./' + name + '.mjs', import.meta.url)), ...args],
+    { cwd, timeout: 8000, encoding: 'utf8', env: { PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot, DSH_QUILL_CREDENTIALS: join(cwd, 'never') } })
+    assert.ifError(r.error)
+    assert.equal(r.status === 0, ok, r.stderr + r.stdout)
+    return r.stdout + (ok ? '' : r.stderr)
+  }
+  function simulate(handler) {
+    writeFileSync(join(cwd, 'never'), 'sk-' + 'Z'.repeat(20))
+    writeFileSync(join(cwd, 'block.mjs'), `
+      const call = ${handler.toString()}
+      let n = 0
+      globalThis.fetch = async (url, init) => url.endsWith('/models')
+        ? { ok: true } : call(JSON.parse(init.body), ++n)
+    `)
+  }
+  return { save, run, simulate, read: file => JSON.parse(readFileSync(join(cwd, file), 'utf8')) }
+}
+
+const row = (trial, overall) => ({ id: 'q', trial, triggered: true, overall })
+test('pair by immutable trial even after grading failure, reordering and arm swap', t => {
+  const { save, run } = sandbox(t)
+  save('a', { rows: [row(1, 5), row(2, 1)] })
+  save('b', { rows: [{ ...row(1, null), error: 'judge' }, row(2, 2)] })
+  const compare = (a, b) => JSON.parse(run('coverage', [a, b, '--json']))
+  const r = compare('a', 'b')
+  assert.equal(r.both, 2)
+  assert.equal(r.scored, 1)
+  assert.equal(r.baseHard, 1)
+  assert.equal(r.nextHard, 1)
+  assert.equal(r.next.gradeFailed, 1)
+  save('a', { rows: [row(2, 1), row(1, 5)] })
+  assert.deepEqual(compare('a','b'), r)
+  assert.equal(compare('b','a').base.gradeFailed, 1)
+})
+
+test('missing rows, failure, silence and zero denominator stay distinct', t => {
+  const { save, run } = sandbox(t)
+  save('a', { rows: [row(1, 3), row(2, 4), row(3, 5)] })
+  save('b', { rows: [{ id: 'q', trial: 1, error: 'provider' }, { id: 'q', trial: 2, triggered: false }] })
+  const args = ['a', 'b', '--json']
+  const r = JSON.parse(run('coverage', args))
+  assert.equal(r.onlyBase, 1)
+  assert.equal(r.next.missing, 1)
+  assert.equal(r.next.failed, 1)
+  assert.equal(r.next.silent, 1)
+  assert.equal(r.baseHardRate, null)
+  save('a', { rows: [row(1, 2), row(1, 3)] })
+  run('coverage', args, false)
+  save('a', { rows: [{id:'q'}, {id:'q'}] })
+  run('coverage', args, false)
+})
+
+test('explicit dry generation and mock scoring never look up personal data', t => {
+  const { save, run, read } = sandbox(t)
+  save('cases', { id: 'q', events: [], draft: '请看一下日志', expectedTail: '的问题' })
+  run('regress', ['--corpus=cases', '--dry', '--runs=2', '--out=raw', '--batch=test', '--suite=synthetic'])
+  const raw = read('raw')
+  assert.deepEqual(raw.rows.map(r => r.trial), [0,1])
+  run('score', ['--mock','--in=raw','--out=graded'])
+  assert.deepEqual(read('graded').rows.map(r => r.trial), [0,1])
+  run('regress', ['--replay=raw'])
+  const paired = JSON.parse(run('coverage', ['graded', 'graded', '--json']))
+  assert.equal(paired.planned, 2)
+  assert.equal(paired.unavailable, 0)
+  save('broken', { rows: [{id: 'x', draft:'a',text:'ab'}] })
+  assert.match(run('score',['--in=broken','--mock'],false), /transcript/)
+  assert.match(run('regress', ['--dry'],false), /--corpus/)
+})
+
+test('generation failures never become silence or judge inputs', t => {
+  const { save, run, read } = sandbox(t)
+  save('raw', { rows: [
+    { id:'x', draft:'a', transcript:'', text:null, status:'failed', error:'model' },
+    { id:'y', draft:'a', transcript:'', text:null, status:'silent' },
+  ] })
+  run('score', ['--mock','--in=raw','--out=graded'])
+  const r = read('graded')
+  assert.equal(r.failed,1)
+  assert.equal(r.silent,1)
+  assert.equal(r.count,0)
+  assert.equal(r.hardRateTriggered,null)
+})
+
+test('an explicit plan retains trials missing on both sides and rejects batch drift', t => {
+  const { run, save } = sandbox(t)
+  const data = { suite: 's', batch: 'b', kind: 'compose', plan: [row(1, 5),row(2, 3)], rows: [row(2, 3)] }
+  save('a', data)
+  save('b', data)
+  const args = ['a','b','--json']
+  const report = JSON.parse(run('coverage', args))
+  assert.equal(report.planned, 2)
+  assert.equal(report.unavailable, 1)
+  assert.equal(report.base.missing, 1)
+  save('b', { ...data, batch: 'other' })
+  run('coverage', args, false)
+})
+
+test('TTFT parses split UTF-8, spaced JSON, role-only chunks and nested usage', async () => {
+  const { streamMetrics } = await import('./stream-metrics.mjs')
+  const start = 'data: {"choices":[{"delta":{"role":"assistant"}}]}\r\n\r\n'
+  const delta = Buffer.from('data: {"choices": [{"delta": {"content": "你好"}}]}\r\n\r\n')
+  const split = delta.indexOf('好') + 1
+  const end = 'data: {"usage":{"detail":{"cached":1}}}\n\ndata: [DONE]\n\n'
+  const chunks = [Buffer.from(start), delta.subarray(0,split), delta.subarray(split), Buffer.from(end)]
+  let now = 0
+  const result = await streamMetrics(chunks, 0, () => ++now)
+  assert.equal(result.firstByteMs, 1)
+  assert.equal(result.ttftMs, 3)
+  assert.equal(result.usage.detail.cached, 1)
+  assert.equal((await streamMetrics([Buffer.from(end)], 0)).ttftMs, null)
+  await assert.rejects(streamMetrics([Buffer.from(start)], 0))
+  await assert.rejects(streamMetrics([Buffer.from('data: {oops}\n\n')], 0))
+})
+
+test('network probes fail closed without explicit opt-in', t => {
+  const { run } = sandbox(t)
+  for (const name of ['rank-policy','ab-prompt','measure-ttft','score']) {
+    assert.match(run(name, [], false), /--online/)
+  }
+  assert.match(run('rank-policy',['--dry']), /"agree"/)
+})
+
+test('bad judge dimensions are rejected and retries keep the reference', t => {
+  const { save, read, simulate, run } = sandbox(t)
+  save('input', { rows: [{ id: 'q', trial: 2, draft: 'a', text:'ab', expected:'b', transcript:'' }] })
+  simulate((body, n) => {
+    const request = JSON.parse(body.messages.at(-1).content)
+    if (request.reference !== 'b') throw Error('lost reference')
+    const dims = { follows_draft: 5, no_repeat: 4, grounded: 3, voice: 4,
+      length: 5, language: 5, sendable: 5, adds_info: 4 }
+    if (n === 1) delete dims.no_repeat
+    if (n === 2) dims.sendable = 9
+    return { ok: true, json: () => ({ choices: [{ message: { content: JSON.stringify({ dims }) } }] }) }
+  })
+  const args = ['--in=input','--out=result','--online','--reference']
+  run('score',args)
+  const good = read('result')
+  assert.equal(good.rows[0].attempts,3)
+  assert.equal(good.rows[0].overall,4)
+  simulate(() => ({ok:true, json: () => ({choices:[{message:{content:'{"dims":{}}'}}]})}))
+  run('score',args)
+  const bad = read('result')
+  assert.equal(bad.rows[0].error,'grading')
+  assert.equal(bad.triggered,1)
+  assert.equal(bad.hardRateTriggered,null)
+})
+
+test('a failed provider stays failed through generation, scoring and prompt comparison', t => {
+  const { save, run, read, simulate } = sandbox(t)
+  save('cases', {id:'x', draft:'帮我看下这条日志', events:[]})
+  simulate(() => ({ok:false,status:503,text:()=> 'unavailable'}))
+  run('regress',['--online','--batch=test','--suite=v1','--corpus=cases','--out=raw'])
+  assert.equal(read('raw').rows[0].status,'failed')
+  run('score',['--mock','--in=raw','--out=score'])
+  assert.equal(read('score').failed,1)
+  run('ab-prompt',['--online','--scenario=zh-tail','--runs=2'])
+  const rows = read('dev/ab-prompt-last.json')
+  assert.ok(rows.length > 0 && rows.every(x => x.error && !x.text))
+  assert.deepEqual(rows.filter(x=>x.trial===0).map(x=>x.variant),
+    rows.filter(x=>x.trial===1).map(x=>x.variant).reverse())
+})
+
+test('legacy singleton rows remain comparable and missing coverage is not silence', t => {
+  const { save, run } = sandbox(t)
+  const a = [{id:'one', suggestion:'ok', overall:4}, {id:'two',triggered:false}, {id:'three',status:'unknown'}]
+  save('a', {rows:a})
+  save('b', {rows:a.toReversed()})
+  const r = JSON.parse(run('coverage',['a','b','--json']))
+  assert.equal(r.neither,1)
+  assert.equal(r.both,1)
+  assert.equal(r.unavailable,1)
+  assert.equal(r.base.unknown,1)
+})
+
+test('simulated streaming and generation preserve timing and distinguish a blank reply', t => {
+  const { run, read, save, simulate } = sandbox(t)
+  save('events', [])
+  simulate(() => ({ok:true, body:[Buffer.from('data: {"choices":[{"delta": {"content": "ok"}}]}\n\ndata: [DONE]\n\n')]}))
+  const times = run('measure-ttft',['events','--online']).trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(times.length,3)
+  assert.ok(times.every(m => Number.isFinite(m.ttftMs)))
+  save('case', {id:'c',draft:'先帮我整理这段日志', events:[{type:'user/message', text:'synthetic'}]})
+  simulate(() => ({ok:true,json:()=>({choices:[{message:{content:''}}]})}))
+  run('regress',['--online','--suite=synthetic','--batch=t','--corpus=case','--out=raw'])
+  const r = read('raw').rows[0]
+  assert.match(r.transcript,/synthetic/)
+  assert.equal(r.status,'silent')
+})

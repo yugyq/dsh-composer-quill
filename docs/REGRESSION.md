@@ -20,8 +20,8 @@
 的情况下被测量**，而判分侧（`score.mjs` 的 `trimTranscript`）直接读 `event.text`，
 所以看起来一切正常。同一份语料修正后：`raw: 0 chars → normalised: 8,964 chars`。
 
-`dev/probes/regress.mjs` 现在在载入语料时把事件归一成产品形状；`dev/probes/score.mjs`
-的替身 provider 也同时认识两种形状（否则重放时模型收到空 prompt，整批输出为空）。
+当前 regress 在载入时归一事件形状，并在结果中提供有界上下文 transcript。
+score 只读取输入行中的上下文，缺失时拒绝评分。历史生成结果仍可离线回放。
 
 受影响的数字（全部作废，不能引用）：66 例那轮的 75.8% → 59.1%、0.3% 预算档的
 13.6% vs 16.7%、以及第一次三臂扫描的 70.1/71.6/71.8%。
@@ -67,10 +67,12 @@ python dev/probes/collect-truncated.py --append -n 10   # 继续输入样本
 
 ## 二、怎么跑
 
+以下使用单独准备的合成 JSONL 文件，每行含唯一字符串 id、draft 和 events 数组。输出含草稿和上下文，请保留在本地。详见[M2 工具说明](plans/M2_EVALUATION_AUDIT.md)。
+
 ```
-node dev/probes/regress.mjs --runs=1          # 全部用例
-node dev/probes/regress.mjs --only=adopted    # 只看采纳样本
-node dev/probes/regress.mjs --dry --cases=3   # 不花钱，验检测器
+node dev/probes/regress.mjs --corpus=cases.jsonl --suite=v1 --batch=test --dry --runs=2 --out=dev/probes/regress-last.json
+node dev/probes/score.mjs --in=dev/probes/regress-last.json --mock --out=dev/probes/score-last.json
+node dev/probes/evaluation.test.mjs
 ```
 
 只替换 `ctx.llm.stream`，其余（选哪条提示词、解析、回声裁剪、候选排序）全是产品的。每次跑用唯一缓存键，避免命中上一次的答案。
@@ -126,14 +128,14 @@ node dev/probes/regress.mjs --replay=dev/probes/regress-last.json
 
 模型把草稿的结尾改一个词再重述（`…同时也在` → `…同时也想…`），逐字节前缀判据认不出，屏幕上仍会近似重复。这属于按相似度分的解析闸门（issue #17），不在「只处理尾部空白」的范围内——硬按空白/标点归一化会误伤正常接话。
 
-## 六、模型打分（`score.mjs`，目前只在工作区）
+## 六、模型打分
 
-判据只能说明「没有撞上已知的坑」，说明不了「人愿不愿意发」。（这个打分器还没入库，所以下文所有分数都是本地跑出来的；仓库里的其余部分不依赖它。）`dev/probes/score.mjs` 让第二个模型按 8 个维度给每条真实建议打分（接着写 / 不重复 / 接地 / 口吻 / 长度 / 语言 / 愿不愿直接发 / 有没有加信息），**总分取最低的那一维**——平均分会把「有一处致命」摊平成「还行」。
+score 对有效建议评估 8 个维度，取除 grounded 外 7 项中的最低分。缺项、越界及无效响应不会自动填分。评分失败保留触发事实。没有有效分母时比率为 null。
 
 ```
-node dev/probes/score.mjs                     # 判 regress-last.json
-node dev/probes/score.mjs --in=x.json --out=y.json
-node dev/probes/score.mjs --mock              # 不花钱，管线自检
+# 默认示例为离线模拟。仅对明确授权的合成输入使用 --online 替代 --mock。
+node dev/probes/score.mjs --in=x.json --out=y.json --mock
+node dev/probes/coverage.mjs a.json b.json --json
 ```
 
 它的价值是**理由**，不是分数。第一次跑 55 次评分（4 个版本），最低维度分布是：接着写 20、接地 12、口吻 9、长度 4、加信息 4、愿发 3、不重复 3；反复出现的四种形状都有具体行：
@@ -223,10 +225,10 @@ Gmail Smart Compose 比较两个模型时会先把**触发率**调到同一水�
 `dev/probes/score.mjs` 现在每次都会记覆盖率（`triggered` / `silent` / `triggerRate` / `hardRateTriggered`），`dev/probes/coverage.mjs` 读两份已判分的文件做配对：
 
 ```
-node dev/probes/coverage.mjs dev/probes/score-base17.json dev/probes/score-new.json
+node dev/probes/coverage.mjs baseline.json candidate.json
 ```
 
-拿 40 条那一轮的旧数据重算（不花调用）：
+下表为历史记录。旧结果若同题重复且缺轮次，当前工具拒绝配对。共同展示子集不代表总体覆盖率相同。
 
 | | 触发率 | 池化硬伤 | 仅「两边都触发」的 76 行 |
 | --- | --- | --- | --- |
@@ -451,4 +453,4 @@ node dev/probes/fabrication.mjs --runs=5 --invent # 正控：证明它不是瞎�
 
 - 两次实验里的「冷」请求并不真冷：`system` 与脚手架此前已被本轮的探针暖过（冷请求仍显示
   2,048–2,560 命中）。真冷启动只能在从未用过的 key 或清缓存后测。
-- `measure-ttft.mjs` 的 `ttftMs` 恒为 0（正则没匹配带 `include_usage` 的帧），只有首字节可信。
+- 当时的 measure-ttft.mjs 因正则漏检，首段数据作废。新工具按 SSE 帧解析，缺失计为 null，仍需另测用户可见延迟。

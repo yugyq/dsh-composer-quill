@@ -8268,6 +8268,12 @@ check('synthetic requests replay twice without fetching a model or reading a con
   })
 })
 
+check('evaluation probes isolate inputs and preserve paired trials, failures and streaming metrics', () => {
+  execFileSync(process.execPath, ['--test', fileURLToPath(new URL('../dev/probes/evaluation.test.mjs', import.meta.url))], {
+    stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000,
+  })
+})
+
 function checkDocumentationCounts() {
   const readDoc = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
   const scenarioText = readDoc('dev/verify/verify_daily.py')

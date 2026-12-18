@@ -5,15 +5,16 @@
  * Reads a key from the local credential store, never prints it. Costs a few hundred
  * tokens per call; defaults to deepseek-flash to keep the bill trivial.
  *
- *   node dev/probes/ab-prompt.mjs            # 3 runs per variant
- *   node dev/probes/ab-prompt.mjs --runs=5
- *   node dev/probes/ab-prompt.mjs --voice    # shipped rules before/after the #14 fix
+ *   node dev/probes/ab-prompt.mjs --online            # 3 runs per variant
+ *   node dev/probes/ab-prompt.mjs --online --runs=5
+ *   node dev/probes/ab-prompt.mjs --online --voice    # shipped rules before/after the #14 fix
  */
 import fs from 'node:fs'
 import { homedir } from 'node:os'
 import { __test as shipped } from '../../index.js'
 import { join } from 'node:path'
 
+if (!process.argv.includes('--online')) throw Error('Paid prompt comparison requires --online')
 const runsArg = process.argv.find((arg) => arg.startsWith('--runs='))
 const RUNS = runsArg ? Number(runsArg.slice(7)) : 3
 const MODEL = 'deepseek-flash'
@@ -382,7 +383,9 @@ const call = async (system, user) => {
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 120)}`)
   const body = await response.json()
-  return body?.choices?.[0]?.message?.content ?? ''
+  const text = body?.choices?.[0]?.message?.content
+  if (typeof text !== 'string') throw Error('Malformed response')
+  return text
 }
 
 // ---- ② the few-shot example in the next-message rules: worth its ~150 tokens?
@@ -428,11 +431,16 @@ const runScenarios = VOICE_MODE
   : pick(scenarios)
 const runVariants = VOICE_MODE ? shippedVariants : variants
 
-if (!VOICE_MODE) for (const scenario of nextScenarios) {
+const nextResults = []
+if (!VOICE_MODE) for (const scenario of pick(nextScenarios)) {
   console.log('■ ' + scenario.label)
   for (const [id, rules] of [['with-example', NEXT_RULES_WITH_EXAMPLE], ['plain', NEXT_RULES_PLAIN]]) {
     for (let run = 0; run < RUNS; run += 1) {
-      const raw = await call(rules, nextPrompt(scenario.context))
+      const result = { scenario: scenario.id, variant: id, trial: run }
+      nextResults.push(result)
+      let raw
+      try { raw = await call(rules, nextPrompt(scenario.context)) }
+      catch { result.error = 'generation'; continue }
       let parsed = []
       try {
         parsed = JSON.parse(raw.replace(/^\`\`\`(?:json)?\s*/i, '').replace(/\`\`\`\s*$/, '').trim())?.candidates ?? []
@@ -440,6 +448,7 @@ if (!VOICE_MODE) for (const scenario of nextScenarios) {
         parsed = null
       }
       const ok = Array.isArray(parsed) && parsed.length >= 2
+      result.valid = ok
       const allChinese = ok && parsed.every((item) => (String(item).match(/[\u4e00-\u9fff]/g) ?? []).length >= 2)
       console.log(`  ${id.padEnd(14)} 有效=${Array.isArray(parsed) ? parsed.length : 'JSON解析失败'} 中文=${allChinese ? '是' : '否'}  ${JSON.stringify(parsed ?? raw).slice(0, 70)}`)
     }
@@ -451,9 +460,8 @@ const rows = []
 console.log(`模型 ${MODEL}，每档 ${RUNS} 次${VOICE_MODE ? '（规则改动前后对比）' : ''}\n`)
 for (const scenario of runScenarios) {
   console.log('■ ' + scenario.label + '   draft=' + JSON.stringify(scenario.draft))
-  for (const variant of runVariants) {
-    const outputs = []
-    for (let run = 0; run < RUNS; run += 1) {
+  for (let trial = 0; trial < RUNS; trial++) {
+    for (const variant of trial % 2 ? [...runVariants].reverse() : runVariants) {
       const prompt = variant.build({
         draft: scenario.draft,
         context: scenario.context,
@@ -462,16 +470,15 @@ for (const scenario of runScenarios) {
         assistant: scenario.assistant,
         language: scenario.language,
       })
-      try {
-        outputs.push(await call(variant.system, prompt))
-      } catch (error) {
-        outputs.push('ERROR: ' + String(error.message).slice(0, 60))
+      let text
+      try { text = await call(variant.system, prompt) }
+      catch {
+        rows.push({ scenario: scenario.id, variant: variant.id, trial, error: 'generation' })
+        continue
       }
-    }
-    for (const text of outputs) {
       const s = score(text, scenario)
       const flat = String(text).replace(/\n/g, ' ⏎ ')
-      rows.push({ scenario: scenario.id, variant: variant.id, ...s, text: flat.slice(0, 70), full: String(text) })
+      rows.push({ scenario: scenario.id, variant: variant.id, trial, ...s, text: flat.slice(0, 70), full: String(text) })
       const flags = [
         s.empty ? '空' : `${s.chars}字`,
         s.voiceLeak ? '口吻泄漏!' : '',
@@ -486,7 +493,9 @@ for (const scenario of runScenarios) {
 
 // ---- summary
 const summary = {}
+console.log('Generation failures', [...rows, ...nextResults].filter(row => row.error).length)
 for (const row of rows) {
+  if (row.error) continue
   const bucket = (summary[row.variant] ??= { runs: 0, caseOk: 0, langZh: 0, grounded: 0, filler: 0, echoes: 0, repeats: 0, empty: 0, voice: 0, opener: 0, counter: 0, chars: 0 })
   bucket.runs += 1
   if (row.caseOk) bucket.caseOk += 1
@@ -516,7 +525,7 @@ console.log('')
 console.log('场景 × 变体'.padEnd(26) + '次数  反位  回复腔  空')
 for (const scenario of runScenarios) {
   for (const variant of VOICE_MODE ? shippedVariants : variants) {
-    const cell = rows.filter((row) => row.scenario === scenario.id && row.variant === variant.id)
+    const cell = rows.filter((row) => !row.error && row.scenario === scenario.id && row.variant === variant.id)
     if (cell.length === 0) continue
     const count = (field) => cell.filter((row) => row[field]).length
     console.log(
@@ -526,5 +535,6 @@ for (const scenario of runScenarios) {
     )
   }
 }
+if (nextResults.length) fs.writeFileSync('dev/probes/ab-prompt-next-last.json', JSON.stringify(nextResults, null, 2))
 fs.writeFileSync('dev/ab-prompt-last.json', JSON.stringify(rows, null, 2))
 console.log('\n原始输出已存 dev/ab-prompt-last.json')

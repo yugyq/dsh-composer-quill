@@ -17,7 +17,7 @@
  * policy that picked it.
  *
  * Usage:
- *   node dev/probes/rank-policy.mjs --cases=61 --runs=1
+ *   node dev/probes/rank-policy.mjs --online --corpus=cases.jsonl --cases=61 --runs=1
  *   node dev/probes/rank-policy.mjs --dry
  */
 
@@ -164,18 +164,6 @@ async function askModel(prompt, maxTokens = 400) {
   return String(body?.choices?.[0]?.message?.content ?? '')
 }
 
-const cases = []
-if (fs.existsSync('dev/probes/corpus/production.jsonl')) {
-  for (const line of fs.readFileSync('dev/probes/corpus/production.jsonl', 'utf8').split('\n')) {
-    if (line.trim() === '') continue
-    try {
-      const row = JSON.parse(line)
-      if (Array.isArray(row?.events) && row.events.length > 0) cases.push(row)
-    } catch { /* skip */ }
-  }
-}
-const chosen = LIMIT > 0 ? cases.slice(0, LIMIT) : cases
-
 if (flag('dry')) {
   const events = [
     { type: 'assistant/message', text: '跑一下 npm test，把失败的那几条贴出来' },
@@ -189,6 +177,10 @@ if (flag('dry')) {
   console.log(JSON.stringify({ product, copy, agree: JSON.stringify(product) === JSON.stringify(copy), picks: Object.fromEntries(POLICIES.map((policy) => [policy.id, rankUnder(list, options, policy)[0]])) }, null, 2))
   process.exit(0)
 }
+
+if (!flag('online') || !arg('corpus')) throw Error('Specify --corpus=path and --online')
+const cases = fs.readFileSync(arg('corpus'), 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line))
+const chosen = LIMIT > 0 ? cases.slice(0, LIMIT) : cases
 
 async function candidatesFor(row) {
   const rows = transcriptOf(row.events)
@@ -221,8 +213,8 @@ for (const [index, row] of chosen.entries()) {
     report.rows.push({ id: row.id, run, picks })
     for (const [policy, text] of Object.entries(picks)) {
       if (text === '') continue
-      const key = `${row.id}#${policy}`
-      if (!emitted.has(key)) emitted.set(key, { id: row.id, draft: '', text, path: 'rank', policy })
+      const key = JSON.stringify([row.id, policy, run])
+      if (!emitted.has(key)) emitted.set(key, { id: row.id, trial: run, transcript: JSON.stringify(rows), draft: '', text, path: 'rank', policy })
     }
     process.stderr.write(`\r${index + 1}/${chosen.length} ${row.id}`)
   }

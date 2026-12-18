@@ -1,108 +1,97 @@
-/**
- * Compare two graded runs at equal coverage.
- *
- * Smart Compose picks a per-model confidence threshold so both models trigger at the
- * same rate before comparing quality (KDD'19 §3.4). We have no log-probability, so the
- * closest honest equivalent is to compare only the rows where *both* arms actually
- * showed something: an arm that stays silent cannot be blamed for what it never showed,
- * and a pooled hard rate hides that difference.
- *
- *   node dev/probes/coverage.mjs dev/probes/score-base17.json dev/probes/score-new.json
- */
-import fs from 'node:fs'
+// Compare planned trials. Never assign a new index after filtering failures.
+import { readFileSync } from 'node:fs'
+import assert from 'node:assert/strict'
 
-const [basePath, nextPath] = process.argv.slice(2)
-if (!basePath || !nextPath) {
-  console.log('usage: node dev/probes/coverage.mjs <base.json> <new.json>')
-  process.exit(1)
-}
-
-const load = (path) => {
-  const file = JSON.parse(fs.readFileSync(path, 'utf8'))
-  const rows = (file.rows ?? []).filter((row) => !row.error)
-  const seen = new Map()
-  for (const row of rows) {
-    const n = (seen.get(row.id) ?? 0) + 1
-    seen.set(row.id, n)
-    row.key = `${row.id}#${n}`
-    row.triggered = row.triggered === true || String(row.suggestion ?? '').trim() !== ''
-    row.hard = Number(row.overall) <= 2
+const [a, b, flag] = process.argv.slice(2)
+assert.ok(a && b && (!flag || flag === '--json'), 'coverage.mjs <base> <candidate> [--json]')
+function load(file) {
+  const saved = JSON.parse(readFileSync(file, 'utf8'))
+  const rows = Array.isArray(saved) ? saved : saved.rows
+  const plan = saved.plan ?? rows
+  const metadata = [saved.suite, saved.batch, saved.kind, saved.dry, saved.mock, saved.reference, saved.model]
+  const index = list => {
+    const map = new Map()
+    for (const row of list) {
+      assert.ok(typeof row.id === 'string' && row.id.length, 'missing id')
+      const trial = row.trial ?? null
+      assert.ok(trial === null || (Number.isSafeInteger(trial) && trial >= 0), 'bad trial')
+      if (saved.kind && row.kind) assert.equal(row.kind, saved.kind, 'inconsistent row kind')
+      const key = JSON.stringify([row.id, row.kind ?? saved.kind ?? null, trial])
+      assert.ok(!map.has(key), 'duplicate or ambiguous legacy trial')
+      map.set(key, row)
+    }
+    return map
   }
-  return { name: path.split(/[\\/]/).pop(), rows, byKey: new Map(rows.map((row) => [row.key, row])) }
+  const planned = index(plan)
+  const byKey = index(rows)
+  for (const key of byKey.keys()) assert.ok(planned.has(key), 'unplanned result')
+  return { planned, byKey, metadata }
 }
 
-const base = load(basePath)
-const next = load(nextPath)
-const pct = (part, whole) => `${((whole === 0 ? 0 : part / whole) * 100).toFixed(1)}%`
+const left = load(a)
+const right = load(b)
+assert.deepEqual(left.metadata, right.metadata, 'suite, batch, kind, run mode and grading configuration must agree')
+const trials = new Map([...left.planned, ...right.planned])
+const modes = new Map()
+for (const row of trials.values()) {
+  const legacy = row.trial == null
+  assert.ok(!modes.has(row.id) || modes.get(row.id) === legacy, 'cannot pair numbered and legacy trials')
+  modes.set(row.id, legacy)
+}
 
-const arm = (file) => {
-  const triggered = file.rows.filter((row) => row.triggered)
-  const hard = file.rows.filter((row) => row.hard)
-  const hardTriggered = triggered.filter((row) => row.hard)
-  const silent = file.rows.length - triggered.length
-  return {
-    name: file.name,
-    rows: file.rows.length,
-    triggered: triggered.length,
-    silent,
-    triggerRate: pct(triggered.length, file.rows.length),
-    hard,
-    hardTriggered,
-    hardRate: pct(hard.length, file.rows.length),
-    hardRateTriggered: pct(hardTriggered.length, triggered.length),
+const rate = (part, total) => total ? part / total : null
+function arm() {
+  return { missing: 0, failed: 0, unknown: 0, silent: 0, filtered: 0, skipped: 0, shown: 0,
+    gradeFailed: 0, graded: 0, hard: 0 }
+}
+const valid = row => !row.error && Number.isFinite(row.overall) && row.overall >= 0 && row.overall <= 5
+function count(stats, row) {
+  if (!row) { stats.missing++; return }
+  if (row.status === 'failed' || (row.error && row.triggered !== true)) { stats.failed++; return }
+  if (row.status === 'unknown') { stats.unknown++; return }
+  const shown = row.triggered ?? (typeof row.suggestion === 'string' ? !!row.suggestion.trim() : undefined)
+  if (shown === false) {
+    if (row.status === 'filtered') stats.filtered++
+    else if (row.status === 'skipped') stats.skipped++
+    else stats.silent++
+    return false
   }
-}
-
-const a = arm(base)
-const b = arm(next)
-
-// Paired, at equal coverage: only the rows both arms showed.
-let both = 0
-let bothHardBase = 0
-let bothHardNext = 0
-let onlyBase = 0
-let onlyBaseHard = 0
-let onlyNext = 0
-let onlyNextHard = 0
-let neither = 0
-for (const [key, row] of base.byKey) {
-  const other = next.byKey.get(key)
-  if (!other) continue
-  if (row.triggered && other.triggered) {
-    both += 1
-    if (row.hard) bothHardBase += 1
-    if (other.hard) bothHardNext += 1
-  } else if (row.triggered) {
-    onlyBase += 1
-    if (row.hard) onlyBaseHard += 1
-  } else if (other.triggered) {
-    onlyNext += 1
-    if (other.hard) onlyNextHard += 1
-  } else {
-    neither += 1
+  if (shown !== true) { stats.failed++; return }
+  stats.shown++
+  if (!valid(row)) {
+    stats.gradeFailed++
+    return true
   }
+  stats.graded++
+  if (row.overall <= 2) stats.hard++
+  return true
 }
-
-const line = (label, value) => console.log(`${label.padEnd(26)}${value}`)
-console.log('\n=== each arm on its own ===')
-for (const item of [a, b]) {
-  console.log(`\n${item.name}`)
-  line('  rows graded', item.rows)
-  line('  triggered / silent', `${item.triggered} / ${item.silent}`)
-  line('  coverage (trigger rate)', item.triggerRate)
-  line('  hard, pooled', `${item.hard.length}/${item.rows} = ${item.hardRate}`)
-  line('  hard, among triggered', `${item.hardTriggered.length}/${item.triggered} = ${item.hardRateTriggered}`)
+const report = { planned: trials.size, base: arm(), next: arm(), both: 0, neither: 0,
+  onlyBase: 0, onlyNext: 0, onlyBaseHard: 0, onlyNextHard: 0, unavailable: 0, scored: 0, baseHard: 0, nextHard: 0 }
+for (const key of trials.keys()) {
+  const x = left.byKey.get(key)
+  const y = right.byKey.get(key)
+  const l = count(report.base, x)
+  const r = count(report.next, y)
+  if (l === undefined || r === undefined) report.unavailable++
+  else if (l && r) {
+    report.both++
+    if (!valid(x) || !valid(y)) continue
+    report.scored++
+    if (x.overall <= 2) report.baseHard++
+    if (y.overall <= 2) report.nextHard++
+  } else if (l) {
+    report.onlyBase++
+    if (valid(x) && x.overall <= 2) report.onlyBaseHard++
+  } else if (r) {
+    report.onlyNext++
+    if (valid(y) && y.overall <= 2) report.onlyNextHard++
+  } else report.neither++
 }
-
-console.log('\n=== paired, at equal coverage (both arms showed a suggestion) ===')
-line('  rows in both arms', both)
-line(`  hard ${a.name}`, `${bothHardBase}/${both} = ${pct(bothHardBase, both)}`)
-line(`  hard ${b.name}`, `${bothHardNext}/${both} = ${pct(bothHardNext, both)}`)
-console.log('\n  rows only one arm showed:')
-line(`  only ${a.name}`, `${onlyBase} (hard ${onlyBaseHard})`)
-line(`  only ${b.name}`, `${onlyNext} (hard ${onlyNextHard})`)
-line('  neither showed', neither)
-console.log(
-  '\nRead the paired rows first: the pooled rates move with coverage, and coverage is a\n' +
-    'product decision (silence is a legal answer), not a quality signal.\n',
-)
+for (const side of [report.base, report.next]) {
+  side.triggerRate = rate(side.shown, side.shown + side.silent + side.filtered + side.skipped)
+  side.hardRateTriggered = rate(side.hard, side.graded)
+}
+report.baseHardRate = rate(report.baseHard, report.scored)
+report.nextHardRate = rate(report.nextHard, report.scored)
+console.log(JSON.stringify(report, null, flag ? 0 : 2))

@@ -1,24 +1,5 @@
-/**
- * Real-conversation regression run.
- *
- * Assertions can only prove that a rule is written down; this probe answers the other
- * question — with the transcripts people actually typed, does the plugin say something
- * a person would send?
- *
- * The corpus comes from `dev/probes/collect-corpus.py` (production captures that the
- * user really adopted, plus real messages cut at a plausible typing point). Every case
- * is replayed through `produceCompose` with exactly one thing replaced — `ctx.llm.stream`
- * — so the question, the builder, the parser, the echo trim and the ranking are the
- * product's.
- *
- *   node dev/probes/regress.mjs --runs=1
- *   node dev/probes/regress.mjs --cases=4 --runs=2 --only=adopted
- *   node dev/probes/regress.mjs --dry            # no cost, canned answers
- *
- * What to look at (this is the checklist, not a golden file):
- *   空 / 回声 / 收尾客套 / 助手口吻 / 代助手派活 / 语言错 / 长度 —— 逐条看真实输出，
- *   再看「和用户真正打下去的字有多接近」。接近率只是参考：用户的写法不是唯一答案。
- */
+// Explicit JSONL input. Use --dry or --online with --corpus, --batch and --suite.
+// --replay=file reads a saved run only. See docs/plans/M2_EVALUATION_AUDIT.md.
 import fs from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -38,174 +19,10 @@ const MODEL = arg('model', 'deepseek-flash')
 const DRY = process.argv.includes('--dry')
 // Re-judge a saved run after the detectors change: same outputs, no model calls.
 const REPLAY = arg('replay', null)
-const CORPUS = arg('corpus', 'dev/probes/corpus/production.jsonl')
-
-// Corpus records store events as `{ type, text }`. The product reads
-// `event.data.message.content`, so anything handed straight from the corpus shows up
-// empty to `transcriptOf()` and `lastAssistantText()` — which silently disables the
-// ranking terms that look at the transcript. Normalise on load.
-const asProductEvent = (entry) => {
-  if (entry === null || typeof entry !== 'object' || entry.data !== undefined) return entry
-  const text = typeof entry.text === 'string' ? entry.text : ''
-  if (text === '') return entry
-  const content = [{ type: 'text', text }]
-  return entry.type === 'user/message'
-    ? { type: entry.type, data: { content } }
-    : { type: entry.type, data: { message: { content } } }
-}
-const withEvents = (entry) => (Array.isArray(entry?.events) ? { ...entry, events: entry.events.map(asProductEvent) } : entry)
-
-
-const { __test } = await import('../../index.js')
-if (typeof __test?.produceCompose !== 'function') {
-  console.log('这个版本没有导出 produceCompose，探针无从复用产品路径')
-  process.exit(1)
-}
-
-// ---- corpus ----------------------------------------------------------------------
-if (!fs.existsSync(CORPUS)) {
-  console.log(`没有语料 ${CORPUS}；先跑 python dev/probes/collect-corpus.py`)
-  process.exit(1)
-}
-const cases = fs
-  .readFileSync(CORPUS, 'utf8')
-  .split('\n')
-  .filter((line) => line.trim() !== '')
-  .map((line) => JSON.parse(line))
-  .map(withEvents)
-  .filter((item) => (ONLY === 'all' ? true : ONLY === 'adopted' ? item.path !== 'truncated' : item.path === 'truncated'))
-  .slice(0, CASE_LIMIT > 0 ? CASE_LIMIT : undefined)
-if (cases.length === 0) {
-  console.log('语料里没有符合条件的用例')
-  process.exit(1)
-}
-
-// ---- provider: read a key, never print it ---------------------------------------
-let key = null
-if (!DRY) {
-  const credFile = process.env.DSH_QUILL_CREDENTIALS ?? join(homedir(), '.dsh', '.credentials.yaml')
-  const credText = fs.readFileSync(credFile, 'utf8')
-  const candidates = [...new Set([...credText.matchAll(/(sk-[A-Za-z0-9_-]{16,})/g)].map((match) => match[1]))]
-  for (const candidate of candidates) {
-    const probe = await fetch('https://api.deepseek.com/v1/models', { headers: { authorization: `Bearer ${candidate}` } })
-    if (probe.ok) {
-      key = candidate
-      break
-    }
-  }
-  if (key === null) {
-    console.log('没有可用的 key')
-    process.exit(1)
-  }
-}
-
-async function complete({ system, messages, maxTokens }) {
-  if (DRY) return '，先在本地跑一遍再推。'
-  const body = {
-    model: MODEL,
-    messages: [{ role: 'system', content: system }, ...messages],
-    max_tokens: maxTokens,
-    temperature: 1,
-    stream: false,
-  }
-  const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-    body: JSON.stringify(body),
-  })
-  if (!response.ok) throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 160)}`)
-  const parsed = await response.json()
-  return parsed?.choices?.[0]?.message?.content ?? ''
-}
-
-// ---- one product-path run -------------------------------------------------------
-// Corpus events may already be in product shape (`data.message.content`) after the
-// normalisation above; read whichever shape is present.
-const eventText = (item) => {
-  if (typeof item?.text === 'string') return item.text
-  const blocks = item?.data?.message?.content ?? item?.data?.content ?? []
-  return blocks.map((block) => String(block?.text ?? '')).join('')
-}
-const asEvent = (item) => ({ type: item.type, data: { content: [{ type: 'text', text: eventText(item) }] } })
-
-async function runOnce(item, serial) {
-  const events = item.events.map(asEvent)
-  const sessionId = `regress-${item.id}`
-  const session = {
-    id: sessionId,
-    requestHeader: () => ({ config: { provider: 'deepseek', model: MODEL } }),
-    snapshotEvents: () => events,
-  }
-  let asked = null
-  let nextCandidates = null
-  const ctx = {
-    get: () => undefined,
-    agents: { get: () => ({ session }) },
-    llm: {
-      async *stream(request) {
-        asked = request
-        let text = ''
-        try {
-          text = await complete({
-            system: request.system,
-            messages: request.messages.flatMap((message) =>
-              typeof message.content === 'string'
-                ? [{ role: message.role, content: message.content }]
-                : message.content.map((block) => ({ role: message.role, content: String(block.text ?? '') })),
-            ),
-            maxTokens: request.maxTokens ?? 384,
-          })
-        } catch (error) {
-          yield { type: 'finish', reason: { kind: 'error', message: String(error?.message ?? error) } }
-          return
-        }
-        yield { type: 'text-delta', text }
-        yield { type: 'finish', reason: { kind: 'stop' } }
-      },
-    },
-  }
-
-  if (KIND === 'next') {
-    // The ranking objective lives on this path only: `produceCompose` never calls
-    // `rankCandidates()`, so a compose corpus cannot measure it.
-    const answer = await __test.predict(
-      ctx,
-      { sessionId, draft: '', mode: 'next', locale: 'zh-CN', forced: '', route: { provider: 'deepseek', model: MODEL } },
-      new AbortController().signal,
-    )
-    nextCandidates = Array.isArray(answer?.candidates) ? answer.candidates : []
-    return { text: nextCandidates[0] ?? null, painted: null, asked, maxTokens: asked?.maxTokens ?? null }
-  }
-
-  // `delta` is the streaming preview; only `final` means the product accepted the
-  // text and would paint it. Reading deltas as the answer reported suggestions the
-  // parser had already thrown away.
-  let final = null
-  let painted = null
-  await __test.produceCompose(ctx, {
-    sessionId,
-    session,
-    events,
-    draft: KIND === 'next' ? '' : item.draft,
-    // Unique key per run, or a cache hit would replay the previous answer.
-    key: `${sessionId}-${serial}-${Math.random().toString(36).slice(2, 8)}`,
-    send: (event, payload) => {
-      if (event === 'delta') painted = (painted ?? '') + String(payload?.text ?? '')
-      if (event === 'final') {
-        // A next-message answer is a list of candidates, not one tail: the product
-        // ranks them and shows the first. Measure the one the user would see.
-        const candidates = Array.isArray(payload?.candidates) ? payload.candidates : null
-        final = candidates === null ? String(payload?.text ?? '') : String(candidates[0] ?? '')
-      }
-      if (event === 'error') final = null
-    },
-    locale: 'zh-CN',
-    forced: '',
-    signal: new AbortController().signal,
-    route: { provider: 'deepseek', model: MODEL },
-  })
-  return { text: final, painted, asked, maxTokens: asked?.maxTokens ?? null }
-}
+const CORPUS = arg('corpus', '')
+const suite = arg('suite', '')
+const batch = arg('batch', '')
+const output = arg('out', 'dev/probes/regress-last.json')
 
 // ---- the checklist, as detectors -------------------------------------------------
 const CLOSING = [/^[，,、\s]*(谢谢|多谢|辛苦了|麻烦你了|感谢)/, /^[，,、\s]*(谢谢|期待|静候|辛苦了)[^。！？]{0,8}[。！]?$/]
@@ -252,20 +69,221 @@ const flagsFor = (item, text) => {
   return flags
 }
 
+if (REPLAY !== null) {
+  const saved = JSON.parse(fs.readFileSync(REPLAY, 'utf8'))
+  const replayRows = (Array.isArray(saved) ? saved : saved.rows).map((row) => ({ ...row, flags: row.error ? ['请求失败'] : flagsFor(row, row.text) }))
+  for (const row of replayRows) {
+    console.log(`── ${row.scenario ?? row.session ?? ''}${row.kind ? ` [${row.kind}]` : ''}`)
+    console.log(`   草稿 …${String(row.draft).slice(-14)}`)
+    console.log(`   ${row.text === null ? '→ (无建议)' : `→ ${row.text}`}   ${row.flags.length === 0 ? 'ok' : row.flags.join('/')}`)
+  }
+  const replayTally = {}
+  for (const row of replayRows) for (const flag of row.flags) replayTally[flag] = (replayTally[flag] ?? 0) + 1
+  console.log(`\n重新判读 ${replayRows.length} 条（${saved.build} @ ${saved.at}）：`)
+  for (const [flag, count] of Object.entries(replayTally)) console.log(`  ${flag}: ${count}`)
+  if (Object.keys(replayTally).length === 0) console.log('  全部 ok')
+  process.exit(0)
+}
+
+
+if (!CORPUS || !batch || !suite) throw Error('Specify --corpus=path --suite=version --batch=id')
+if (DRY === process.argv.includes('--online')) throw Error('Choose --dry or --online')
+if (!['compose','next'].includes(KIND) || !Number.isSafeInteger(RUNS) || RUNS < 1) throw Error('Invalid kind or runs')
+
+// Corpus records store events as `{ type, text }`. The product reads
+// `event.data.message.content`, so anything handed straight from the corpus shows up
+// empty to `transcriptOf()` and `lastAssistantText()` — which silently disables the
+// ranking terms that look at the transcript. Normalise on load.
+const asProductEvent = (entry) => {
+  if (entry === null || typeof entry !== 'object' || entry.data !== undefined) return entry
+  const text = typeof entry.text === 'string' ? entry.text : ''
+  if (text === '') return entry
+  const content = [{ type: 'text', text }]
+  return entry.type === 'user/message'
+    ? { type: entry.type, data: { content } }
+    : { type: entry.type, data: { message: { content } } }
+}
+const withEvents = (entry) => (Array.isArray(entry?.events) ? { ...entry, events: entry.events.map(asProductEvent) } : entry)
+
+
+const { __test } = await import('../../index.js')
+if (typeof __test?.produceCompose !== 'function') {
+  console.log('这个版本没有导出 produceCompose，探针无从复用产品路径')
+  process.exit(1)
+}
+
+// ---- corpus ----------------------------------------------------------------------
+if (!fs.existsSync(CORPUS)) {
+  console.log(`找不到指定的 JSONL 文件 ${CORPUS}`)
+  process.exit(1)
+}
+const cases = fs
+  .readFileSync(CORPUS, 'utf8')
+  .split('\n')
+  .filter((line) => line.trim() !== '')
+  .map((line) => JSON.parse(line))
+  .map(withEvents)
+  .filter((item) => (ONLY === 'all' ? true : ONLY === 'adopted' ? item.path !== 'truncated' : item.path === 'truncated'))
+  .slice(0, CASE_LIMIT > 0 ? CASE_LIMIT : undefined)
+if (cases.length === 0) {
+  console.log('语料里没有符合条件的用例')
+  process.exit(1)
+}
+
+const ids = new Set()
+for (const item of cases) {
+  if (typeof item.id !== 'string' || !item.id || ids.has(item.id) || !Array.isArray(item.events) ||
+      typeof item.draft !== 'string') throw Error('Missing case fields or duplicate id')
+  ids.add(item.id)
+}
+const plan = cases.flatMap(({ id }) => Array.from({ length: RUNS }, (_, trial) => ({ id, trial })))
+
+// ---- provider: read a key, never print it ---------------------------------------
+let key = null
+if (!DRY) {
+  const credFile = process.env.DSH_QUILL_CREDENTIALS ?? join(homedir(), '.dsh', '.credentials.yaml')
+  const credText = fs.readFileSync(credFile, 'utf8')
+  const candidates = [...new Set([...credText.matchAll(/(sk-[A-Za-z0-9_-]{16,})/g)].map((match) => match[1]))]
+  for (const candidate of candidates) {
+    const probe = await fetch('https://api.deepseek.com/v1/models', { headers: { authorization: `Bearer ${candidate}` } })
+    if (probe.ok) {
+      key = candidate
+      break
+    }
+  }
+  if (key === null) {
+    console.log('没有可用的 key')
+    process.exit(1)
+  }
+}
+
+async function complete({ system, messages, maxTokens }) {
+  if (DRY) return '，先在本地跑一遍再推。'
+  const body = {
+    model: MODEL,
+    messages: [{ role: 'system', content: system }, ...messages],
+    max_tokens: maxTokens,
+    temperature: 1,
+    stream: false,
+  }
+  const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 160)}`)
+  const parsed = await response.json()
+  const text = parsed?.choices?.[0]?.message?.content
+  if (typeof text !== 'string') throw Error('Invalid generation response')
+  return text
+}
+
+// ---- one product-path run -------------------------------------------------------
+async function runOnce(item, serial) {
+  const events = item.events
+  let failed = false
+  let generated = false
+  const outcome = text => ({
+    status: failed ? 'failed' : text?.trim() ? 'shown' : !asked ? 'skipped' : generated ? 'filtered' : 'silent',
+    text: failed ? null : text,
+    maxTokens: asked?.maxTokens ?? null,
+  })
+  const sessionId = `regress-${item.id}`
+  const session = {
+    id: sessionId,
+    requestHeader: () => ({ config: { provider: 'deepseek', model: MODEL } }),
+    snapshotEvents: () => events,
+  }
+  let asked = null
+  let nextCandidates = null
+  const ctx = {
+    get: () => undefined,
+    agents: { get: () => ({ session }) },
+    llm: {
+      async *stream(request) {
+        asked = request
+        let text = ''
+        try {
+          text = await complete({
+            system: request.system,
+            messages: request.messages.flatMap((message) =>
+              typeof message.content === 'string'
+                ? [{ role: message.role, content: message.content }]
+                : message.content.map((block) => ({ role: message.role, content: String(block.text ?? '') })),
+            ),
+            maxTokens: request.maxTokens ?? 384,
+          })
+        } catch (error) {
+          failed = true
+          yield { type: 'finish', reason: { kind: 'error', message: String(error?.message ?? error) } }
+          return
+        }
+        generated ||= !!text.trim()
+        yield { type: 'text-delta', text }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    },
+  }
+
+  if (KIND === 'next') {
+    // The ranking objective lives on this path only: `produceCompose` never calls
+    // `rankCandidates()`, so a compose corpus cannot measure it.
+    const answer = await __test.predict(
+      ctx,
+      { sessionId, draft: '', mode: 'next', locale: 'zh-CN', forced: '', route: { provider: 'deepseek', model: MODEL } },
+      new AbortController().signal,
+    )
+    nextCandidates = Array.isArray(answer?.candidates) ? answer.candidates : []
+    return outcome(nextCandidates[0] ?? null)
+  }
+
+  // `delta` is the streaming preview; only `final` means the product accepted the
+  // text and would paint it. Reading deltas as the answer reported suggestions the
+  // parser had already thrown away.
+  let final = null
+  await __test.produceCompose(ctx, {
+    sessionId,
+    session,
+    events,
+    draft: KIND === 'next' ? '' : item.draft,
+    // Unique key per run, or a cache hit would replay the previous answer.
+    key: `${sessionId}-${serial}-${Math.random().toString(36).slice(2, 8)}`,
+    send: (event, payload) => {
+      if (event === 'final') {
+        // A next-message answer is a list of candidates, not one tail: the product
+        // ranks them and shows the first. Measure the one the user would see.
+        const candidates = Array.isArray(payload?.candidates) ? payload.candidates : null
+        final = candidates === null ? String(payload?.text ?? '') : String(candidates[0] ?? '')
+      }
+      if (event === 'error') failed = true
+    },
+    locale: 'zh-CN',
+    forced: '',
+    signal: new AbortController().signal,
+    route: { provider: 'deepseek', model: MODEL },
+  })
+  return outcome(final)
+}
+
 // ---- run ------------------------------------------------------------------------
 const rows = []
 for (const item of cases) {
   for (let serial = 0; serial < RUNS; serial += 1) {
-    const result = await runOnce(item, serial)
+    let result
+    try { result = await runOnce(item, serial) }
+    catch { result = { status: 'failed', text: null, maxTokens: null } }
+    const failed = result.status === 'failed'
     rows.push({
-      id: item.id,
+      id: item.id, trial: serial, status: result.status,
+      ...(failed ? { error: 'generation' } : {}),
+      transcript: __test.transcriptOf(item.events),
       path: item.path,
       kind: KIND,
       draft: item.draft,
-      expected: item.expectedTail,
+      expected: item.expectedTail ?? '',
       text: result.text,
-      flags: flagsFor(item, result.text),
-      agree: result.text === null ? 0 : Number(overlap(item.expectedTail, result.text).toFixed(2)),
+      flags: failed ? ['请求失败'] : flagsFor(item, result.text),
+      agree: result.text === null || !item.expectedTail ? null : Number(overlap(item.expectedTail, result.text).toFixed(2)),
       maxTokens: result.maxTokens,
     })
   }
@@ -285,36 +303,21 @@ for (const [id, runs] of group) {
   console.log(`   草稿 …${draftTail}`)
   console.log(`   用户真打 …${first.expected.replace(/\s+/g, ' ').slice(0, 40)}`)
   for (const run of runs) {
-    const text = run.text === null ? '(无建议)' : run.text.replace(/\s+/g, ' ').slice(0, 60)
+    const text = run.error ? '(请求失败)' : run.text === null ? '(无建议)' : run.text.replace(/\s+/g, ' ').slice(0, 60)
     console.log(`   → ${text}   ${run.flags.length === 0 ? 'ok' : run.flags.join('/')}  重合=${run.agree}`)
   }
 }
 
-if (REPLAY !== null) {
-  const saved = JSON.parse(fs.readFileSync(REPLAY, 'utf8'))
-  const replayRows = saved.rows.map((row) => ({ ...row, flags: flagsFor(row, row.text) }))
-  for (const row of replayRows) {
-    console.log(`── ${row.scenario ?? row.session ?? ''}${row.kind ? ` [${row.kind}]` : ''}`)
-    console.log(`   草稿 …${String(row.draft).slice(-14)}`)
-    console.log(`   ${row.text === null ? '→ (无建议)' : `→ ${row.text}`}   ${row.flags.length === 0 ? 'ok' : row.flags.join('/')}`)
-  }
-  const replayTally = {}
-  for (const row of replayRows) for (const flag of row.flags) replayTally[flag] = (replayTally[flag] ?? 0) + 1
-  console.log(`\n重新判读 ${replayRows.length} 条（${saved.build} @ ${saved.at}）：`)
-  for (const [flag, count] of Object.entries(replayTally)) console.log(`  ${flag}: ${count}`)
-  if (Object.keys(replayTally).length === 0) console.log('  全部 ok')
-  process.exit(0)
-}
-
 const tally = {}
 for (const row of rows) for (const flag of row.flags) tally[flag] = (tally[flag] ?? 0) + 1
-const agreeAverage = rows.reduce((sum, row) => sum + row.agree, 0) / Math.max(1, rows.length)
+const compared = rows.filter(row => row.agree !== null)
+const agreeAverage = compared.reduce((sum, row) => sum + row.agree, 0) / compared.length
 console.log(`\n共 ${rows.length} 次输出：`)
 for (const [flag, count] of Object.entries(tally)) console.log(`  ${flag}: ${count}`)
-console.log(`  平均重合（只作参考）: ${agreeAverage.toFixed(2)}`)
+console.log(`  平均重合（只作参考）: ${compared.length ? agreeAverage.toFixed(2) : 'N/A'}`)
 
 fs.writeFileSync(
-  'dev/probes/regress-last.json',
-  JSON.stringify({ model: MODEL, build: __test.PLUGIN_BUILD, at: new Date().toISOString(), rows }, null, 2),
+  output,
+  JSON.stringify({ suite, batch, kind: KIND, plan, dry: DRY, model: MODEL, build: __test.PLUGIN_BUILD, at: new Date().toISOString(), rows }, null, 2),
 )
-console.log('明细写入 dev/probes/regress-last.json')
+console.log('明细写入', output)
