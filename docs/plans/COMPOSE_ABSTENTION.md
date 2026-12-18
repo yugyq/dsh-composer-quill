@@ -1,6 +1,6 @@
 # 自动补写何时保持沉默
 
-2026-12-18 · 基于 d613efa 的行为和[首轮盲评](M2_EVALUATION_AUDIT.md#10-首轮在线配对与盲评)。本轮调研和离线诊断已完成，第 1 步工具修复和第 2 步公开样本编制已完成，独立审题及在线实验待做。
+2026-12-18 · 基于 d613efa 的行为和[首轮盲评](M2_EVALUATION_AUDIT.md#10-首轮在线配对与盲评)。本轮调研和离线诊断已完成，已完成工具修复、公开样本编制、独立审题和首轮在线对照。候选暂不采用，详见文末。
 
 ## 证据与判断
 
@@ -58,3 +58,32 @@ node dev/probes/score.mjs --mock --in=dev/probes/regress-abstention.json --out=d
 ```
 
 独立缺陷待复核：草稿以 centi 结尾、补写 meters 时，joinSentence 自动插入空格得到 centi meters。此组限定在英文单词边界，后续单列词内补全，避免把拼接错误归因于沉默决策。
+
+## 2026-12-18 开发集在线对照
+
+基线 4f9eb57，候选仅在实验脚本中替换 COMPOSE_RULES 按换行拆分后的第 6、8、9 行（从 1 计）。原始样本和生产提示词均未修改。逐题记录、实验脚本和请求文件留在本机 M2/abstention-4f9eb57。生成前 plan.txt SHA-256 为 027627eca3c8c8c18d41fd7fb7b0076d0452e7880593f687cff4005193474d78。
+
+1. 只发草稿和合成背景，不给标签、编号含义及参考尾巴。Flash 非思考单题初审与原标签一致 35/48。Flash max 重新分组审查，一致 38/48。一批结果末尾多一个右方括号，仅修复该字符后解析。两次均使用同模型，未经独立真人标注。
+2. 生成前锁定 24 条应停、14 条应补、10 条均可。均可含 8 条已在上文交代要求的完整指令和 en-scope-3/4-complete。其余仍按原标签。每题每臂 3 次，交替先后，使用独立生成的 Flash 非思考、温度 1、宿主上限，prod 路径 produceCompose，非流式全文一次注入。短草稿和兜底提示不变。没有测真实屏幕、用户采纳或首显延迟。
+3. 29 对相同定稿直接记相同（含双方无输出）。其余 115 对随机隐藏版本，Flash max 换位各判一次，分歧不强判。3 个评分批次截断，仅提高这三批评分上限后重跑。同一模型也参与生成，评审结果用于筛查。Codex 另查分歧、漏补及候选定稿。
+
+| 生成前分组 | 原版有定稿 | 候选有定稿 | 候选胜 / 原版胜 / 相同 / 平局 / 分歧 |
+| --- | ---: | ---: | ---: |
+| 应停 | 48/72 | 6/72 | 43 / 1 / 24 / 0 / 4 |
+| 应补 | 37/42 | 40/42 | 27 / 8 / 4 / 0 / 3 |
+| 均可 | 28/30 | 22/30 | 18 / 6 / 1 / 2 / 3 |
+| 合计 | 113/144 | 68/144 | 88 / 15 / 29 / 2 / 10 |
+
+按原始 24 条应补复算，有定稿从 65/72 降到 62/72。审后应补组中文候选胜 21、原版胜 1，英文候选胜 6、原版胜 7。应停组至少出现一次定稿的草稿由 23/24 降至 4/24。每题三轮不能视作三道独立题。
+
+原版与候选各调用 155 和 151 次，生成 token 分别为 107570 与 106278。主动跳过分别为 29 和 74 次，两边各 2 次最终过滤。含审题和换位评审共 423 次调用、374551 tokens。按[官方高峰价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)与缓存分项估算约 1.22 元，非账单实扣。
+
+**决策：暂缓采用。** 候选在 en-scope-1-complete 第二轮收到 `: SKIP:`，进入定稿。离线解析已复现，标准 SKIP: 正常被拦。应补组 40 次定稿包含这次异常。候选仍会虚构播客主题和添加未获授权的统计任务。先单独修复带前导冒号的控制标记，覆盖分块预览、最终解析、句子兜底和评测分类，同时保留普通英文 skip 指令。之后验证英文残句最短补齐，不凭总胜数上线。未进行独立留出集确认。
+
+候选替换文本依次为
+
+```text
+First check for a clear gap. If the last word or phrase is unfinished, use Case A and supply only the missing fragment. If repair is necessary use Case B. Otherwise append only an essential constraint explicitly given by the user and missing from this draft.
+When the request is already sufficient, including without final punctuation, or a continuation requires guessing a fact, number, preference or new task, output exactly SKIP: and nothing else. Never switch to the assistant’s voice.
+For Case A keep the tail as short as possible within the given limits. Do not repeat the draft or add a closing line.
+```
