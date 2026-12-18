@@ -1505,7 +1505,10 @@ function parseComposeReply(reply, draft, options = {}) {
   if (typeof reply !== 'string') return null
   const text = reply.replace(/\r\n/g, '\n').trim()
   const control = controlOf(text)
-  if (control?.kind === 'skip') return null
+  if (control?.kind === 'skip') {
+    if (options.note) options.note.reason = 'skip'
+    return null
+  }
   const rewrite = control?.kind === 'rewrite'
   if (rewrite || text.startsWith('{') || text.startsWith('[') || text.startsWith('\x60\x60\x60')) {
     const composed = parseComposed(rewrite ? control.rest : text, draft, options.note ?? null, options.language)
@@ -2701,7 +2704,7 @@ async function computeCompose(ctx, options, lead, stream, plan) {
     }
     return { kind, text: parsed.text, mode: parsed.mode, model: first.route }
   }
-  if (plan.short || note.reason === 'continuation') return { kind, text: null, reason: 'unchanged', model: first.route }
+  if (plan.short || note.reason === 'continuation' || note.reason === 'skip') return { kind, text: null, reason: 'unchanged', model: first.route }
   if (note.reason) {
     trace('compose-rejected', {
       sessionId, path, reason: note.reason, kind: note.kind ?? null,
@@ -2726,6 +2729,7 @@ async function produceCompose(ctx, options) {
   const { sessionId, draft, send, receivedAt, progress = null, suggestionId = nextSuggestionId(draft) } = options
   const stream = createComposeStream({
     send, suggestionId, sessionId, receivedAt, progress, trace,
+    isSkipControl: text => controlOf(text)?.kind === 'skip',
     isSentinel: text => isSentinel(text) || isolatedLetter(text),
     echoesDraft: text => trimEcho(draft, text) !== text || rejectContinuation(draft, text),
   })

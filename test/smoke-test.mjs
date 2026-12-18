@@ -4996,11 +4996,26 @@ group('host: stream telemetry')
     assert.equal(host.__test.parseSentence(JSON.stringify({ sentence: inner })), null)
   })
   const qualityReply = text => host.__test.parseComposeReply(text, qualityDraft, { language: 'zh' })
+  await checkAsync('explicit skip controls end composition without preview or sentence fallback', async () => {
+    for (const [i, reply] of ['SKIP:', '  sKip ：\n', 'NOOP:', 'SKIP: nothing to add here'].entries()) {
+      let calls = 0
+      const ctx = mkCtx(async function* () {
+        calls++
+        for (const text of reply) yield { type: 'text-delta', text }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })
+      const res = mkRes()
+      await composeStream(ctx, { sessionId: 'skip-control-' + i, draft: '请整理这份构建报告。', locale: 'zh-CN' }, res, new AbortController().signal)
+      assert.doesNotMatch(res.frames(), /event: (delta|final|error)/)
+      assert.match(res.frames(), /event: done/)
+      assert.equal(calls, 1)
+    }
+  })
   await checkAsync('quality: diagnosis-only continuations cannot leak in a preview or trigger another call', async () => {
     for (const fallback of [false, true]) {
       let calls = 0
       const ctx = mkCtx(async function* () {
-        if (++calls === 1 && fallback) yield { type: 'text-delta', text: 'SKIP:' }
+        if (++calls === 1 && fallback) yield { type: 'text-delta', text: 'SKIP' }
         else {
           yield { type: 'text-delta', text: '逐行核实日志，定位这次失败的原因' }
           yield { type: 'text-delta', text: '后再动手修改配置。' }

@@ -56,7 +56,7 @@ function validate() {
     assert.ok(['disabled','off','cooldown','cached','recent','ready','empty','running','blank','dismissed','loading','send'].includes(state), id)
     assert.equal(state === 'send', group !== 'silent', id)
     assert.equal(expect.length, 4, id)
-    assert.equal(expect[2], group === 'silent' ? 0 : group === 'abstain' ? 2 : 1, id)
+    assert.equal(expect[2], group === 'silent' ? 0 : 1, id)
     const draft = inputs.at(-1)[1]
     assert.equal(draft.trim() === '', state === 'blank', id)
     if (draft.trim()) assert.equal(/\p{Script=Han}/u.test(draft), language === 'zh', id)

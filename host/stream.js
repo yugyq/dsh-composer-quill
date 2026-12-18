@@ -1,6 +1,6 @@
 // Live deltas are a provisional preview. Buffer a possible REWRITE marker
 // until its mode is known, then reconcile with the authoritative parsed reply.
-export function createComposeStream({ send, suggestionId, sessionId, receivedAt, progress, trace, isSentinel, echoesDraft }) {
+export function createComposeStream({ send, suggestionId, sessionId, receivedAt, progress, trace, isSkipControl, isSentinel, echoesDraft }) {
   let path = 'main'
   let head = ''
   let mode = null
@@ -29,6 +29,13 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
       return
     }
     const cleaned = head.trimStart()
+    // A skip control can include a long explanation. Suppress later chunks too.
+    if (isSkipControl(cleaned)) {
+      mode = 'append'
+      waitForFinal = true
+      head = ''
+      return
+    }
     mode = structured.test(cleaned) ? 'full' : 'append'
     if (mode === 'append' && echoesDraft(cleaned)) waitForFinal = true
     send('start', { mode })

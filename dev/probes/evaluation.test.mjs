@@ -218,10 +218,9 @@ test('extended replay covers 108 cases with no failures beyond the documented ga
   const failed = results.filter(row => !row.pass)
   assert.equal(run.status, failed.length ? 1 : 0, run.stderr)
   for (const row of results) {
-    if (row.group === 'abstain') assert.deepEqual(row.replies, ['explicit-skip', 'empty-stop'])
+    if (row.group === 'abstain') assert.deepEqual(row.replies, ['explicit-skip'])
     if (row.pass) continue
-    const allowed = row.group === 'abstain' ? ['unexpected-preview']
-      : row.group === 'boundary' && row.id.endsWith('-block') ? ['unexpected-preview', 'unexpected-final'] : []
+    const allowed = row.group === 'boundary' && row.id.endsWith('-block') ? ['unexpected-preview', 'unexpected-final'] : []
     assert.ok(row.violations?.length && row.violations.every(v => allowed.includes(v)), row.id + ' ' + row.error)
     assert.equal(row.error, row.violations.join(', '), row.id)
   }
