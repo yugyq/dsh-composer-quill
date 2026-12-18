@@ -385,6 +385,12 @@ python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.35
 
 默认给补写使用可重复的流式响应。用 `--live-model` 走 DSH 实际配置的模型。验证待发布的本地包时，可通过 `--package` 指定 `npm pack` 生成的归档。
 
+### 真实编辑器离线回放
+
+在可使用 dsh、npm、Python Playwright 和 Chromium 的环境运行 `python dev/verify/verify_editor_trace.py`。脚本打包当前工作区，在临时 DSH_HOME 安装本地包并启动 Web 界面。插件安装沿用本机包管理器，预测请求在浏览器内拦截，不需要模型密钥。不使用日常会话。此项依赖本机宿主，单独运行。
+
+从最后一次输入计时，request 是发起请求，delta 是注入首段，frame 是预览元素有布局且有文字的首个动画帧回调，final 是注入定稿。固定流按 100 毫秒启动、每 130 毫秒一帧模拟，检查连续输入、分块展示、Tab、点击撤销、继续输入取消旧请求及迟到数据。另从开发集的严格回放读取三条宿主事件流检查沉默。结果与限制见 [M2 审查](plans/M2_EVALUATION_AUDIT.md#9-真实编辑器回放)。
+
 ### 宿主兼容性回归
 
 在仓库根目录用 `npm pack` 生成本地候选包。准备 Node.js 24.22.3 或兼容版本，以及 Python Playwright 和 Chromium。下面的命令从 npm 下载固定的 DSH `0.2.2-rc.5` 和 `0.2.3-alpha.4`，为每个宿主创建独立的临时 profile。验证分两次启动，检查浏览器实际请求的模块、页面挂载和客户端版本，再验证组字、补写、Tab 采纳与撤销。补写使用受控流式响应。

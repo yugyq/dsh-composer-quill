@@ -127,12 +127,15 @@ async function replay(host, item, pass) {
     } },
   }
   const sent = []
+  const framesOut = []
   let preview = ''
   if (decision.verdict === 'send') {
     await host.produceCompose(ctx, {
       sessionId, session, events, route, draft, key: sessionId + '-' + pass,
       locale: language === 'zh' ? 'zh-CN' : 'en', forced: '', signal: new AbortController().signal,
+      suggestionId: sessionId,
       send(event, payload) {
+        framesOut.push([event, payload])
         sent.push(event)
         if (event === 'delta') preview += payload.text
         if (event === 'final') final = payload.text
@@ -140,7 +143,7 @@ async function replay(host, item, pass) {
     })
   }
   assert.ok(!sent.includes('error'), id)
-  return { result: [due, decision.gate, replies.length, final], replies, sent, preview }
+  return { result: [due, decision.gate, replies.length, final], replies, sent, preview, framesOut }
 }
 
 const dir = mkdtempSync(join(tmpdir(), 'quill-offline-'))
@@ -164,7 +167,10 @@ try {
       const first = await replay(host, item, 1)
       const [dueMs, gate, calls, text] = first.result
       Object.assign(row, { dueMs, gate, calls, text, preview: first.preview, events: first.sent })
-      if (extended) row.replies = first.replies
+      if (extended) {
+        row.replies = first.replies
+        if (extension.includes(item)) row.stream = first.framesOut
+      }
       bucket.calls += calls
       bucket.finals += Number(text !== null)
       assert.deepEqual(await replay(host, item, 2), first, item.id)
