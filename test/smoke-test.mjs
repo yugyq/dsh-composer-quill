@@ -5030,6 +5030,28 @@ group('host: stream telemetry')
     }
   })
 
+  check('quality: English constraints apply to commands, not mentions or unrelated objects', () => {
+    const { parseComposeReply, parseSentence } = host.__test
+    for (const [draft, block, allow] of [
+      ['Please only analyze the crash', 'and then patch the driver.', 'and explain how to patch the driver.'],
+      ["Don't execute the tests", 'but run the unit tests.', 'or run the unit tests.'],
+      ['Do not run the tests', 'but execute the suite.', 'but run the formatter.'],
+      ['Back up the logs before deleting them', 'but delete them first.', 'then delete them after verification.'],
+      ['Keep the cache disabled', 'but enable the cache.', 'and enable logging.'],
+      ['Keep the original paragraph unchanged', 'then edit it.', 'but rewrite the title.'],
+      ['Only explain the failure', 'then fix it.', 'and quote “check and fix it”.'],
+      ['Draft the summary for review only', 'then post it.', 'and release notes for review.'],
+      ['Keep the cache disabled', 'but turn it on.', 'but enable the cache monitor.'],
+      ['Prepare the announcement for review only', 'and flag omissions, then publish it.', 'and do not publish it.'],
+    ]) {
+      for (const tail of [block, allow]) {
+        assert.equal(parseComposeReply(tail, draft, { language: 'en' }) !== null, tail === allow, tail)
+        assert.equal(parseSentence(tail, draft, 'en') !== null, tail === allow, tail)
+      }
+      assert.equal(parseComposeReply('REWRITE: ' + draft + ' ' + block, draft), null, block)
+    }
+  })
+
   check('quality: preserve Chinese intent at the draft boundary', () => {
     const analysis = '我只想了解这次传输失败的原因。'
     const backup = '我想先备份数据库。'

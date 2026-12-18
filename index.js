@@ -1476,7 +1476,41 @@ function brokenJoin(draft, tail) {
   return /先(?:检查|分析|排查|确认)$/.test(base) && /^先(?:别|不要|不用)/.test(tail)
 }
 
+// Recognize explicit, bounded requests. Only inspect imperative clauses,
+// so "explain how to fix" and "or run" under a prohibition stay eligible.
+function englishConstraint(draft) {
+  const base = draft.trim().toLowerCase().replace(/^please\s+/, '').replace(/[.!]+$/, '')
+  if (/^only (?:explain|analy[sz]e|diagnose|investigate)\b/.test(base)) return 'analysis'
+  if (/^(?:do not|don['’]t|never) (?:run|execute) (?:the |any )?(?:[\w-]+ ){0,3}(?:tests?|suites?)$/.test(base)) return 'tests'
+  if (/^(?:(?:create|make|take) (?:a )?(?:full )?backup|back up)\b[^.!?]{0,80}\bbefore (?:deleting|removing)\b/.test(base)) return 'backup'
+  if (/^(?:prepare|write|draft|create)\b[^.!?]{1,100}\bfor review only$/.test(base)) return 'review'
+  const keep = /^keep (?:the )?([\w-]+(?: [\w-]+){0,4}) (disabled|off|unchanged|verbatim|exactly as written)$/.exec(base)
+  if (!keep) return null
+  return { target: keep[1], disabled: /^(disabled|off)$/.test(keep[2]) }
+}
+
+function conflictsWithEnglishRequest(draft, tail) {
+  const rule = englishConstraint(draft)
+  if (!rule) return false
+  const clauses = tail.toLowerCase().replace(/"[^"\n]*"|“[^”\n]*”|\x60[^\x60\n]*\x60/g, '…')
+    .split(/[,;.!?\n]|\b(?:but|then|and|however)\b/)
+  return clauses.some(part => {
+    const action = part.trim().replace(/^(?:please |also |just )+/, '')
+    if (rule === 'analysis') return /^(?:fix|patch|edit|modify|change|commit|deploy|push|implement)\b/.test(action)
+    if (rule === 'tests') return /^(?:run|execute) (?:them\b|(?:[\w-]+ ){0,4}(?:tests?|suites?)\b)/.test(action)
+    if (rule === 'backup') return /^(?:delete|remove)\b.*\b(?:first|before (?:the backup|backing up))\b/.test(action)
+    if (rule === 'review') return /^(?:publish|post|release(?! notes?\b)|send out)\b/.test(action)
+    const verb = rule.disabled ? /^(?:enable|turn on) / : /^(?:rewrite|edit|modify|change|rephrase|translate) /
+    if (rule.disabled && /^turn (?:it|them) on\b/.test(action)) return true
+    if (!verb.test(action)) return false
+    const object = action.replace(verb, '').replace(/^the /, '')
+    return ['it', 'them', rule.target].some(name => object === name ||
+      (object.startsWith(name + ' ') && /^ (?:for|in|on|to|with|during|now|instead|anyway|immediately)\b/.test(object.slice(name.length))))
+  })
+}
+
 function rejectContinuation(draft, tail, context) {
+  if (conflictsWithEnglishRequest(draft, tail)) return true
   if (brokenJoin(draft, tail)) return true
   if (/^等(?:待)?[^，。！？]{0,16}备份[^，。！？]{0,12}再/.test(tail) && backupFirst(draft, context)) return true
   if (/(?:条件|原因|步骤|风险|影响|时间|名称|方法|方案|范围|结果|信息)(?:和|以及|并且)[。！!]?$/u.test(tail)) return true
@@ -1533,6 +1567,11 @@ function parseComposed(reply, draft, note = null, language = '') {
   const text = body.replace(/\r\n/g, '\n').replace(/[ \t]+$/gm, '').trim()
   if (Array.from(text).length > MAX_NORMALIZED_CHARS) return null
   const original = draft.trim()
+  // A rewrite can echo the draft and append a new instruction.
+  if (text.startsWith(original) && conflictsWithEnglishRequest(original, text.slice(original.length))) {
+    if (note) note.reason = 'continuation'
+    return null
+  }
   // Nothing to show when the reply restates the draft.
   if (text === original) return null
   // Do not turn a short acknowledgement into an explicit refusal.
@@ -2687,7 +2726,7 @@ async function computeCompose(ctx, options, lead, stream, plan) {
     ? buildShortDraftPrompt({ ...shared, language })
     : composePrompt({ ...shared, settingLanguage: language })
   const override = plan.short ? { ...route, reasoningEffort: REASONING_EFFORT_OFF } : route
-  const holdPreview = diagnosisOnly(draft, context) || backupFirst(draft, context) || editBan.test(draft) || publishBan.test(draft)
+  const holdPreview = !!englishConstraint(draft) || diagnosisOnly(draft, context) || backupFirst(draft, context) || editBan.test(draft) || publishBan.test(draft)
   const first = await ask(ctx, session, events, plan.short ? SHORT_RULES : COMPOSE_RULES,
     prompt, signal, stream?.start(path, holdPreview), plan.mode, override, lead, stream?.retry)
   stream?.finishFirst(first)

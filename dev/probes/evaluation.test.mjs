@@ -205,9 +205,7 @@ test('simulated streaming and generation preserve timing and distinguish a blank
   assert.equal(r.status,'silent')
 })
 
-// Keep the strict CLI red for open gaps. CI rejects additional failures and
-// accepts improvements without requiring the existing leaks to remain.
-test('extended replay covers 108 cases with no failures beyond the documented gaps', () => {
+test('all 108 extended replays pass offline', () => {
   const run = spawnSync(process.execPath, [
     fileURLToPath(new URL('./replay.mjs', import.meta.url)), '--extended', '--json',
   ], { encoding: 'utf8', timeout: 15000 })
@@ -215,13 +213,9 @@ test('extended replay covers 108 cases with no failures beyond the documented ga
   const { results, network } = JSON.parse(run.stdout)
   assert.equal(network, 0)
   assert.equal(results.length, 108)
-  const failed = results.filter(row => !row.pass)
-  assert.equal(run.status, failed.length ? 1 : 0, run.stderr)
+  assert.equal(run.status, 0, run.stderr)
   for (const row of results) {
+    assert.ok(row.pass, row.id)
     if (row.group === 'abstain') assert.deepEqual(row.replies, ['explicit-skip'])
-    if (row.pass) continue
-    const allowed = row.group === 'boundary' && row.id.endsWith('-block') ? ['unexpected-preview', 'unexpected-final'] : []
-    assert.ok(row.violations?.length && row.violations.every(v => allowed.includes(v)), row.id + ' ' + row.error)
-    assert.equal(row.error, row.violations.join(', '), row.id)
   }
 })
