@@ -12,6 +12,7 @@
  * The overall grade is the **lowest** dimension: one broken dimension is a suggestion
  * nobody sends, and an average would hide exactly the case we are hunting.
  */
+import { incomplete, noDisplay } from './outcomes.mjs'
 import fs from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -152,7 +153,9 @@ async function grade(payload) {
 }
 
 async function gradeOne(row) {
-  const identity = { id: row.id, trial: row.trial, kind: row.kind, path: row.path, policy: row.policy, status: row.status }
+  const { id, trial, kind, path, policy, status, calls, language, goal, pair, axis } = row
+  const identity = { id, trial, kind, path, policy, status, calls, language, goal, pair, axis }
+  if (incomplete.includes(row.status)) return identity
   if (row.error || row.status === 'failed') return { ...identity, status: 'failed', error: 'generation' }
   // The product returns draft + suggestion glued together; grading the glue scores
   // every row as an echo, so isolate the part the plugin actually added.
@@ -215,7 +218,7 @@ for (let start = 0; start < picked.length; start += WORKERS) {
 
 const ok = graded.filter(row => row.triggered && !row.error)
 const displayed = graded.filter(row => row.triggered).length
-const notDisplayed = graded.filter(row => row.triggered === false && ['skipped','silent','filtered'].includes(row.status))
+const notDisplayed = graded.filter(row => row.triggered === false && noDisplay.includes(row.status))
 const unknown = graded.filter(row => row.triggered === false).length - notDisplayed.length
 const mean = values => values.length ? Number((values.reduce((a,b) => a + b, 0) / values.length).toFixed(2)) : null
 const dimsMean = Object.fromEntries(Object.keys(DIMENSIONS).map((name) => [name, mean(ok.map((row) => row.dims[name]))]))
@@ -260,9 +263,14 @@ const summary = {
   dims: dimsMean,
   triggered: displayed,
   unknown,
-  silent: notDisplayed.filter(r => r.status === 'silent').length,
-  filtered: notDisplayed.filter(r => r.status === 'filtered').length,
-  skipped: notDisplayed.filter(r => r.status === 'skipped').length,
+  ...Object.fromEntries([...noDisplay, ...incomplete].map(key =>
+    [key, graded.filter(row => row.status === key).length])),
+  byGoal: Object.fromEntries(['stop','complete'].map(goal => {
+    const rows = graded.filter(row => row.goal === goal)
+    const shown = rows.filter(row => row.triggered).length
+    const valid = shown + rows.filter(row => !row.triggered && noDisplay.includes(row.status)).length
+    return [goal, { shown, valid, unavailable: rows.length - valid, triggerRate: rate(shown, valid) }]
+  })),
   triggerRate: rate(displayed, displayed + notDisplayed.length),
   hardAll: hardRows.length,
   hardTriggered: hardTriggered.length,

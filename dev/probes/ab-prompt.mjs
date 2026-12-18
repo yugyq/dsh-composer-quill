@@ -9,6 +9,7 @@
  *   node dev/probes/ab-prompt.mjs --online --runs=5
  *   node dev/probes/ab-prompt.mjs --online --voice    # shipped rules before/after the #14 fix
  */
+import { replyKind } from './outcomes.mjs'
 import fs from 'node:fs'
 import { homedir } from 'node:os'
 import { __test as shipped } from '../../index.js'
@@ -347,6 +348,7 @@ const counterPosition = (text, assistantText) => {
 }
 const score = (text, scenario) => {
   const clean = String(text ?? '').trim()
+  const reply = replyKind(shipped, clean)
   const chars = Array.from(clean).length
   const cjk = (clean.match(/[\u4e00-\u9fff]/g) ?? []).length
   const isRewrite = /^rewrite\s*:/i.test(clean)
@@ -365,10 +367,11 @@ const score = (text, scenario) => {
     voiceLeak: voiceLeak(body),
     replyOpener: replyOpener(body),
     counter: counterPosition(body, scenario.assistant),
-    empty: clean === '' || clean.toUpperCase() === 'SKIP',
+    reply, empty: reply !== 'text',
   }
 }
 
+const failureKind = error => error.message === 'truncated' ? 'truncated' : error.name === 'AbortError' ? 'cancelled' : 'generation'
 const call = async (system, user) => {
   const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
     method: 'POST',
@@ -384,6 +387,8 @@ const call = async (system, user) => {
   if (!response.ok) throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 120)}`)
   const body = await response.json()
   const text = body?.choices?.[0]?.message?.content
+  const finish = body?.choices?.[0]?.finish_reason ?? 'stop'
+  if (finish !== 'stop') throw Error(finish === 'length' ? 'truncated' : 'invalid finish')
   if (typeof text !== 'string') throw Error('Malformed response')
   return text
 }
@@ -440,7 +445,7 @@ if (!VOICE_MODE) for (const scenario of pick(nextScenarios)) {
       nextResults.push(result)
       let raw
       try { raw = await call(rules, nextPrompt(scenario.context)) }
-      catch { result.error = 'generation'; continue }
+      catch (error) { result.error = failureKind(error); continue }
       let parsed = []
       try {
         parsed = JSON.parse(raw.replace(/^\`\`\`(?:json)?\s*/i, '').replace(/\`\`\`\s*$/, '').trim())?.candidates ?? []
@@ -472,8 +477,8 @@ for (const scenario of runScenarios) {
       })
       let text
       try { text = await call(variant.system, prompt) }
-      catch {
-        rows.push({ scenario: scenario.id, variant: variant.id, trial, error: 'generation' })
+      catch (error) {
+        rows.push({ scenario: scenario.id, variant: variant.id, trial, error: failureKind(error) })
         continue
       }
       const s = score(text, scenario)

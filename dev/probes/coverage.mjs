@@ -1,4 +1,5 @@
 // Compare planned trials. Never assign a new index after filtering failures.
+import { incomplete, noDisplay } from './outcomes.mjs'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 
@@ -41,22 +42,23 @@ for (const row of trials.values()) {
 
 const rate = (part, total) => total ? part / total : null
 function arm() {
-  return { missing: 0, failed: 0, unknown: 0, silent: 0, filtered: 0, skipped: 0, shown: 0,
+  return { missing: 0, failed: 0, unknown: 0, shown: 0,
+    ...Object.fromEntries([...noDisplay, ...incomplete].map(key => [key, 0])),
     gradeFailed: 0, graded: 0, hard: 0 }
 }
 const valid = row => !row.error && Number.isFinite(row.overall) && row.overall >= 0 && row.overall <= 5
 function count(stats, row) {
   if (!row) { stats.missing++; return }
   if (row.status === 'failed' || (row.error && row.triggered !== true)) { stats.failed++; return }
+  if (incomplete.includes(row.status)) { stats[row.status]++; return }
   if (row.status === 'unknown') { stats.unknown++; return }
   const shown = row.triggered ?? (typeof row.suggestion === 'string' ? !!row.suggestion.trim() : undefined)
   if (shown === false) {
-    if (row.status === 'filtered') stats.filtered++
-    else if (row.status === 'skipped') stats.skipped++
-    else stats.silent++
+    if (!noDisplay.includes(row.status)) { stats.unknown++; return }
+    stats[row.status]++
     return false
   }
-  if (shown !== true) { stats.failed++; return }
+  if (shown !== true) { stats.unknown++; return }
   stats.shown++
   if (!valid(row)) {
     stats.gradeFailed++
@@ -89,7 +91,7 @@ for (const key of trials.keys()) {
   } else report.neither++
 }
 for (const side of [report.base, report.next]) {
-  side.triggerRate = rate(side.shown, side.shown + side.silent + side.filtered + side.skipped)
+  side.triggerRate = rate(side.shown, noDisplay.reduce((n, key) => n + side[key], side.shown))
   side.hardRateTriggered = rate(side.hard, side.graded)
 }
 report.baseHardRate = rate(report.baseHard, report.scored)

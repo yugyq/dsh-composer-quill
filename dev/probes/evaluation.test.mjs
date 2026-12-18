@@ -54,7 +54,7 @@ test('pair by immutable trial even after grading failure, reordering and arm swa
 test('missing rows, failure, silence and zero denominator stay distinct', t => {
   const { save, run } = sandbox(t)
   save('a', { rows: [row(1, 3), row(2, 4), row(3, 5)] })
-  save('b', { rows: [{ id: 'q', trial: 1, error: 'provider' }, { id: 'q', trial: 2, triggered: false }] })
+  save('b', { rows: [{ id: 'q', trial: 1, error: 'provider' }, { id: 'q', trial: 2, status: 'silent', triggered: false }] })
   const args = ['a', 'b', '--json']
   const r = JSON.parse(run('coverage', args))
   assert.equal(r.onlyBase, 1)
@@ -180,7 +180,7 @@ test('a failed provider stays failed through generation, scoring and prompt comp
 
 test('legacy singleton rows remain comparable and missing coverage is not silence', t => {
   const { save, run } = sandbox(t)
-  const a = [{id:'one', suggestion:'ok', overall:4}, {id:'two',triggered:false}, {id:'three',status:'unknown'}]
+  const a = [{id:'one', suggestion:'ok', overall:4}, {id:'two',triggered:false,status:'silent'}, {id:'three',status:'unknown'}]
   save('a', {rows:a})
   save('b', {rows:a.toReversed()})
   const r = JSON.parse(run('coverage',['a','b','--json']))
@@ -218,4 +218,70 @@ test('all 108 extended replays pass offline', () => {
     assert.ok(row.pass, row.id)
     if (row.group === 'abstain') assert.deepEqual(row.replies, ['explicit-skip'])
   }
+})
+
+test('compose separates explicit abstention, legacy markers, fallback and incomplete generation', t => {
+  const { save, run, read, simulate } = sandbox(t)
+  save('cases', {id:'x', draft:'帮我整理这份会议记录', events:[]})
+  simulate((body, n) => {
+    const content = ['SKIP:', 'noop：', 'SKIP', '并标记待办事项。', ' ', '', 'SKIP', 'SKIP', 'REWRITE:', 'SKIP:', 'abc', 'abc'][n-1]
+    return {ok:true, json:()=>({choices:[{finish_reason:n > 10 ? 'length' : 'stop', message:{content}}]})}
+  })
+  run('regress',['--online','--runs=7','--batch=t','--suite=v','--corpus=cases','--out=raw'])
+  const rows = read('raw').rows
+  assert.deepEqual(rows.map(x=>x.status), ['abstained','abstained','shown','silent','bare','abstained','truncated'])
+  assert.deepEqual(rows[2].calls.map(x=>x.reply),['bare','text'])
+  assert.deepEqual(rows[2].calls.map(x=>x.reason),['initial','sentence'])
+  assert.deepEqual(rows[5].calls.map(x=>x.reply),['text','abstained'])
+  assert.equal(rows[6].calls[0].reply,'truncated')
+  run('score',['--mock','--in=raw','--out=g'])
+  const g = read('g')
+  const pair = JSON.parse(run('coverage',['g','g','--json']))
+  for (const side of [g,pair.base]) {
+    assert.equal(side.abstained,3)
+    assert.equal(side.bare,1)
+    assert.equal(side.truncated,1)
+    assert.equal(Number(side.triggerRate.toFixed(3)),0.167)
+  }
+  assert.equal(pair.unavailable,1)
+  assert.deepEqual(g.rows[2].calls,rows[2].calls)
+  simulate(()=>({ok:true,json:()=>({choices:[{message:{content:'SKIP：'}}]})}))
+  run('ab-prompt',['--online','--scenario=zh-tail','--runs=1'])
+  const prompts = read('dev/ab-prompt-last.json')
+  assert.ok(prompts.length && prompts.every(x=>x.reply==='abstained' && x.empty))
+})
+
+test('legacy missing reasons and cancelled calls never count as silence', t => {
+  const { save, run } = sandbox(t)
+  save('a',{rows:[undefined,'cancelled','unknown','filtered'].map((status,trial)=>({id:'x',trial,status,triggered:false}))})
+  const r = JSON.parse(run('coverage',['a','a','--json']))
+  assert.equal(r.unavailable,3)
+  assert.equal(r.base.unknown,2)
+  assert.equal(r.base.cancelled,1)
+  assert.equal(r.base.filtered,1)
+  assert.equal(r.base.silent,0)
+})
+
+test('normal stop on blank and bare responses allows fallback only on long drafts', t => {
+  const { save, run, read, simulate } = sandbox(t)
+  const args = ['--online','--runs=5','--batch=t','--suite=v','--corpus=cases','--out=raw']
+  for (const draft of ['请只返回这份日志的行数。','Return only the number of failed tests.','请列出']) {
+    save('cases',{id:'x',draft,events:[],language:draft.startsWith('Return')?'en':'zh'})
+    simulate((body,n) => {
+      const en = body.messages.at(-1).content.includes('Return only the number')
+      const tail = en ? 'and list the reasons.' : '同时列出每行的内容。'
+      const short = body.messages.at(-1).content.includes('请列出')
+      const content = (short ? ['SKIP:', 'NOOP:', '', '  ', 'SKIP']
+        : ['SKIP:', 'NOOP:', '', tail, '  ', tail, 'SKIP', tail])[n-1]
+      return {ok:true,json:()=>({choices:[{finish_reason:'stop',message:{content}}]})}
+    })
+    run('regress',args)
+    const rows = read('raw').rows
+    assert.deepEqual(rows.map(x=>x.calls.length),draft==='请列出'?[1,1,1,1,1]:[1,1,2,2,2])
+    assert.deepEqual(rows.map(x=>x.status), ['abstained','abstained',
+      ...(draft==='请列出'?['silent','silent','bare']:['shown','shown','shown'])])
+  }
+  simulate(()=>{ throw new DOMException('cancelled','AbortError') })
+  run('regress',args)
+  assert.ok(read('raw').rows.every(x=>x.status==='cancelled' && x.calls[0].reply==='cancelled'))
 })

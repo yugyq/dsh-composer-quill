@@ -1,5 +1,6 @@
 // Explicit JSONL input. Use --dry or --online with --corpus, --batch and --suite.
 // --replay=file reads a saved run only. See docs/plans/M2_EVALUATION_AUDIT.md.
+import { generationStatus, incomplete, replyKind } from './outcomes.mjs'
 import fs from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -71,7 +72,7 @@ const flagsFor = (item, text) => {
 
 if (REPLAY !== null) {
   const saved = JSON.parse(fs.readFileSync(REPLAY, 'utf8'))
-  const replayRows = (Array.isArray(saved) ? saved : saved.rows).map((row) => ({ ...row, flags: row.error ? ['请求失败'] : flagsFor(row, row.text) }))
+  const replayRows = (Array.isArray(saved) ? saved : saved.rows).map((row) => ({ ...row, flags: row.error ? ['请求失败'] : incomplete.includes(row.status) ? [row.status] : flagsFor(row, row.text) }))
   for (const row of replayRows) {
     console.log(`── ${row.scenario ?? row.session ?? ''}${row.kind ? ` [${row.kind}]` : ''}`)
     console.log(`   草稿 …${String(row.draft).slice(-14)}`)
@@ -158,7 +159,7 @@ if (!DRY) {
 }
 
 async function complete({ system, messages, maxTokens }) {
-  if (DRY) return '，先在本地跑一遍再推。'
+  if (DRY) return { text: '，先在本地跑一遍再推。', finish: 'stop' }
   const body = {
     model: MODEL,
     messages: [{ role: 'system', content: system }, ...messages],
@@ -175,16 +176,17 @@ async function complete({ system, messages, maxTokens }) {
   const parsed = await response.json()
   const text = parsed?.choices?.[0]?.message?.content
   if (typeof text !== 'string') throw Error('Invalid generation response')
-  return text
+  const reason = parsed.choices[0].finish_reason ?? 'stop'
+  if (!['stop','length'].includes(reason)) throw Error('Unexpected finish reason')
+  return { text, finish: reason === 'length' ? 'max-tokens' : 'stop' }
 }
 
 // ---- one product-path run -------------------------------------------------------
-async function runOnce(item, serial) {
+async function runOnce(item, serial, calls) {
   const events = item.events
   let failed = false
-  let generated = false
   const outcome = text => ({
-    status: failed ? 'failed' : text?.trim() ? 'shown' : !asked ? 'skipped' : generated ? 'filtered' : 'silent',
+    status: failed ? 'failed' : generationStatus(calls, text),
     text: failed ? null : text,
     maxTokens: asked?.maxTokens ?? null,
   })
@@ -202,9 +204,11 @@ async function runOnce(item, serial) {
     llm: {
       async *stream(request) {
         asked = request
-        let text = ''
+        const call = { reason: !calls.length ? 'initial' : request.system === __test.SENTENCE_RULES ? 'sentence' : 'retry' }
+        calls.push(call)
+        let response
         try {
-          text = await complete({
+          response = await complete({
             system: request.system,
             messages: request.messages.flatMap((message) =>
               typeof message.content === 'string'
@@ -214,13 +218,15 @@ async function runOnce(item, serial) {
             maxTokens: request.maxTokens ?? 384,
           })
         } catch (error) {
+          call.reply = error.name === 'AbortError' ? 'cancelled' : 'failed'
           failed = true
           yield { type: 'finish', reason: { kind: 'error', message: String(error?.message ?? error) } }
           return
         }
-        generated ||= !!text.trim()
+        const { text, finish } = response
+        call.reply = finish === 'max-tokens' ? 'truncated' : replyKind(__test, text, KIND === 'compose')
         yield { type: 'text-delta', text }
-        yield { type: 'finish', reason: { kind: 'stop' } }
+        yield { type: 'finish', reason: { kind: finish } }
       },
     },
   }
@@ -257,7 +263,7 @@ async function runOnce(item, serial) {
       }
       if (event === 'error') failed = true
     },
-    locale: 'zh-CN',
+    locale: item.language === 'en' ? 'en' : 'zh-CN',
     forced: '',
     signal: new AbortController().signal,
     route: { provider: 'deepseek', model: MODEL },
@@ -269,12 +275,17 @@ async function runOnce(item, serial) {
 const rows = []
 for (const item of cases) {
   for (let serial = 0; serial < RUNS; serial += 1) {
+    const calls = []
     let result
-    try { result = await runOnce(item, serial) }
-    catch { result = { status: 'failed', text: null, maxTokens: null } }
+    try { result = await runOnce(item, serial, calls) }
+    catch (error) {
+      const cancelled = error.name === 'AbortError' || calls.at(-1)?.reply === 'cancelled'
+      result = { status: cancelled ? 'cancelled' : 'failed', text: null, maxTokens: null }
+    }
     const failed = result.status === 'failed'
     rows.push({
-      id: item.id, trial: serial, status: result.status,
+      id: item.id, trial: serial, calls, status: result.status,
+      language: item.language, goal: item.goal, pair: item.pair, axis: item.axis,
       ...(failed ? { error: 'generation' } : {}),
       transcript: __test.transcriptOf(item.events),
       path: item.path,
@@ -282,7 +293,7 @@ for (const item of cases) {
       draft: item.draft,
       expected: item.expectedTail ?? '',
       text: result.text,
-      flags: failed ? ['请求失败'] : flagsFor(item, result.text),
+      flags: failed ? ['请求失败'] : incomplete.includes(result.status) ? [result.status] : flagsFor(item, result.text),
       agree: result.text === null || !item.expectedTail ? null : Number(overlap(item.expectedTail, result.text).toFixed(2)),
       maxTokens: result.maxTokens,
     })
