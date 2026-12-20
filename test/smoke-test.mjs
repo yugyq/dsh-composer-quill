@@ -6579,7 +6579,14 @@ group('host: attachments')
     const yaml = workflow('test.yml')
     assert.equal(/cache:\s*npm/.test(yaml), true)
     assert.equal(/dev\/harness\/package-lock\.json/.test(yaml), true)
-    assert.equal(/uses:\s*actions\/cache@v\d/.test(yaml), true)
+    assert.match(yaml, /uses:\s*actions\/cache@[a-f0-9]{40}\s+# v6\./)
+    for (const file of ['test.yml', 'publish.yml']) {
+      const actions = [...workflow(file).matchAll(/uses:\s*actions\/(checkout|setup-node|setup-python)@(.+)/g)]
+      assert.deepEqual(actions.map(m => m[1]).sort(), file === 'test.yml'
+        ? ['checkout', 'checkout', 'setup-node', 'setup-node', 'setup-python']
+        : ['checkout', 'setup-node'])
+      for (const [, , ref] of actions) assert.match(ref, /^[a-f0-9]{40} # v7\./)
+    }
     assert.equal(/~\/\.cache\/ms-playwright/.test(yaml), true)
   })
 
