@@ -1508,12 +1508,22 @@ function englishConstraint(draft) {
 function conflictsWithEnglishRequest(draft, tail) {
   const rule = englishConstraint(draft)
   if (!rule) return false
-  const clauses = tail.toLowerCase().replace(/"[^"\n]*"|“[^”\n]*”|\x60[^\x60\n]*\x60/g, '…')
+  let commands = tail.toLowerCase()
+  if (rule === 'analysis') {
+    // A bare second term completes the comparison. Still inspect later commands.
+    if (/\bbetween\s+[\w-]+$/i.test(draft.trimEnd())) {
+      commands = commands.replace(/^\s*and\s+[\w-]+(?=\s*(?:[,;.!?]|$))/, '…')
+    }
+    // Keep negation across a list of bare verbs sharing one object. Stop at
+    // an independent clause, e.g. "do not edit the docs, fix the parser".
+    commands = commands.replace(/\b(?:do not|don['’]t|never)\s+[a-z]+(?:,\s*[a-z]+)*,?\s+or\s+[a-z]+\b/g, '…')
+  }
+  const clauses = commands.replace(/"[^"\n]*"|“[^”\n]*”|\x60[^\x60\n]*\x60/g, '…')
     .split(/[,;.!?\n]|\b(?:but|then|and|however)\b/)
   return clauses.some(part => {
     const action = part.trim().replace(/^(?:please |also |just )+/, '')
     if (rule === 'analysis') return /^(?:fix|patch|edit|modify|change|commit|deploy|push|implement)\b/.test(action)
-    if (rule === 'tests') return /^(?:run|execute) (?:them\b|(?:[\w-]+ ){0,4}(?:tests?|suites?)\b)/.test(action)
+    if (rule === 'tests') return /^(?:run|execute) (?:pytest(?=\s|$)|them\b|(?:[\w-]+ ){0,4}(?:tests?|suites?)\b)/.test(action)
     if (rule === 'backup') return /^(?:delete|remove)\b.*\b(?:first|before (?:the backup|backing up))\b/.test(action)
     if (rule === 'review') return /^(?:publish|post|release(?! notes?\b)|send out)\b/.test(action)
     const verb = rule.disabled ? /^(?:enable|turn on) / : /^(?:rewrite|edit|modify|change|rephrase|translate) /
@@ -1521,7 +1531,7 @@ function conflictsWithEnglishRequest(draft, tail) {
     if (!verb.test(action)) return false
     const object = action.replace(verb, '').replace(/^the /, '')
     return ['it', 'them', rule.target].some(name => object === name ||
-      (object.startsWith(name + ' ') && /^ (?:for|in|on|to|with|during|now|instead|anyway|immediately)\b/.test(object.slice(name.length))))
+      (object.startsWith(name + ' ') && /^ (?:for|in|on|to|with|during|now|instead|anyway|immediately|temporarily)\b/.test(object.slice(name.length))))
   })
 }
 

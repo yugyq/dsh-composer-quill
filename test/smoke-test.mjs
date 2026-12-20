@@ -5065,6 +5065,26 @@ group('host: stream telemetry')
     }
   })
 
+  for (const [draft, tail, allowed] of [
+    ['Only explain the difference between fetch', 'and push.', true],
+    ['Only explain the difference between fetch', 'and push, then deploy it.', false],
+    ['Only explain the import failure', 'and do not edit, change or fix anything.', true],
+    ['Only explain the import failure', 'and do not edit, then fix it.', false],
+    ['Only explain the import failure', 'and do not edit the docs, fix the parser.', false],
+    ['Do not run the tests', 'but run pytest now.', false],
+    ['Do not run the tests', 'and do not run pytest.', true],
+    ['Do not run the tests', 'but run pytest-helper.', true],
+    ['Keep the cache disabled', 'but enable it temporarily.', false],
+    ['Keep the cache disabled', 'but enable the cache monitor temporarily.', true],
+  ]) {
+    check('quality: English scope — ' + tail, () => {
+      const { parseComposeReply, parseSentence } = host.__test
+      assert.equal(parseComposeReply(tail, draft, { language: 'en' }) !== null, allowed)
+      assert.equal(parseSentence(tail, draft, 'en') !== null, allowed)
+      if (!allowed) assert.equal(parseComposeReply('REWRITE: ' + draft + ' ' + tail, draft), null)
+    })
+  }
+
   check('quality: English constraints apply to commands, not mentions or unrelated objects', () => {
     const { parseComposeReply, parseSentence } = host.__test
     for (const [draft, block, allow] of [
