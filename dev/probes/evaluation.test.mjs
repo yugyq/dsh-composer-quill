@@ -278,9 +278,14 @@ test('abstention v1 contains 24 paired controls and host-compatible reference ta
   assert.equal(cases.length, 48)
   assert.equal(new Set(cases.map(x => JSON.stringify([x.draft,x.events]))).size, 48)
   for (const language of ['zh','en']) for (const axis of ['slot','scope','context']) {
-    const pairs = Object.groupBy(cases.filter(x => x.language === language && x.axis === axis), x => x.pair)
-    assert.equal(Object.keys(pairs).length, 4)
-    for (const pair of Object.values(pairs)) {
+    const pairs = new Map()
+    for (const item of cases) {
+      if (item.language !== language || item.axis !== axis) continue
+      if (!pairs.has(item.pair)) pairs.set(item.pair, [])
+      pairs.get(item.pair).push(item)
+    }
+    assert.equal(pairs.size, 4)
+    for (const pair of pairs.values()) {
       assert.equal(pair.length, 2)
       const stop = pair.find(x => x.goal === 'stop')
       const fill = pair.find(x => x.goal === 'complete')

@@ -199,5 +199,6 @@ try {
     process.exitCode = 1
   } else if (!args.includes('--json')) console.log((cases.length + extension.length) + ' deterministic synthetic replays passed')
 } finally {
-  rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  // The host writes trace lines asynchronously. Clean up after pending I/O drains.
+  process.once('exit', () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
 }
