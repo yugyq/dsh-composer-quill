@@ -245,7 +245,7 @@ test('compose separates explicit abstention, legacy markers, fallback and incomp
   }
   assert.equal(pair.unavailable,1)
   assert.deepEqual(g.rows[2].calls,rows[2].calls)
-  simulate(()=>({ok:true,json:()=>({choices:[{message:{content:'SKIP：'}}]})}))
+  simulate(()=>({ok:true,json:()=>({choices:[{message:{content:': SKIP：'}}]})}))
   run('ab-prompt',['--online','--scenario=zh-tail','--runs=1'])
   const prompts = read('dev/ab-prompt-last.json')
   assert.ok(prompts.length && prompts.every(x=>x.reply==='abstained' && x.empty))

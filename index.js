@@ -219,6 +219,20 @@ const SENTENCE_RULES = [
   'Output only the continuation as plain text. Output nothing at all when nothing is worth adding.',
 ].join('\n')
 
+// Only join known word fragments. A bare pair of Latin words is ambiguous
+// (e.g. "log" + "in the folder"), and explicit whitespace wins.
+const englishUnits = new Set(Intl.supportedValuesOf('unit'))
+function continuesEnglishWord(draft, tail) {
+  const left = /(?:^|\s)([a-z]+)$/i.exec(draft)?.[1].toLowerCase()
+  if (!left) return false
+  if (left === 'upper' || left === 'lower') {
+    return /^case(?:[.!?,;:]|$|\s+(?:letters?|characters?|text|words?)\b)/.test(tail)
+  }
+  if (!/^(?:centi|milli|micro|nano|kilo|mega|giga|tera|peta)$/.test(left)) return false
+  const right = /^([a-z]+)\b/.exec(tail)?.[1]
+  return !!right && englishUnits.has(left + right.replace(/s$/, ''))
+}
+
 /** Append a sentence to a draft, joining scripts the way a person would. */
 function joinSentence(draft, sentence) {
   const base = draft.replace(/\s+$/, '')
@@ -228,7 +242,7 @@ function joinSentence(draft, sentence) {
   // Language of the appended sentence, not of the base: a Chinese base plus an
   // English sentence used to produce a stray full-width stop.
   const cjk = /[\u3000-\u9fff\uff00-\uffef]/.test(tail)
-  const joiner = cjk ? '' : ' '
+  const joiner = cjk || continuesEnglishWord(draft, tail) ? '' : ' '
   const ending = /(?:[。！？.!?，,；;：:]|[。！？.!?][”’」』])$/.test(tail) ? '' : (cjk ? '。' : '.')
   return `${base}${joiner}${tail}${ending}`
 }
@@ -1390,6 +1404,10 @@ function replyBody(raw, field) {
 }
 
 function controlOf(text) {
+  // Flash sometimes prefixes the explicit skip marker with a stray colon.
+  // Do not strip punctuation from ordinary prose or promote it to a rewrite.
+  const prefixed = /^[:：]\s*(?:skip|noop)\s*[:：]\s*/i.exec(text)
+  if (prefixed) return { kind: 'skip', rest: text.slice(prefixed[0].length).trim() }
   const match = /^([a-z]{4,12})\s*[:：]\s*/i.exec(text)
   if (!match) return null
   const word = match[1].toUpperCase()

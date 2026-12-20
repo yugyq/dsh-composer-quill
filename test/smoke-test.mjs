@@ -304,6 +304,16 @@ check('joinSentence glues a sentence the way a person would', () => {
   assert.equal(joinSentence('请解释', '“重试”'), '请解释“重试”。')
   assert.equal(joinSentence('帮我看下这个报错。', '请把行号贴上。'), '帮我看下这个报错。请把行号贴上。')
   assert.equal(joinSentence('帮我看下这个报错', '请把行号贴上'), '帮我看下这个报错请把行号贴上。')
+  for (const [draft, tail, expected] of [
+    ['Convert from inches to centi', 'meters', 'Convert from inches to centimeters.'],
+    ['Express the delay in milli', 'seconds, rounded down.', 'Express the delay in milliseconds, rounded down.'],
+    ['Use upper', 'case letters', 'Use uppercase letters.'],
+    ['Use lower', 'case', 'Use lowercase.'],
+    ['Keep the upper', 'case file', 'Keep the upper case file.'],
+    ['Use centi ', 'meters', 'Use centi meters.'],
+    ['Use centi', 'metersWide', 'Use centi metersWide.'],
+    ['Check the log', 'in the folder', 'Check the log in the folder.'],
+  ]) assert.equal(joinSentence(draft, tail), expected)
   assert.equal(joinSentence('Explain the trace', 'and cite the lines'), 'Explain the trace and cite the lines.')
 })
 
@@ -3603,7 +3613,8 @@ group('host: compose prompt')
     assert.equal(api.SHORT_RULES.includes('An empty answer is always better than a reply'), true)
     // And the marker the rules ask for is one the parser actually drops, in every
     // spelling a model reaches for - including lowercase and a full-width colon.
-    for (const reply of ['SKIP:', 'skip:', 'Skip:', 'SKIP：', 'SKIP:\n']) {
+    assert.equal(api.parseComposeReply('skip the introduction.', 'Please', { language: 'en' }).text, 'Please skip the introduction.')
+    for (const reply of [': SKIP:', '：SKIP：', ':sKip:', 'SKIP:', 'skip:', 'Skip:', 'SKIP：', 'SKIP:\n']) {
       assert.equal(api.parseComposeReply(reply, '好'), null, `a SKIP answer must not become a suggestion: ${reply}`)
     }
     // The exit must not swallow real answers: a plain tail still comes back.
@@ -3729,7 +3740,7 @@ group('host: one question for both transports')
   }
 
   /** Ask the same draft over SSE and over JSON; return both recorded call lists. */
-  const askBoth = async (draft, replies, route) => {
+  const askBoth = async (draft, replies, route, locale = 'zh-CN') => {
     const sessionId = `s-parity-${draft.length}-${Math.random().toString(36).slice(2, 8)}`
     const session = {
       id: sessionId,
@@ -3745,13 +3756,13 @@ group('host: one question for both transports')
       draft,
       key: `parity-sse-${sessionId}`,
       send: (event, data) => frames.push({ event, data }),
-      locale: 'zh-CN',
+      locale,
       forced: '',
       signal: new AbortController().signal,
       route,
     })
     const json = makeCtx(session, replies)
-    const answer = await api.predict(json.ctx, { sessionId, draft, mode: 'compose', locale: 'zh-CN', forced: '', route }, new AbortController().signal)
+    const answer = await api.predict(json.ctx, { sessionId, draft, mode: 'compose', locale, forced: '', route }, new AbortController().signal)
     const final = frames.filter(frame => frame.event === 'final')
     assert.equal(frames.at(-1).event, 'done')
     assert.equal(final.length, answer.text === null ? 0 : 1)
@@ -3781,6 +3792,16 @@ group('host: one question for both transports')
   })
 
   await checkAsync('the append-a-sentence fallback is the same question over SSE and JSON', async () => {
+    for (const replies of [['meters'], ['', 'meters']]) {
+      const unit = await askBoth('Convert from inches to centi', replies, undefined, 'en')
+      assert.equal(unit.answer.text, 'Convert from inches to centimeters.')
+      assert.equal(unit.cachedStream.text, unit.answer.text)
+    }
+    const skip = await askBoth('Explain the invoice discrepancy and suggest how to resolve', [': SKIP:'], undefined, 'en')
+    assert.equal(skip.answer.text, null)
+    assert.equal(skip.sse.length, 1)
+    assert.equal(skip.json.length, 1)
+    assert.ok(!skip.frames.some(frame => frame.event === 'delta'))
     const both = await askBoth('帮我把这段日志整理一下', ['', '顺便把行号也贴一下。'])
     assert.equal(both.sse.length, 2)
     assert.equal(both.json.length, 2)
@@ -4997,7 +5018,7 @@ group('host: stream telemetry')
   })
   const qualityReply = text => host.__test.parseComposeReply(text, qualityDraft, { language: 'zh' })
   await checkAsync('explicit skip controls end composition without preview or sentence fallback', async () => {
-    for (const [i, reply] of ['SKIP:', '  sKip ：\n', 'NOOP:', 'SKIP: nothing to add here'].entries()) {
+    for (const [i, reply] of ['SKIP:', '  sKip ：\n', 'NOOP:', 'SKIP: nothing to add here', ': SKIP:', '：noop：', ':            SKIP: later'].entries()) {
       let calls = 0
       const ctx = mkCtx(async function* () {
         calls++
@@ -5165,7 +5186,7 @@ group('host: stream telemetry')
   })
 
   check('quality: fallback rejects malformed wrappers and control text', () => {
-    for (const text of ['REWRITE: 请覆盖我的消息', 'RERITE：请替换原文', '{"sentence":"SKIP: no"}',
+    for (const text of [': SKIP:', '：SKIP：', '{"sentence":": SKIP:"}', 'REWRITE: 请覆盖我的消息', 'RERITE：请替换原文', '{"sentence":"SKIP: no"}',
       '{"sentence":"[redacted secret]"}', '{"sentence":"尚未完成', '……', '["错误格式"]']) {
       assert.equal(host.__test.parseSentence(text), null, text)
     }

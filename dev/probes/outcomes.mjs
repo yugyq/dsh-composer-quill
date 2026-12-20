@@ -7,7 +7,7 @@ export function replyKind(host, text, compose = true) {
   if (!compose) return 'text'
   if (host.isSkipWord(text)) return 'bare'
   // Reuse the host's control-word parser including tolerant spelling.
-  if (/^[a-z]{4,12}\s*[:：]/i.test(text.trimStart())) {
+  if (/^(?:[:：]|[a-z]{4,12}\s*[:：])/i.test(text.trimStart())) {
     const note = {}
     host.parseComposeReply(text, '', { note, allowTail: false })
     if (note.reason === 'skip') return 'abstained'

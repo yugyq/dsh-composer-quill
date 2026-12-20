@@ -66,6 +66,8 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
       if (mode !== null) return emit(delta)
       head += delta
       const lead = head.trimStart()
+      // A colon and whitespace may arrive long before the skip marker.
+      if (/^[:：]\s*(?:[a-z]{1,4}\s*)?$/i.test(lead)) return
       if (marker.test(lead) || (lead.length >= 12 && !/^[a-z]{4,12}\s*$/i.test(lead))) decide()
     }
   }
