@@ -20,6 +20,36 @@
       ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'composer-quill: dictionaries')
 
       const config = createConfigStore()
+      const slot = 'conversation.input.placeholder'
+      const placeholder = { mount: null }
+      let serial = 0
+      try {
+        ctx.slots.inject(slot, () => {
+          const active = new Set()
+          placeholder.mount = (sessionId, text, id, ref) => {
+            const dispose = ctx.slots.register({
+              name: slot, id: 'composer-quill-next-' + (++serial), order: -5000, locale: NS,
+              // This is a chain slot: false is a match. Only null yields to DSH.
+              select: props => props.sessionId === sessionId ? true : null,
+              inject: () => ({}),
+            }, () => h('span', {
+              ref, 'data-composer-quill': 'text', 'data-suggestion-id': id,
+              style: { pointerEvents: 'none' },
+            }, text))
+            const remove = () => {
+              if (active.delete(remove)) dispose()
+            }
+            active.add(remove)
+            return remove
+          }
+          return () => {
+            placeholder.mount = null
+            for (const remove of active) remove()
+          }
+        })
+      } catch {
+        // Older hosts expose the dock but not the placeholder slot.
+      }
 
       ctx.slots.inject('conversation.input.dock', () => {
         let active = true
@@ -50,7 +80,7 @@
             id: 'composer-quill',
             order,
             locale: NS,
-            inject: () => ({ config, attachments: attachmentPort(ctx) }),
+            inject: () => ({ config, attachments: attachmentPort(ctx), placeholder }),
           }, GhostDockEntry)
           // Host registration is synchronous, but its callbacks can re-enter
           // synchronously. If cleanup ran while register() was on the stack,

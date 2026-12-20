@@ -31,7 +31,9 @@
     const LAYER_Z_INDEX = 65
 
 
-    function createGhostLayer(owner = '') {
+    /** @param {{ mount: null | ((session: string, text: string, id: string, ref: (node: HTMLElement | null) => void) => () => void) }} [placeholder] */
+    function createGhostLayer(owner = '', placeholder = undefined) {
+      let native = null
       // The Session this layer belongs to. A dock that has been unmounted keeps a
       // reference to its layer for one more effect run, and mount() used to adopt
       // whatever composer was on screen at that moment: the old session's tail then
@@ -361,6 +363,11 @@
       }
 
       const clear = () => {
+        if (native !== null) {
+          const previous = native
+          native = null
+          previous.remove()
+        }
         if (liveLayer === token) liveLayer = null
         if (host !== null) {
           liveHosts.delete(host)
@@ -487,6 +494,21 @@
         if (liveLayer !== null && liveLayer !== token) {
           clear()
           return
+        }
+        if (native !== null) {
+          if (anchor === 'box' && native.text === text && native.id === id) return
+          clear()
+        }
+        if (anchor === 'box' && ownSession && placeholder?.mount) {
+          if (host !== null) clear()
+          try {
+            const element = { current: /** @type {HTMLElement | null} */ (null) }
+            const remove = placeholder.mount(ownSession, text, id, node => { element.current = node })
+            native = { text, id, element, remove }
+            return
+          } catch {
+            // Keep the compatible box renderer if a host rejects this registration.
+          }
         }
         if (host === null) {
           if (!mount()) return
@@ -615,7 +637,7 @@
 
       return {
         render,
-        suggestionElement: () => textEl,
+        suggestionElement: () => native?.element.current ?? textEl,
         clear,
         sweep,
         sweepOwn,

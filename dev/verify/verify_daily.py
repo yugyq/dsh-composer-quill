@@ -226,6 +226,67 @@ def verify_spacing(browser):
     record("S113 英文接缝保留用户的空白和缩进", all(a == b for a, b in cases), repr(cases))
 
 
+def verify_next_placeholder(browser):
+    for mode in ("native", "escape", "disable", "legacy-placeholder"):
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.goto(URL + "?" + mode + "=1")
+        page.wait_for_function("window.__harnessReady === true")
+        editor = page.locator('[data-composer-input]').first
+        editor.focus()
+        page.wait_for_selector('[data-composer-quill="text"]')
+        hint = page.locator('[data-composer-placeholder]')
+        layer = page.locator('[data-composer-quill="layer"]')
+        if mode == "legacy-placeholder":
+            record("S67c 旧宿主回退", layer.count() == 1 and not hint.is_visible(), "旧图层可用")
+            page.close()
+            continue
+        start = hint.inner_text()
+        ok = (editor.inner_text() == "" and hint.is_visible() and layer.count() == 0
+              and start == "看一下" and page.evaluate("__harness.hasHint('s-harness') && !__harness.hasHint('other')"))
+        if mode == "native":
+            # DSH narrow layout keeps the closed navigation dialog offscreen.
+            page.evaluate("""() => {
+                const drawer = document.createElement('div')
+                drawer.id = 'closed-drawer'
+                drawer.setAttribute('role', 'dialog')
+                drawer.style.cssText = 'position:fixed;left:-280px;top:0;width:280px;height:100vh;visibility:hidden'
+                document.body.appendChild(drawer)
+                window.dispatchEvent(new Event('resize'))
+            }""")
+            page.wait_for_timeout(180)
+            ok = ok and hint.inner_text() == start
+            page.evaluate("""() => {
+                document.querySelector('#closed-drawer').style.cssText += ';left:0;visibility:visible'
+                window.dispatchEvent(new Event('resize'))
+            }""")
+            page.wait_for_timeout(180)
+            ok = ok and hint.text_content() == "随便说点什么…"
+            page.evaluate("""() => {
+                const drawer = document.querySelector('#closed-drawer')
+                drawer.style.cssText += ';left:-280px;visibility:hidden'
+                drawer.dispatchEvent(new TransitionEvent('transitionend', {bubbles:true, propertyName:'transform'}))
+            }""")
+            page.wait_for_timeout(180)
+            ok = ok and hint.inner_text() == start
+            editor.press("ArrowRight")
+            page.wait_for_timeout(180)
+            picked = hint.inner_text()
+            ok = ok and picked != start and editor.inner_text() == ""
+            editor.press("Tab")
+            page.wait_for_timeout(200)
+            ok = ok and editor.inner_text() == picked
+        elif mode == "escape":
+            editor.press("Escape")
+        else:
+            page.evaluate("__harness.disableQuill()")
+        page.wait_for_timeout(220)
+        clean = (hint.text_content() == "随便说点什么…" and layer.count() == 0
+                 and not page.evaluate("__harness.hasHint('s-harness')"))
+        record("S67b 原生下一条消息 " + mode, ok and clean, f"原生={ok} 恢复={clean}")
+        page.close()
+
+
 def verify_ime_dispatch(browser):
     for case in ("queued", "foreign-end", "late-input"):
         page = browser.new_page()
@@ -2812,15 +2873,17 @@ def main() -> int:
         h("setSession('s-foreign')")
         h("typeLive('')")
         page.wait_for_timeout(2600)
-        s94_visible = h("layerCount()")
+        s94_hint = page.locator('[data-composer-placeholder] [data-composer-quill="text"]:visible')
+        s94_before = s94_hint.all_inner_texts()
         s94_focus = h("foreignInput('搜索')")
         s94_press = h("pressForeign({key: 'Escape'})")
         page.wait_for_timeout(200)
-        s94_layers = h("layerCount()")
+        s94_after = s94_hint.all_inner_texts()
         record(
             "S94 搜索框里按 Esc 交给宿主，灰字不动",
-            s94_focus is True and s94_press.get("prevented") is False and s94_visible >= 1 and s94_layers >= 1,
-            f"焦点={s94_focus} 被拦截={s94_press.get('prevented')} 灰字 {s94_visible}->{s94_layers}",
+            s94_focus is True and s94_press.get("prevented") is False
+            and len(s94_before) == 1 and bool(s94_before[0]) and s94_after == s94_before,
+            f"焦点={s94_focus} 被拦截={s94_press.get('prevented')} 灰字 {s94_before}->{s94_after}",
         )
 
         # ---- S96 灰字在宿主菜单/弹窗下面、在输入框与浮动面板上面
@@ -3003,6 +3066,7 @@ def main() -> int:
 
         verify_prediction_backoff(browser)
         verify_editor_snapshots(browser, errors)
+        verify_next_placeholder(browser)
         verify_ime_dispatch(browser)
         verify_peer_dock(browser)
         verify_copy_and_model_fallback(browser)
@@ -3022,7 +3086,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 121
+EXPECTED_SCENARIOS = 125
 
 
 if __name__ == "__main__":

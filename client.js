@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'composer-quill'
     const BUILD = '0.35.10'
-    const CLIENT_REVISION = '28c6943fe78f'
+    const CLIENT_REVISION = '17e6c8bd51dc'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -2657,7 +2657,9 @@ const COVERED_DEBOUNCE_MS = 1200
     const LAYER_Z_INDEX = 65
 
 
-    function createGhostLayer(owner = '') {
+    /** @param {{ mount: null | ((session: string, text: string, id: string, ref: (node: HTMLElement | null) => void) => () => void) }} [placeholder] */
+    function createGhostLayer(owner = '', placeholder = undefined) {
+      let native = null
       // The Session this layer belongs to. A dock that has been unmounted keeps a
       // reference to its layer for one more effect run, and mount() used to adopt
       // whatever composer was on screen at that moment: the old session's tail then
@@ -2987,6 +2989,11 @@ const COVERED_DEBOUNCE_MS = 1200
       }
 
       const clear = () => {
+        if (native !== null) {
+          const previous = native
+          native = null
+          previous.remove()
+        }
         if (liveLayer === token) liveLayer = null
         if (host !== null) {
           liveHosts.delete(host)
@@ -3113,6 +3120,21 @@ const COVERED_DEBOUNCE_MS = 1200
         if (liveLayer !== null && liveLayer !== token) {
           clear()
           return
+        }
+        if (native !== null) {
+          if (anchor === 'box' && native.text === text && native.id === id) return
+          clear()
+        }
+        if (anchor === 'box' && ownSession && placeholder?.mount) {
+          if (host !== null) clear()
+          try {
+            const element = { current: /** @type {HTMLElement | null} */ (null) }
+            const remove = placeholder.mount(ownSession, text, id, node => { element.current = node })
+            native = { text, id, element, remove }
+            return
+          } catch {
+            // Keep the compatible box renderer if a host rejects this registration.
+          }
         }
         if (host === null) {
           if (!mount()) return
@@ -3241,7 +3263,7 @@ const COVERED_DEBOUNCE_MS = 1200
 
       return {
         render,
-        suggestionElement: () => textEl,
+        suggestionElement: () => native?.element.current ?? textEl,
         clear,
         sweep,
         sweepOwn,
@@ -3644,6 +3666,7 @@ const COVERED_DEBOUNCE_MS = 1200
         ghostLayer.clear()
         return undefined
       }
+    const dialogSelector = '[aria-modal="true"], [role="dialog"], [role="alertdialog"]'
     const overlayBlocking = () => {
       // Dialogs (modals at 1000) now stack above the ghost on their own, but the
       // ghost is still cleared: a dialog with a translucent mask would otherwise
@@ -3654,12 +3677,15 @@ const COVERED_DEBOUNCE_MS = 1200
       // contains the composer itself (some hosts nest it) must not count.
       const editor = editorEl()
       const dialogs = typeof document.querySelectorAll === 'function'
-  ? document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')
-  : []
+        ? document.querySelectorAll(dialogSelector)
+        : []
       for (const node of dialogs) {
         if (editor !== null && node.contains(editor)) continue
         const rect = node.getBoundingClientRect()
-        if (rect.width > 0 && rect.height > 0) return true
+        // A collapsed DSH navigation drawer still has a nonzero rectangle.
+        if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
+            rect.left >= window.innerWidth || rect.top >= window.innerHeight) continue
+        if (window.getComputedStyle(node).visibility === 'visible') return true
       }
       return false
     }
@@ -3753,6 +3779,12 @@ const COVERED_DEBOUNCE_MS = 1200
           paint()
         })
       }
+      // A resize may open a drawer for one frame before it slides offscreen.
+      // Its transition can finish without another resize or focus change.
+      const onDialogTransition = event => {
+        if (event.target?.matches?.(dialogSelector)) schedulePaint()
+      }
+      document.addEventListener('transitionend', onDialogTransition, true)
       document.addEventListener('focusin', schedulePaint, true)
       document.addEventListener('focusout', schedulePaint, true)
       // Streamed text changes the proposal without changing visibility: without
@@ -3781,6 +3813,7 @@ const COVERED_DEBOUNCE_MS = 1200
         window.removeEventListener('resize', schedulePaint)
         window.removeEventListener('scroll', schedulePaint, true)
         document.removeEventListener('selectionchange', schedulePaint)
+        document.removeEventListener('transitionend', onDialogTransition, true)
         document.removeEventListener('focusin', schedulePaint, true)
         document.removeEventListener('focusout', schedulePaint, true)
         if (frame !== null) window.cancelAnimationFrame(frame)
@@ -4615,7 +4648,7 @@ const COVERED_DEBOUNCE_MS = 1200
       const scope = configScope(settings)
       latest.current = { scope, sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
       const layer = React.useRef(null)
-      if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '')
+      if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '', props.placeholder)
       const ghostLayer = layer.current
       const dockRef = React.useRef(null)
       const suggestionRef = React.useRef(null)
@@ -6025,6 +6058,36 @@ const COVERED_DEBOUNCE_MS = 1200
       ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'composer-quill: dictionaries')
 
       const config = createConfigStore()
+      const slot = 'conversation.input.placeholder'
+      const placeholder = { mount: null }
+      let serial = 0
+      try {
+        ctx.slots.inject(slot, () => {
+          const active = new Set()
+          placeholder.mount = (sessionId, text, id, ref) => {
+            const dispose = ctx.slots.register({
+              name: slot, id: 'composer-quill-next-' + (++serial), order: -5000, locale: NS,
+              // This is a chain slot: false is a match. Only null yields to DSH.
+              select: props => props.sessionId === sessionId ? true : null,
+              inject: () => ({}),
+            }, () => h('span', {
+              ref, 'data-composer-quill': 'text', 'data-suggestion-id': id,
+              style: { pointerEvents: 'none' },
+            }, text))
+            const remove = () => {
+              if (active.delete(remove)) dispose()
+            }
+            active.add(remove)
+            return remove
+          }
+          return () => {
+            placeholder.mount = null
+            for (const remove of active) remove()
+          }
+        })
+      } catch {
+        // Older hosts expose the dock but not the placeholder slot.
+      }
 
       ctx.slots.inject('conversation.input.dock', () => {
         let active = true
@@ -6055,7 +6118,7 @@ const COVERED_DEBOUNCE_MS = 1200
             id: 'composer-quill',
             order,
             locale: NS,
-            inject: () => ({ config, attachments: attachmentPort(ctx) }),
+            inject: () => ({ config, attachments: attachmentPort(ctx), placeholder }),
           }, GhostDockEntry)
           // Host registration is synchronous, but its callbacks can re-enter
           // synchronously. If cleanup ran while register() was on the stack,

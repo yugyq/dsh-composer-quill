@@ -92,7 +92,7 @@
       const scope = configScope(settings)
       latest.current = { scope, sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
       const layer = React.useRef(null)
-      if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '')
+      if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '', props.placeholder)
       const ghostLayer = layer.current
       const dockRef = React.useRef(null)
       const suggestionRef = React.useRef(null)

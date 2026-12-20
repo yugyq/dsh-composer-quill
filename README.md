@@ -60,7 +60,7 @@ Open **Settings → Quill** and choose when suggestions should appear:
 | --- | --- |
 | Grey-text completion | Adds the suggestion at the end of your draft. |
 | Whole-draft rewrite | Replaces the draft with the revised version; review it first. |
-| Next message | Writes the predicted message into an empty draft. Use `←` and `→` when several predictions are offered. |
+| Next message | Previews the prediction in the empty composer’s own placeholder. It enters the draft only when accepted. Older hosts without this slot use an overlay. Use `←` and `→` when several predictions are offered. |
 | History completion | If your draft starts like a message you sent in this session, adds the rest of that message. |
 
 For English drafts, Quill checks some explicit limits such as “only explain”, “do not run the tests” and “keep the cache disabled”. Suggestions may appear later while Quill checks the full reply. Review the wording before accepting, especially when an instruction contains several clauses.

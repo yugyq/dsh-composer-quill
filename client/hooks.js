@@ -386,6 +386,7 @@
         ghostLayer.clear()
         return undefined
       }
+    const dialogSelector = '[aria-modal="true"], [role="dialog"], [role="alertdialog"]'
     const overlayBlocking = () => {
       // Dialogs (modals at 1000) now stack above the ghost on their own, but the
       // ghost is still cleared: a dialog with a translucent mask would otherwise
@@ -396,12 +397,15 @@
       // contains the composer itself (some hosts nest it) must not count.
       const editor = editorEl()
       const dialogs = typeof document.querySelectorAll === 'function'
-  ? document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')
-  : []
+        ? document.querySelectorAll(dialogSelector)
+        : []
       for (const node of dialogs) {
         if (editor !== null && node.contains(editor)) continue
         const rect = node.getBoundingClientRect()
-        if (rect.width > 0 && rect.height > 0) return true
+        // A collapsed DSH navigation drawer still has a nonzero rectangle.
+        if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
+            rect.left >= window.innerWidth || rect.top >= window.innerHeight) continue
+        if (window.getComputedStyle(node).visibility === 'visible') return true
       }
       return false
     }
@@ -495,6 +499,12 @@
           paint()
         })
       }
+      // A resize may open a drawer for one frame before it slides offscreen.
+      // Its transition can finish without another resize or focus change.
+      const onDialogTransition = event => {
+        if (event.target?.matches?.(dialogSelector)) schedulePaint()
+      }
+      document.addEventListener('transitionend', onDialogTransition, true)
       document.addEventListener('focusin', schedulePaint, true)
       document.addEventListener('focusout', schedulePaint, true)
       // Streamed text changes the proposal without changing visibility: without
@@ -523,6 +533,7 @@
         window.removeEventListener('resize', schedulePaint)
         window.removeEventListener('scroll', schedulePaint, true)
         document.removeEventListener('selectionchange', schedulePaint)
+        document.removeEventListener('transitionend', onDialogTransition, true)
         document.removeEventListener('focusin', schedulePaint, true)
         document.removeEventListener('focusout', schedulePaint, true)
         if (frame !== null) window.cancelAnimationFrame(frame)

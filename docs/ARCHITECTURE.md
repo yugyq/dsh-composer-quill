@@ -29,11 +29,12 @@
 **浏览器侧（`client.js`，由 `__ModuleLoader__` 注入）**
 
 - `conversation.input.dock` —— 常驻状态行
+- `conversation.input.placeholder` —— 空框的下一条消息预测（可选）
 - `settings.section` —— 设置页里独立的一节（`id: composer-quill`，`order: 30`，导航名走 `nav` 文案）
 - `settings.section.icon` —— 那一行的图标（id 必须与分节 id 一致，否则不渲染）
 - `composerEditor()` 在每次采纳或撤销时定位当前面板，统一读取草稿、追加、替换与恢复。
 - `createGhostStore()` —— 建议状态机
-- `createGhostLayer()` —— 建议层，嵌在输入框内，随宿主裁切
+- `createGhostLayer()` —— 协调空框原生占位提示与光标后浮层，两者互斥
 - `localStorage` —— 建议持久化与设置（含三个可录制的按键和「忽略次数」）
 
 补写的 prompt 只有一份（`composePrompt()` / `buildShortDraftPrompt()` / `sentencePrompt()`），与传输方式无关；`composePlan()` 一处决定用哪份提示词、多少输出预算、多大的上下文窗口、尾巴最短几个字。SSE 与 JSON 两条路径都读它，所以同一个草稿在两条路上是同一个问题、同一份预算。
@@ -52,6 +53,8 @@
              └─ dock 渲染「按 Tab 采纳：… · 第 1/N 条」，灰字画在空输入框内
 ```
 
+- 空框预测在可用时注册到 `conversation.input.placeholder`，按当前会话匹配，其他会话返回 `null` 让出插槽。DSH 0.3.0-rc.4 实测返回 `false` 仍会匹配。切换候选、输入、采纳、关闭和卸载时释放旧注册，让宿主自行恢复默认文案。预测只作展示，采纳仍走原有输入动作。
+- 未提供插槽或拒绝注册时回退到原有空框浮层。有文字时的光标后补写和历史补齐仍使用浮层。窄窗口收起的导航抽屉可能仍有尺寸，判断遮挡需检查可见性和视口交集，过渡结束后再检查。
 - 会话尚无 transcript 时宿主直接返回 `{candidates:[], reason:'empty-thread'}`，不发模型请求。
 - 宿主 409（会话未在本 Host 加载）时，客户端进入**指数退避**（0.7s→15s，首次失败后最多重试 6 次）。退避到期若草稿仍为空会重发。耗尽后同一输入不再自动请求，可手动请求、编辑或切换会话恢复。
 

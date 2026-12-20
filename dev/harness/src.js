@@ -313,6 +313,8 @@ async function main() {
   await import('../../client.js')
 
   const mod = captured.factory((name) => (name === 'react' ? React : undefined))
+  const placeholderSlot = 'conversation.input.placeholder'
+  const nativePlaceholder = !new URLSearchParams(location.search).has('legacy-placeholder')
   const registered = []
   const hostDockEntries = [
     { options: { name: 'conversation.input.dock', id: 'goal', order: 10, priority: 0 } },
@@ -344,6 +346,7 @@ async function main() {
     },
     slots: {
       inject: (name, factory) => {
+        if (name === placeholderSlot && !nativePlaceholder) throw Error('Unsupported slot')
         const cleanup = factory()
         if (typeof cleanup === 'function') {
           const cleanups = injectionCleanups.get(name) ?? []
@@ -424,6 +427,20 @@ async function main() {
   }
 
   let currentSession = 's-harness'
+  // DSH chain slots skip a null match, but accept false as a matched value.
+  const placeholder = document.querySelector('[data-composer-placeholder]')
+  const originalHint = placeholder.textContent
+  const hintRoot = nativePlaceholder ? createRoot(placeholder) : null
+  function matchHint(sessionId) {
+    return registered.find(({ options }) => options.name === placeholderSlot &&
+      options.select({ sessionId }) != null)
+  }
+  function paintHint() {
+    if (!hintRoot) return
+    const entry = matchHint(currentSession)
+    hintRoot.render(entry ? React.createElement(entry.component, {sessionId: currentSession}) : originalHint)
+  }
+  if (nativePlaceholder) ctx.slots.subscribe(placeholderSlot, paintHint)
 
 
   function unmountDock() {
@@ -480,6 +497,7 @@ async function main() {
 
   function render(draft, sessionId = 's-harness') {
     currentSession = sessionId
+    paintHint()
     window.__harnessLastProps = { draft, sessionId, running: dockRunning }
     root.render(React.createElement(dockEntry.component, {
       session: { sessionId, running: dockRunning, blank: false },
@@ -963,6 +981,7 @@ async function main() {
     rec,
     calls,
     draft: () => editor.textContent ?? '',
+    hasHint: (id) => !!matchHint(id),
     store: () => (face && face.ghost ? face.ghost.getSnapshot() : null),
     suppress: () => (face && face.ghost && face.ghost.suppressState ? face.ghost.suppressState() : null),
     setSession(id) {
