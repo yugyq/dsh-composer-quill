@@ -63,7 +63,8 @@
       }
       const previous = React.useRef(null)
       const timer = React.useRef(null)
-      const composing = React.useRef(false)
+      const composing = React.useRef(null)
+      const imeActive = isComposing(composing, sessionId)
       const beaconSent = React.useRef(false)
       const lastRequested = React.useRef(null)
       // The draft an accept produced, waiting for the undo chip to close before it is
@@ -252,7 +253,7 @@
       // Typing drives the compose request (debounced on the settled draft).
       useTypingRequest({
         draft, enabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
-        ghost, hydrateStored, report, request, composing, composeEnabled, scope, stopTimer, refs: { lastRequested },
+        ghost, hydrateStored, report, request, composing, imeActive, composeEnabled, scope, stopTimer, refs: { lastRequested },
       })
 
       /**
@@ -329,11 +330,11 @@
       // The candidates belong to the Session that asked for them: after a switch the
       // store still holds the previous one's, and an empty composer makes every other
       // condition true (issue #10).
-      const nextActive = nextVisible({
+      const nextActive = !imeActive && nextVisible({
         nextEnabled, running, draftEmpty, kind: state.kind, sessionId,
         storeSessionId: state.sessionId, current, alreadyInEditor, editorText: liveText,
       })
-      const composeActive = composeVisible({
+      const composeActive = !imeActive && composeVisible({
         composeEnabled,
         running,
         kind: state.kind,
@@ -347,7 +348,7 @@
       })
       // Model proposal first; while it is missing, the user's own history fills
       // the gap instantly (no request, no debounce).
-      const historyMatch = enabled && !running && !nextActive && !composeActive
+      const historyMatch = enabled && !imeActive && !running && !nextActive && !composeActive
         && history.sessionId === sessionId
         && dockBooking.current.dismissed !== draft && dockBooking.current.dismissed !== draftBase
         ? /** @type {{ tail: string } | null} */ (bestHistoryMatch(history.items, draftBase))
@@ -372,6 +373,8 @@
 
       const accept = React.useCallback((via) => {
         const live = latest.current
+        // A click can arrive before React removes the previous suggestion.
+        if (isComposing(composing, live.sessionId)) return false
         // Accept inserts what the editor shows, trimmed at the moment of the keypress.
         // A keystroke reaches the editor one frame before React sees it, so trimming
         // against the draft this render was handed would put the character the user
@@ -538,15 +541,15 @@
         sessionId,
       }
 
-      useGhostPaint({ visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId, reportShown })
+      useGhostPaint({ visible, composing, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId, reportShown })
 
       useComposerKeys({
         visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef,
-        composing, latest, lastRequested, request, sendDock, report,
+        composing, bumpEditorText, latest, lastRequested, request, sendDock, report,
         keys: settings.keys ?? DEFAULT_KEYS,
       })
 
-      // Keep the row's height steady while its content changes.
+      // Only long next-message predictions need more than one row.
       const statusText = nextActive ? current : (composeActive || historyActive) ? proposal : ''
       const suggestionId = nextActive || composeActive ? ghost.suggestionId() : ''
       React.useEffect(() => { reportShown() }, [reportShown, suggestionId, statusText])
@@ -601,7 +604,7 @@
         pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyRequest !== expiredEmptyRequest,
         undo: !running && undoOffer !== null, suggestion: statusText,
       })
-      useDockAlignment(dockRef, sessionId, enabled)
+      useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText)
       if (!enabled) return null
       const position = nextActive && items.length > 1
         ? t('hint.position').replace('{index}', String(state.index + 1)).replace('{total}', String(items.length))
@@ -647,6 +650,8 @@
             justifyContent: 'flex-start',
             padding: '0 var(--quill-dock-right, 12px) 0 var(--quill-dock-left, 12px)',
             minHeight: '32px',
+            // The host can shrink dock rows inside its vertical composer stack.
+            ...(kind === 'suggestion' && nextActive && { flexShrink: 0, boxSizing: 'border-box', paddingBlock: '4px' }),
           },
         }, h('span', {
           'aria-hidden': true,
@@ -655,7 +660,7 @@
             position: 'absolute', top: 0, zIndex: 1, display: 'none', pointerEvents: 'none',
             boxSizing: 'border-box', border: '1px solid transparent',
           },
-        }), renderStatusChip({ kind, t, hintKey, idleHint, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: acceptRef.current, onUndo: () => undo(), onRetry: () => retry() })),
+        }), renderStatusChip({ kind, t, hintKey, idleHint, nextActive, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: acceptRef.current, onUndo: () => undo(), onRetry: () => retry() })),
         h('style', null, dockFrameStyles),
         h('span', {
           role: 'status',

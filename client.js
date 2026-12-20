@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'composer-quill'
     const BUILD = '0.35.10'
-    const CLIENT_REVISION = '17e6c8bd51dc'
+    const CLIENT_REVISION = '38f628f2f53f'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -2648,8 +2648,8 @@ const COVERED_DEBOUNCE_MS = 1200
      *
      * 0.33.7 used 2147483000, which is above all of them: a fixed body-level layer
      * with a top-of-document z-index covered the permission menu and the session
-     * stats popover whenever they opened over the composer. `overlayBlocking()`
-     * only clears dialogs, and it runs when the ghost paints, not when a menu
+     * stats popover whenever they opened over the composer. `blockingDialog()`
+     * only checks dialogs, and it runs when the ghost paints, not when a menu
      * opens — so no repaint can be relied on to get out of the way. The number
      * itself was the bug: lowering it lets the host's own overlays cover the
      * ghost, whatever their opening order.
@@ -3327,7 +3327,14 @@ const COVERED_DEBOUNCE_MS = 1200
       return offset
     }
 
-    function useDockAlignment(dockRef, sessionId, enabled) {
+    // An editor can disappear without compositionend. Never inherit its IME
+    // lock in a replacement field, even before the layout observer runs.
+    function isComposing(owner, sessionId) {
+      const editor = owner.current
+      return editor !== null && editor.isConnected && editor === composerForDock(sessionId)
+    }
+
+    function useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText) {
       React.useLayoutEffect(() => {
         const row = dockRef.current
         if (row === null || typeof ResizeObserver !== 'function') return undefined
@@ -3342,6 +3349,10 @@ const COVERED_DEBOUNCE_MS = 1200
         }
         const update = () => {
           const own = composerForDock(sessionId)
+          if (composing.current !== null && composing.current !== own) {
+            composing.current = null
+            bumpEditorText()
+          }
           if (own !== editor) {
             if (editor !== null) resize.unobserve(editor)
             if (parent !== null) resize.unobserve(parent)
@@ -3402,12 +3413,12 @@ const COVERED_DEBOUNCE_MS = 1200
           window.removeEventListener('resize', update)
           window.removeEventListener('focusin', update)
         }
-      }, [dockRef, sessionId, enabled])
+      }, [dockRef, sessionId, enabled, composing, bumpEditorText])
     }
 
     /** Composer-dock entry. */
       /**
-       * The one-line status row: a suggestion, progress or an outcome.
+       * The status row: a suggestion, progress or an outcome.
        * Pure, so the dock render stays a layout description.
        */
       function renderStatusChip(input) {
@@ -3462,31 +3473,42 @@ const COVERED_DEBOUNCE_MS = 1200
           }, action))
         }
         if (kind === 'suggestion') {
-          const action = hintFor(hintKey)
+          // A next message is bounded by the host. Keep its full text visible
+          // even when the native placeholder clamps it to two lines. Let the
+          // controls move below the text together, without measuring the DOM.
+          const next = input.nextActive
+          const label = hintFor(hintKey)
+          const action = h('span', {
+            'data-composer-quill': 'proposal-action',
+            style: next ? { ...actionStyle, maxWidth: '100%' } : actionStyle,
+          }, label)
           return h('button', {
             type: 'button',
             'data-composer-quill': 'dock-suggestion',
             'data-suggestion-id': input.suggestionId,
             ref: input.suggestionRef,
-            title: labelLine(t, action, statusText),
+            title: labelLine(t, label, statusText),
             onClick: (event) => input.onAccept(event.detail > 0 ? 'pointer' : 'button'),
             style: {
               ...buttonStyle,
               ...headerStyle,
+              ...(next && { flexWrap: 'wrap', rowGap: '2px', whiteSpace: 'normal' }),
               color: 'var(--dsw-alias-label-primary, #202739)',
             },
           },
             h('span', {
               'data-composer-quill': 'proposal-preview',
-              style: { ...previewStyle, fontWeight: 550 },
+              style: next
+                ? { flex: '1 0 max-content', minWidth: 0, maxWidth: '100%', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontWeight: 550 }
+                : { ...previewStyle, fontWeight: 550 },
             }, statusText),
-            position ? h('span', {
-              style: { minWidth: 0, maxWidth: '35%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary, #586376)', fontSize: '11px', fontVariantNumeric: 'tabular-nums' },
-            }, position) : null,
-            h('span', {
-              'data-composer-quill': 'proposal-action',
-              style: actionStyle,
-            }, action))
+            next ? h('span', {
+              style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '0 8px', marginInlineStart: 'auto', maxWidth: '100%' },
+            },
+              position ? h('span', {
+                style: { color: 'var(--dsw-alias-label-secondary, #586376)', fontSize: '11px', fontVariantNumeric: 'tabular-nums' },
+              }, position) : null,
+              action) : action)
         }
         return null
       }
@@ -3638,7 +3660,7 @@ const COVERED_DEBOUNCE_MS = 1200
      * resizes, caret moves, and dialogs that cover it.
      */
     function useGhostPaint(input) {
-      const { visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId, reportShown } = input
+      const { visible, composing, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId, reportShown } = input
     // Paint the inline ghost while something is visible.
     // Painting belongs to one Session: a switch must not leave the previous ghost on
     // screen while the new composer is being filled in.
@@ -3666,36 +3688,38 @@ const COVERED_DEBOUNCE_MS = 1200
         ghostLayer.clear()
         return undefined
       }
-    const dialogSelector = '[aria-modal="true"], [role="dialog"], [role="alertdialog"]'
-    const overlayBlocking = () => {
-      // Dialogs (modals at 1000) now stack above the ghost on their own, but the
-      // ghost is still cleared: a dialog with a translucent mask would otherwise
-      // leave the suggestion half-visible inside it. Menus, popovers and tooltips
-      // are deliberately NOT in this list — they open and close around a draft
-      // whose suggestion should survive, and the layer's z-index already puts
-      // them above it (see LAYER_Z_INDEX in ghost-layer.js). A dialog that
-      // contains the composer itself (some hosts nest it) must not count.
-      const editor = editorEl()
-      const dialogs = typeof document.querySelectorAll === 'function'
-        ? document.querySelectorAll(dialogSelector)
-        : []
-      for (const node of dialogs) {
-        if (editor !== null && node.contains(editor)) continue
-        const rect = node.getBoundingClientRect()
-        // A collapsed DSH navigation drawer still has a nonzero rectangle.
-        if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
-            rect.left >= window.innerWidth || rect.top >= window.innerHeight) continue
-        if (window.getComputedStyle(node).visibility === 'visible') return true
+      const dialogSelector = '[aria-modal="true"], [role="dialog"], [role="alertdialog"]'
+      const blockingDialog = () => {
+        // Dialogs (modals at 1000) now stack above the ghost on their own, but the
+        // ghost is still cleared: a dialog with a translucent mask would otherwise
+        // leave the suggestion half-visible inside it. Menus, popovers and tooltips
+        // are deliberately NOT in this list — they open and close around a draft
+        // whose suggestion should survive, and the layer's z-index already puts
+        // them above it (see LAYER_Z_INDEX in ghost-layer.js). A dialog that
+        // contains the composer itself (some hosts nest it) must not count.
+        const editor = editorEl()
+        const dialogs = typeof document.querySelectorAll === 'function'
+          ? document.querySelectorAll(dialogSelector)
+          : []
+        for (const node of dialogs) {
+          if (editor !== null && node.contains(editor)) continue
+          const rect = node.getBoundingClientRect()
+          // A collapsed DSH navigation drawer still has a nonzero rectangle.
+          if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
+              rect.left >= window.innerWidth || rect.top >= window.innerHeight) continue
+          if (window.getComputedStyle(node).visibility === 'visible') return node
+        }
+        return null
       }
-      return false
-    }
       // Not a hook: this lives in an effect closure, where hooks are illegal.
       let skippedFor = null
       // Which composer this dock last bound to. The host rebuilds the pane on a
       // Session switch, so the node can be replaced under us; the observer below
       // repaints only when the answer to "where do I paint" really changed.
       const paint = () => {
-        if (overlayBlocking()) {
+        const dialog = blockingDialog()
+        watchDialog(dialog)
+        if (dialog || isComposing(composing, sessionId)) {
           ghostLayer.clear()
           return
         }
@@ -3764,12 +3788,8 @@ const COVERED_DEBOUNCE_MS = 1200
           })
         }
       }
-      // A keystroke has to reach the screen in the same task that changes the row,
-      // or the row and the ghost disagree for a frame about which tail they describe.
-      paintData.paintNow = paint
-      paint()
-      // Focus transfers can fire both focus events and selectionchange together.
-      // Share one cancellable frame. Input still paints synchronously above.
+      // Coalesce focus, selection and dialog changes into one cancellable frame.
+      // Input still paints synchronously via paintNow.
       let frame = null
       const schedulePaint = () => {
         if (frame !== null) return
@@ -3779,6 +3799,31 @@ const COVERED_DEBOUNCE_MS = 1200
           paint()
         })
       }
+      // Removing a portal or hiding it without a transition need not move
+      // focus. Watch only the blocking dialog's path, never the chat subtree.
+      let watchedDialog = null
+      let dialogChanges = null
+      const watchDialog = (node) => {
+        if (node === watchedDialog) return
+        dialogChanges?.disconnect()
+        dialogChanges = null
+        watchedDialog = node
+        if (!node || typeof MutationObserver !== 'function') return
+        dialogChanges = new MutationObserver(records => {
+          // Ignore unrelated siblings, including the ghost layer itself.
+          const moved = records.some(record => Array.from(record.removedNodes).some(removed => removed.contains(node)))
+          if (moved) watchDialog(null)
+          if (moved || records.some(record => record.type === 'attributes')) schedulePaint()
+        })
+        for (let part = node; part; part = part.parentElement) {
+          dialogChanges.observe(part, {
+            childList: part !== node,
+            attributeFilter: ['hidden', 'open', 'class', 'style', 'role', 'aria-modal', 'aria-hidden', 'data-state'],
+          })
+        }
+      }
+      paintData.paintNow = paint
+      paint()
       // A resize may open a drawer for one frame before it slides offscreen.
       // Its transition can finish without another resize or focus change.
       const onDialogTransition = event => {
@@ -3808,6 +3853,7 @@ const COVERED_DEBOUNCE_MS = 1200
       document.addEventListener('selectionchange', schedulePaint)
       return () => {
         unsubscribe()
+        dialogChanges?.disconnect()
         mutations?.disconnect()
         resize?.disconnect()
         window.removeEventListener('resize', schedulePaint)
@@ -3831,7 +3877,7 @@ const COVERED_DEBOUNCE_MS = 1200
      * arrows cycle, Ctrl+Shift+Space asks by hand. IME composition suppresses all of it.
      */
     function useComposerKeys(input) {
-      const { visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef, composing, latest, lastRequested, request, sendDock, report } = input
+      const { visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef, composing, bumpEditorText, latest, lastRequested, request, sendDock, report } = input
       const keys = input.keys ?? DEFAULT_KEYS
       const acceptKey = keys.accept ?? DEFAULT_KEYS.accept
       const dismissKey = keys.dismiss ?? DEFAULT_KEYS.dismiss
@@ -3867,18 +3913,21 @@ const COVERED_DEBOUNCE_MS = 1200
       const onEdit = (event) => {
         // Only the composer's own IME session may suppress Tab: a composition
         // anywhere else on the page must not disarm this plugin.
-        if (!inOwnEditor(event.target)) return
         // A dock mounted mid-composition can miss compositionstart.
-        if (event.type === 'compositionstart' || event.isComposing === true) {
-          composing.current = true
-          ghostLayer.clear()
-        }
+        if (event.type !== 'compositionstart' && event.isComposing !== true) return
+        const editor = composerForDock(latest.current.sessionId)
+        if (!editor?.contains(event.target) || composing.current === editor) return
+        composing.current = editor
+        ghostLayer.clear()
+        bumpEditorText()
       }
       const onCompositionEnd = (event) => {
-        if (inOwnEditor(event.target)) composing.current = false
+        if (!composing.current?.contains(event.target)) return
+        composing.current = null
+        bumpEditorText()
       }
       const onKeyDown = (event) => {
-        if (event.defaultPrevented || composing.current || event.isComposing || event.keyCode === 229) return
+        if (event.defaultPrevented || isComposing(composing, latest.current.sessionId) || event.isComposing || event.keyCode === 229) return
         // The dismiss chord works wherever the focus is (issue #11): it only closes this
         // dock's layer, so it cannot disturb another pane or swallow that pane's keys.
         // It does yield to someone else's field or dialog (issue #19) — the user is
@@ -3896,11 +3945,13 @@ const COVERED_DEBOUNCE_MS = 1200
           if (!live.enabled || live.sessionId === null) return
           event.preventDefault()
           event.stopPropagation()
-          const ask = manualAsk(live.draft)
+          // A rebuilt editor may already have a draft the host has not reported.
+          const editor = composerForDock(live.sessionId)
+          const ask = manualAsk(editor ? domDraft(editor) : live.draft)
           if (ask.mode === 'compose') {
             // Claim this draft: leaving it null lets the 3000 ms safety net
             // cancel and restart the request we just started.
-            lastRequested.current = requestSignature(live.draft, live.attachmentKey)
+            lastRequested.current = requestSignature(ask.draft, live.attachmentKey)
           }
           // force: the ask overrides dedupe and a stored answer; explicit: it also
           // overrides the Esc dismissal for this exact draft.
@@ -4196,8 +4247,8 @@ const COVERED_DEBOUNCE_MS = 1200
           timer.current = null
           claim.current = { key: '', until: 0 }
           // The IME may have started after scheduling, with the same DOM text.
-          if (composing.current) return
           const live = latest.current
+          if (isComposing(composing, live.sessionId)) return
           if (live.sessionId !== scheduled.sessionId || live.scope !== scheduled.scope ||
               live.attachmentKey !== scheduled.attachmentKey || (!explicit && live.manual)) return
           // The host can report a new draft one render behind its editor.
@@ -4307,7 +4358,7 @@ const COVERED_DEBOUNCE_MS = 1200
           const interval = window.setInterval(() => {
             const live = latest.current
             if (!live.composeEnabled || live.running || live.sessionId === null || live.manual) return
-            if (composing.current) return
+            if (isComposing(composing, live.sessionId)) return
             // This dock's own composer, never "the focused one": the safety net used
             // to pick up another pane's unsent draft and ask about it as this
             // Session's draft.
@@ -4410,7 +4461,7 @@ const COVERED_DEBOUNCE_MS = 1200
     function useTypingRequest(passed) {
       const {
         draft, composeEnabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
-        ghost, hydrateStored, report, request, composing, scope, stopTimer, refs,
+        ghost, hydrateStored, report, request, composing, imeActive, scope, stopTimer, refs,
       } = passed
       const { lastRequested } = refs
       // The draft alone is not the question: the same sentence with a picture
@@ -4433,7 +4484,9 @@ const COVERED_DEBOUNCE_MS = 1200
       const askedKey = signatureAttachmentKey(lastRequested.current)
       const sameAttachments = askedKey === (attachmentKey ?? '')
         React.useEffect(() => {
-          cadence.current = composeEnabled && !running && !composing.current && settings.mode !== 'manual'
+          // Preedit text is neither a settled draft nor a rejection of a suggestion.
+          if (imeActive || isComposing(composing, sessionId)) return
+          cadence.current = composeEnabled && !running && settings.mode !== 'manual'
             ? typingCadence(cadence.current, { draft, sessionId, attachmentKey, debounceMs: settings.debounceMs, at: Date.now() })
             : null
           if (draft.trim() !== '') sendDock({ type: 'typed' })
@@ -4478,7 +4531,6 @@ const COVERED_DEBOUNCE_MS = 1200
             if (draft === dockBooking.current.switched) return
             sendDock({ type: 'switch-settled' })
           }
-          if (composing.current) return
           // A response for an older draft is already useless: drop it now instead
           // of letting it land after the new request starts.
           // Cancelling is only right when the reply can no longer apply. A draft that
@@ -4527,7 +4579,7 @@ const COVERED_DEBOUNCE_MS = 1200
           const adaptive = pause != null && requestDelay('compose', draft, settings.debounceMs) < pause ? pause : null
           request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : adaptive)
           // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [draft, attachmentKey, composeEnabled, sessionId, running, settings.mode, scope])
+        }, [draft, attachmentKey, composeEnabled, sessionId, running, settings.mode, scope, imeActive])
     }
 
     /** One diagnostic line at mount: which props arrived, and whether the Session exists. */
@@ -4619,7 +4671,8 @@ const COVERED_DEBOUNCE_MS = 1200
       }
       const previous = React.useRef(null)
       const timer = React.useRef(null)
-      const composing = React.useRef(false)
+      const composing = React.useRef(null)
+      const imeActive = isComposing(composing, sessionId)
       const beaconSent = React.useRef(false)
       const lastRequested = React.useRef(null)
       // The draft an accept produced, waiting for the undo chip to close before it is
@@ -4808,7 +4861,7 @@ const COVERED_DEBOUNCE_MS = 1200
       // Typing drives the compose request (debounced on the settled draft).
       useTypingRequest({
         draft, enabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
-        ghost, hydrateStored, report, request, composing, composeEnabled, scope, stopTimer, refs: { lastRequested },
+        ghost, hydrateStored, report, request, composing, imeActive, composeEnabled, scope, stopTimer, refs: { lastRequested },
       })
 
       /**
@@ -4885,11 +4938,11 @@ const COVERED_DEBOUNCE_MS = 1200
       // The candidates belong to the Session that asked for them: after a switch the
       // store still holds the previous one's, and an empty composer makes every other
       // condition true (issue #10).
-      const nextActive = nextVisible({
+      const nextActive = !imeActive && nextVisible({
         nextEnabled, running, draftEmpty, kind: state.kind, sessionId,
         storeSessionId: state.sessionId, current, alreadyInEditor, editorText: liveText,
       })
-      const composeActive = composeVisible({
+      const composeActive = !imeActive && composeVisible({
         composeEnabled,
         running,
         kind: state.kind,
@@ -4903,7 +4956,7 @@ const COVERED_DEBOUNCE_MS = 1200
       })
       // Model proposal first; while it is missing, the user's own history fills
       // the gap instantly (no request, no debounce).
-      const historyMatch = enabled && !running && !nextActive && !composeActive
+      const historyMatch = enabled && !imeActive && !running && !nextActive && !composeActive
         && history.sessionId === sessionId
         && dockBooking.current.dismissed !== draft && dockBooking.current.dismissed !== draftBase
         ? /** @type {{ tail: string } | null} */ (bestHistoryMatch(history.items, draftBase))
@@ -4928,6 +4981,8 @@ const COVERED_DEBOUNCE_MS = 1200
 
       const accept = React.useCallback((via) => {
         const live = latest.current
+        // A click can arrive before React removes the previous suggestion.
+        if (isComposing(composing, live.sessionId)) return false
         // Accept inserts what the editor shows, trimmed at the moment of the keypress.
         // A keystroke reaches the editor one frame before React sees it, so trimming
         // against the draft this render was handed would put the character the user
@@ -5094,15 +5149,15 @@ const COVERED_DEBOUNCE_MS = 1200
         sessionId,
       }
 
-      useGhostPaint({ visible, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId, reportShown })
+      useGhostPaint({ visible, composing, ghost, ghostLayer, paintData, dockBooking, sendDock, report, sessionId, reportShown })
 
       useComposerKeys({
         visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef,
-        composing, latest, lastRequested, request, sendDock, report,
+        composing, bumpEditorText, latest, lastRequested, request, sendDock, report,
         keys: settings.keys ?? DEFAULT_KEYS,
       })
 
-      // Keep the row's height steady while its content changes.
+      // Only long next-message predictions need more than one row.
       const statusText = nextActive ? current : (composeActive || historyActive) ? proposal : ''
       const suggestionId = nextActive || composeActive ? ghost.suggestionId() : ''
       React.useEffect(() => { reportShown() }, [reportShown, suggestionId, statusText])
@@ -5157,7 +5212,7 @@ const COVERED_DEBOUNCE_MS = 1200
         pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyRequest !== expiredEmptyRequest,
         undo: !running && undoOffer !== null, suggestion: statusText,
       })
-      useDockAlignment(dockRef, sessionId, enabled)
+      useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText)
       if (!enabled) return null
       const position = nextActive && items.length > 1
         ? t('hint.position').replace('{index}', String(state.index + 1)).replace('{total}', String(items.length))
@@ -5203,6 +5258,8 @@ const COVERED_DEBOUNCE_MS = 1200
             justifyContent: 'flex-start',
             padding: '0 var(--quill-dock-right, 12px) 0 var(--quill-dock-left, 12px)',
             minHeight: '32px',
+            // The host can shrink dock rows inside its vertical composer stack.
+            ...(kind === 'suggestion' && nextActive && { flexShrink: 0, boxSizing: 'border-box', paddingBlock: '4px' }),
           },
         }, h('span', {
           'aria-hidden': true,
@@ -5211,7 +5268,7 @@ const COVERED_DEBOUNCE_MS = 1200
             position: 'absolute', top: 0, zIndex: 1, display: 'none', pointerEvents: 'none',
             boxSizing: 'border-box', border: '1px solid transparent',
           },
-        }), renderStatusChip({ kind, t, hintKey, idleHint, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: acceptRef.current, onUndo: () => undo(), onRetry: () => retry() })),
+        }), renderStatusChip({ kind, t, hintKey, idleHint, nextActive, statusText, suggestionId, suggestionRef, failureText, position, chipStyle, acceptKey: activeKeys.accept, onAccept: acceptRef.current, onUndo: () => undo(), onRetry: () => retry() })),
         h('style', null, dockFrameStyles),
         h('span', {
           role: 'status',

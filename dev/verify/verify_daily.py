@@ -226,6 +226,126 @@ def verify_spacing(browser):
     record("S113 英文接缝保留用户的空白和缩进", all(a == b for a, b in cases), repr(cases))
 
 
+def verify_long_next(browser):
+    cases = [
+        ("Tab", "请把这几项问题按优先级重新整理，分别列出影响范围、可复现的操作步骤、相关文件和验证方法，最后再汇总哪些地方需要我做决定，并说明每个方案的成本和风险。请提供后续排查的参考依据。先不要修改任何文件。"),
+        ("click", "Review " + "abc123" * 17 + " without editing files."),
+    ]
+    for method, text in cases:
+        page = browser.new_page(viewport={"width": 540, "height": 760})
+        page.set_default_timeout(5000)
+        page.goto(URL)
+        page.wait_for_selector('[data-composer-quill="proposal-preview"]')
+        # DSH's composer stack can shrink a flex item below the height of its text.
+        page.add_style_tag(content="""
+            #shell { display:flex; flex-direction:column; height:90px; gap:8px }
+            #dock { display:contents }
+            .card { flex-shrink:0 }
+        """)
+        page.evaluate("""text => {
+            const original = window.fetch
+            window.fetch = async (url, init) => {
+                if (JSON.parse(init.body).mode !== 'next') return original(url, init)
+                return {ok:true, status:200, json:async () => ({kind:'next', id:'long', candidates:['短句', text]})}
+            }
+            __harness.clearSuggestions()
+            __harness.setSession('s-harness')
+        }""", text)
+        editor = page.locator('[data-composer-input]').first
+        preview = page.locator('[data-composer-quill="proposal-preview"]')
+        page.wait_for_function("__harness.store()?.items?.[0] === '短句'")
+        editor.focus()
+        short_height = preview.bounding_box()["height"]
+        editor.press("ArrowRight")
+        page.wait_for_function("text => document.querySelector('[data-composer-quill=proposal-preview]')?.textContent === text", arg=text)
+        visible = []
+        for width in (540, 1280, 360):
+            page.set_viewport_size({"width": width, "height": 760})
+            page.wait_for_function("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+            visible.append(preview.evaluate("""el => {
+                const line = document.createRange()
+                line.selectNodeContents(el)
+                const box = el.getBoundingClientRect()
+                const button = el.closest('button')
+                const frame = document.querySelector('[data-composer-quill=dock-frame]').getBoundingClientRect()
+                const card = document.querySelector('[data-composer-card]').getBoundingClientRect()
+                return box.top >= frame.top && button.getBoundingClientRect().bottom <= card.top + 1
+                    && box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight
+                    && Array.from(line.getClientRects()).every(r => r.left >= box.left - 1 && r.right <= box.right + 1
+                        && r.top >= box.top - 1 && r.bottom <= box.bottom + 1)
+                    && button.textContent.includes('2/2')
+                    && [...button.querySelectorAll('span')].every(s => s.scrollWidth <= s.clientWidth + 1)
+            }"""))
+        ok = editor.inner_text() == "" and all(visible)
+        editor.press("ArrowLeft")
+        page.wait_for_function("__harness.store()?.index === 0")
+        ok = ok and preview.bounding_box()["height"] == short_height and preview.inner_text() == "短句"
+        editor.press("ArrowRight")
+        if method == "Tab":
+            editor.press("Tab")
+        else:
+            page.locator('[data-composer-quill="proposal-action"]').click()
+        undo = page.locator('[data-composer-quill="undo-action"]')
+        undo.wait_for()
+        ok = ok and editor.inner_text() == text
+        undo.click()
+        page.wait_for_function("__harness.draft() === ''")
+        record("S67d 长预测全文与采纳一致 " + method, ok, f"540/1280/360px={visible}")
+        page.close()
+
+
+def verify_dialog_close(browser):
+    for mode in ("native", "legacy-placeholder", "compose"):
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.goto(URL + "?" + mode + "=1")
+        page.wait_for_function("window.__harnessReady === true")
+        editor = page.locator('[data-composer-input]').first
+        editor.focus()
+        text = page.locator('[data-composer-quill="text"]')
+        text.wait_for()
+        if mode == "compose":
+            page.evaluate("__harness.type('请检查构建失败的具体原因')")
+            page.wait_for_function("""() => __harness.store()?.phase === 'ready' &&
+                document.querySelector('[data-composer-quill=text]')?.textContent === '，找出报错的那几行。'""")
+        # Let all outstanding focus, streaming and resize work settle before opening.
+        page.wait_for_timeout(300)
+        before = text.inner_text()
+        draft = editor.inner_text()
+        count = "__harness.calls.filter(c => ['next','compose'].includes(c.mode)).length"
+        calls = page.evaluate(count)
+        page.evaluate("""() => {
+            const dialog = document.createElement('div')
+            dialog.setAttribute('role', 'dialog')
+            dialog.style.cssText = 'position:fixed;inset:0;z-index:9999'
+            const first = dialog.cloneNode()
+            first.id = 'first-dialog'
+            document.body.append(first)
+            const portal = document.createElement('div')
+            portal.id = 'test-portal'
+            portal.append(dialog)
+            document.body.append(portal)
+            window.dispatchEvent(new Event('resize'))
+        }""")
+        text.wait_for(state="hidden")
+        page.evaluate("document.getElementById('first-dialog').remove()")
+        page.wait_for_timeout(220)
+        blocked = not text.is_visible()
+        # No transitionend, window resize or change of focus on close.
+        page.evaluate("""mode => {
+            const portal = document.getElementById('test-portal')
+            if (mode === 'native') portal.firstElementChild.remove()
+            else if (mode === 'legacy-placeholder') portal.remove()
+            else portal.style.visibility = 'hidden'
+        }""", mode)
+        page.wait_for_timeout(450)
+        restored = text.is_visible() and text.inner_text() == before
+        same = editor.inner_text() == draft and page.evaluate(count) == calls
+        record("S27b 弹窗无动画关闭 " + mode, blocked and restored and same,
+               f"仍遮挡={blocked} 原建议恢复={restored} 草稿和请求数不变={same}")
+        page.close()
+
+
 def verify_next_placeholder(browser):
     for mode in ("native", "escape", "disable", "legacy-placeholder"):
         page = browser.new_page()
@@ -323,6 +443,52 @@ def verify_ime_dispatch(browser):
         resumed = page.evaluate("__harness.calls.filter(c => c.mode === 'compose').length") - count
         record("S7b 组字保护 " + case, count == 0 and resumed == 1,
                f"组字期间请求={count} 提交后请求={resumed}")
+        page.close()
+
+
+def verify_ime_ownership(browser):
+    for case in ("click", "repaint", "auto", "manual"):
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.goto(URL)
+        editor = page.locator('[data-composer-input]').first
+        editor.focus()
+        action = page.locator('[data-composer-quill="proposal-action"]')
+        action.wait_for()
+        if case in ("click", "repaint"):
+            # First click in the same JS task, before React can remove the old button.
+            editor.evaluate("""(el, click) => {
+                const action = document.querySelector('[data-composer-quill=proposal-action]')
+                el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))
+                if (click) action.click()
+                document.dispatchEvent(new Event('selectionchange'))
+                window.dispatchEvent(new Event('resize'))
+            }""", case == "click")
+            page.wait_for_timeout(200)
+            quiet = (editor.inner_text() == "" and not action.is_visible()
+                     and not page.evaluate("__harness.hasHint('s-harness')")
+                     and not page.evaluate("__harness.calls.some(c => c.event === 'adopted')"))
+            editor.evaluate("el => el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}))")
+            page.wait_for_timeout(250)
+            resumed = action.is_visible() and page.evaluate("__harness.hasHint('s-harness')")
+            record("S7c 组字时暂停预览与采纳 " + case, quiet and resumed, f"暂停={quiet} 恢复={resumed}")
+        else:
+            # Chromium does not deliver compositionend when this node is removed.
+            cdp = page.context.new_cdp_session(page)
+            cdp.send("Input.imeSetComposition", {"text":"a", "selectionStart":1, "selectionEnd":1})
+            editor.evaluate("""el => {
+                const fresh = el.cloneNode(false)
+                el.replaceWith(fresh)
+                fresh.focus()
+            }""")
+            text = "检查新的输入框是否正常工作"
+            editor.fill(text)
+            if case == "manual":
+                editor.press("Control+Shift+Space")
+            page.wait_for_timeout(900 if case == "manual" else 4200)
+            drafts = page.evaluate("__harness.calls.filter(c => c.mode === 'compose').map(c => c.draft)")
+            record("S7d 组字中替换编辑器 " + case, drafts == [text], f"补写草稿={drafts}")
+            cdp.detach()
         page.close()
 
 
@@ -3067,7 +3233,10 @@ def main() -> int:
         verify_prediction_backoff(browser)
         verify_editor_snapshots(browser, errors)
         verify_next_placeholder(browser)
+        verify_dialog_close(browser)
+        verify_long_next(browser)
         verify_ime_dispatch(browser)
+        verify_ime_ownership(browser)
         verify_peer_dock(browser)
         verify_copy_and_model_fallback(browser)
         verify_stability(browser)
@@ -3086,7 +3255,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 125
+EXPECTED_SCENARIOS = 134
 
 
 if __name__ == "__main__":

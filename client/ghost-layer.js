@@ -22,8 +22,8 @@
      *
      * 0.33.7 used 2147483000, which is above all of them: a fixed body-level layer
      * with a top-of-document z-index covered the permission menu and the session
-     * stats popover whenever they opened over the composer. `overlayBlocking()`
-     * only clears dialogs, and it runs when the ghost paints, not when a menu
+     * stats popover whenever they opened over the composer. `blockingDialog()`
+     * only checks dialogs, and it runs when the ghost paints, not when a menu
      * opens — so no repaint can be relied on to get out of the way. The number
      * itself was the bug: lowering it lets the host's own overlays cover the
      * ghost, whatever their opening order.

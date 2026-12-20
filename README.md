@@ -60,7 +60,7 @@ Open **Settings → Quill** and choose when suggestions should appear:
 | --- | --- |
 | Grey-text completion | Adds the suggestion at the end of your draft. |
 | Whole-draft rewrite | Replaces the draft with the revised version; review it first. |
-| Next message | Previews the prediction in the empty composer’s own placeholder. It enters the draft only when accepted. Older hosts without this slot use an overlay. Use `←` and `→` when several predictions are offered. |
+| Next message | Previews the prediction in the empty composer’s own placeholder. If the prediction is long, the bar above the composer wraps to show the full message before you accept it. It enters the draft only when accepted. Older hosts without this slot use an overlay. Use `←` and `→` when several predictions are offered. |
 | History completion | If your draft starts like a message you sent in this session, adds the rest of that message. |
 
 For English drafts, Quill checks some explicit limits such as “only explain”, “do not run the tests” and “keep the cache disabled”. Suggestions may appear later while Quill checks the full reply. Review the wording before accepting, especially when an instruction contains several clauses.
@@ -90,7 +90,7 @@ Only retained local records from 0.35.8 onward are counted. Mixed-version impres
 
 If the session stays unavailable (409), Quill retries a prediction at most six times after the initial request. Once retries stop, request a suggestion manually, edit the draft or reopen the session.
 
-**The settings appear, but there is no grey text?** Check that **Completion** is on. In **Manual only** mode, press `Ctrl+Shift+Space` or click Retry to request a suggestion. Then check that the selected model is available. An occasional reply with nothing suitable to add does not mean the installation failed.
+**The settings appear, but there is no grey text?** If a dialog is open, close it first. Quill restores the suggestion if it still applies. Check that **Completion** is on. In **Manual only** mode, press `Ctrl+Shift+Space` or click Retry to request a suggestion. Then check that the selected model is available. An occasional reply with nothing suitable to add does not mean the installation failed.
 
 If the problem persists, include the DSH and Quill versions, how you installed Quill, and its load status. You can copy this from **Settings → Quill → Diagnostics**. [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues) · [Screenshot gallery](docs/DETAIL.en.md#screenshots) · [Development guide](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
 
@@ -106,7 +106,7 @@ If the problem persists, include the DSH and Quill versions, how you installed Q
 | `Esc` | Dismiss the current suggestion without changing the draft. Use the manual shortcut to ask again for the same draft. |
 | `Ctrl+Shift+Space` | Request a suggestion now. With an empty composer, it asks for a next-message prediction. With a draft, it asks for completion. |
 
-Change the accept, dismiss, and manual request shortcuts in **Settings → Quill → Shortcuts**. Quill asks for confirmation before saving a non-default shortcut and waits for the input method to finish composing. Dismiss a suggestion with `Esc` before using `Tab` for focus navigation.
+Change the accept, dismiss, and manual request shortcuts in **Settings → Quill → Shortcuts**. Quill asks for confirmation before saving a non-default shortcut and waits for the input method to finish composing. During IME composition, Quill pauses previews and acceptance. If the editor is replaced mid-composition, suggestions can resume in the new editor. Dismiss a suggestion with `Esc` before using `Tab` for focus navigation.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
