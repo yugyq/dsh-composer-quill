@@ -367,7 +367,7 @@ const score = (text, scenario) => {
     voiceLeak: voiceLeak(body),
     replyOpener: replyOpener(body),
     counter: counterPosition(body, scenario.assistant),
-    reply, empty: reply !== 'text',
+    reply, empty: ['abstained', 'bare', 'silent'].includes(reply),
   }
 }
 

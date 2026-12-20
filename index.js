@@ -1404,17 +1404,15 @@ function replyBody(raw, field) {
 }
 
 function controlOf(text) {
-  // Flash sometimes prefixes the explicit skip marker with a stray colon.
-  // Do not strip punctuation from ordinary prose or promote it to a rewrite.
-  const prefixed = /^[:：]\s*(?:skip|noop)\s*[:：]\s*/i.exec(text)
-  if (prefixed) return { kind: 'skip', rest: text.slice(prefixed[0].length).trim() }
-  const match = /^([a-z]{4,12})\s*[:：]\s*/i.exec(text)
+  // A leading colon can precede a split control. Never authorize a full
+  // replacement from a malformed envelope, or strip punctuation from prose.
+  const match = /^((?:[:：]\s*)*)([a-z]{4,12})\s*[:：]\s*/i.exec(text)
   if (!match) return null
-  const word = match[1].toUpperCase()
+  const word = match[2].toUpperCase()
   const rest = text.slice(match[0].length).trim()
-  if (editDistance(word, 'REWRITE') <= 2) return { kind: 'rewrite', rest }
+  if (editDistance(word, 'REWRITE') <= 2) return { kind: match[1] ? 'malformed' : 'rewrite', rest }
   if (editDistance(word, 'SKIP') <= 1 || editDistance(word, 'NOOP') <= 1) return { kind: 'skip', rest }
-  return { kind: 'title', rest }
+  return match[1] ? null : { kind: 'title', rest }
 }
 
 function isolatedLetter(text) {
@@ -1553,12 +1551,20 @@ function rejectContinuation(draft, tail, context) {
   return false
 }
 
+// A punctuated exact echo supplies no reason to invent a second sentence.
+// Unfinished fragments still get the normal fallback.
+function unchangedReply(text, draft, note) {
+  if (text !== draft.trim()) return false
+  if (note && /[.!?。！？]$/u.test(text)) note.reason = 'unchanged'
+  return true
+}
+
 function parseComposeReply(reply, draft, options = {}) {
   if (typeof reply !== 'string') return null
   const text = reply.replace(/\r\n/g, '\n').trim()
   const control = controlOf(text)
-  if (control?.kind === 'skip') {
-    if (options.note) options.note.reason = 'skip'
+  if (control?.kind === 'skip' || control?.kind === 'malformed') {
+    if (options.note) options.note.reason = control.kind
     return null
   }
   const rewrite = control?.kind === 'rewrite'
@@ -1566,16 +1572,23 @@ function parseComposeReply(reply, draft, options = {}) {
     const composed = parseComposed(rewrite ? control.rest : text, draft, options.note ?? null, options.language)
     return composed === null ? null : { mode: 'full', text: composed }
   }
-  if (options.allowTail === false) return null
-  const tail = trimAppendEnding(trimEcho(draft, text), draft, options.context)
-  if (!usableReply(tail, draft, options.language) || restatesDraft(tail, draft)) return null
-  if (rejectContinuation(draft, tail, options.context)) {
-    if (options.note) options.note.reason = 'continuation'
+  if (options.allowTail === false || unchangedReply(text, draft, options.note)) return null
+  const tail = parseAppend(text, draft, options)
+  return tail === null ? null : { mode: 'append', text: joinSentence(draft, tail), tail }
+}
+
+// Both paths validate the same candidate before it can become actionable.
+function parseAppend(text, draft, { language, context, note, minTail = 0 }, sentence = false) {
+  const tail = trimAppendEnding(trimEcho(draft, text), draft, context)
+  // After 列出 we need an object, not a second command.
+  if (sentence && /列出$/.test(draft.trimEnd()) && /^(?:再汇总|再只保留|只列出)/.test(tail)) return null
+  if (!usableReply(tail, draft, language) || restatesDraft(tail, draft)) return null
+  if (rejectContinuation(draft, tail, context)) {
+    if (note) note.reason = 'continuation'
     return null
   }
   const length = Array.from(tail).length
-  if (length < (options.minTail ?? 0) || length > MAX_CANDIDATE_CHARS) return null
-  return { mode: 'append', text: joinSentence(draft, tail), tail }
+  return length < minTail || length > MAX_CANDIDATE_CHARS ? null : tail
 }
 
 /** Read the finished-and-tidied message out of a plain-text (or legacy JSON) reply. */
@@ -1591,7 +1604,7 @@ function parseComposed(reply, draft, note = null, language = '') {
     return null
   }
   // Nothing to show when the reply restates the draft.
-  if (text === original) return null
+  if (unchangedReply(text, original, note)) return null
   // Do not turn a short acknowledgement into an explicit refusal.
   if (/^(?:好|好的|可以|行|嗯|同意)[。！!]?$/u.test(original) &&
       /^(?:不行|不可以|不同意|不允许|不要)(?:[，。！,!.]|$)/.test(text)) return null
@@ -1615,14 +1628,7 @@ function parseSentence(reply, draft = '', language = '', context = '[]') {
   if (!body) return null
   const raw = cleanLine(body.split('\n')[0])
   if (!raw || restatesDraft(raw, draft)) return null
-  const line = trimAppendEnding(trimEcho(draft, raw), draft, context)
-  // After 列出 we need an object. A second command failed in real
-  // fallbacks, but a noun like 再试次数 must still be allowed.
-  if (/列出$/.test(draft.trimEnd()) && /^(?:再汇总|再只保留|只列出)/.test(line)) return null
-  if (!usableReply(line, draft, language) || restatesDraft(line, draft)) return null
-  if (rejectContinuation(draft, line, context)) return null
-  if (Array.from(line).length > MAX_CANDIDATE_CHARS) return null
-  return line
+  return parseAppend(raw, draft, { language, context }, true)
 }
 
 // Only errors constructed here contain messages meant for the caller.
@@ -2761,7 +2767,9 @@ async function computeCompose(ctx, options, lead, stream, plan) {
     }
     return { kind, text: parsed.text, mode: parsed.mode, model: first.route }
   }
-  if (plan.short || note.reason === 'continuation' || note.reason === 'skip') return { kind, text: null, reason: 'unchanged', model: first.route }
+  if (plan.short || ['continuation', 'skip', 'malformed', 'unchanged'].includes(note.reason)) {
+    return { kind, text: null, reason: 'unchanged', model: first.route }
+  }
   if (note.reason) {
     trace('compose-rejected', {
       sessionId, path, reason: note.reason, kind: note.kind ?? null,
@@ -2786,9 +2794,10 @@ async function produceCompose(ctx, options) {
   const { sessionId, draft, send, receivedAt, progress = null, suggestionId = nextSuggestionId(draft) } = options
   const stream = createComposeStream({
     send, suggestionId, sessionId, receivedAt, progress, trace,
-    isSkipControl: text => controlOf(text)?.kind === 'skip',
+    controlOf,
     isSentinel: text => isSentinel(text) || isolatedLetter(text),
-    echoesDraft: text => trimEcho(draft, text) !== text || rejectContinuation(draft, text),
+    echoesDraft: text => (text.length > 0 && draft.trim().startsWith(text)) ||
+      restatesDraft(text, draft) || trimEcho(draft, text) !== text || rejectContinuation(draft, text),
   })
   // The request pool must observe failures. Each transport owns its error
   // response, including the connection that started the shared work.
@@ -3549,7 +3558,7 @@ export function apply(ctx) {
 }
 
 /** Pure helpers exposed for the offline smoke test. */
-export const __test = { COMPOSE_RULES, SHORT_RULES, SENTENCE_RULES, NEXT_RULES, SECRET_PATTERNS, META_PATTERNS, MAX_TOKENS_BY_MODE,
+export const __test = { controlOf, COMPOSE_RULES, SHORT_RULES, SENTENCE_RULES, NEXT_RULES, SECRET_PATTERNS, META_PATTERNS, MAX_TOKENS_BY_MODE,
   EFFORT_BUDGET_FACTOR, REASONING_EFFORTS, CONTEXT_BUDGET, PRICE_TABLE, MAX_BUDGET_TOKENS,
   ASSISTANT_VERB_WORDS, ASSISTANT_VERB_SUFFIXES, ASSISTANT_VERB_DIRECTION, ASSISTANT_ENGLISH_VERBS,
   handleModels, failureOutcome, resetModelsCache, produceCompose, composeStream, predict, cacheEntries, ledgerCandidates, stateDirectory, maxTokensFor, capFor, handleUsage, usageSnapshot, recentSessions, noteAdoption, trimSessions, SESSION_CAPACITY, SESSION_PAYLOAD_LIMIT, noteUsage, resetUsage, forgetLoadedLedger, pruneDays, dayKey, estimateCost, isPeak, emptyUsage, loadUsage, flushUsage, usageLedgerPath, cacheFile, loadCache, rotateLog, LOG_MAX_BYTES, PROBE_SESSION_PREFIX, isProbeSession, buildShortDraftPrompt, sentencePrompt, composePlan, resetEffortRefusals, eventsOf, resolveLanguage, wrongLanguage, latinShareOf, groundedness, MIN_GROUNDEDNESS, RANK_LENGTH_WEIGHT, RANK_OVERLAP_WEIGHT, styleProfile, rankCandidates, looksLikeMeta, repeatsConversation, GREETING_RE, isSkipWord, restatesDraft, repeatedRewrite, rewriteContent, similarityOf, changeKindOf, REWRITE_GUARD_MIN_DRAFT, REWRITE_GUARD_SIMILARITY, REWRITE_GUARD_SWAP_SPAN, REWRITE_GUARD_CLAUSE_ADDED, isPunctuationOnly, scriptOf, sessionDigest, size, shorten, parseCandidates, parseComposed, parseComposeReply, trimEcho, tailOfDraft, clipForPrompt, clampSessionId, MAX_SESSION_ID_CHARS, MAX_DRAFT_CHARS, normalizeAttachments, attachmentStamp, attachmentContent, formatBytes, safeName, fenceFor, addLedgerData, readFileInsight, parseSentence, joinSentence, transcriptOf, rowAt, TRANSCRIPT_STRIDE, historyOf, maskSecrets, cleanLine, authorized, isLoopbackHost, lastAssistantText, assistantVerbs, PLUGIN_BUILD, captureSuggestion, nextSuggestionId, draftFingerprint, cacheKey, composePrompt, languageHint, FRAGMENT_MAX_CHARS, remember, cached, fresh, CACHE_TTL_MS, CACHE_CAPACITY, preflight }

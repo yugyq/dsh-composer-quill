@@ -3797,6 +3797,19 @@ group('host: one question for both transports')
       assert.equal(unit.answer.text, 'Convert from inches to centimeters.')
       assert.equal(unit.cachedStream.text, unit.answer.text)
     }
+    const finishedDraft = 'Describe this fabric in plain English.'
+    for (const reply of [finishedDraft, JSON.stringify({ text: finishedDraft }), 'REWRITE:\n' + finishedDraft, ':\n\nREWRITE:\n' + finishedDraft]) {
+      const stopped = await askBoth(finishedDraft, [reply, 'Add an invented deadline.'], undefined, 'en')
+      assert.equal(stopped.answer.text, null)
+      assert.equal(stopped.sse.length, 1)
+      assert.equal(stopped.json.length, 1)
+      assert.ok(!stopped.frames.some(frame => frame.event === 'delta'))
+    }
+    const fragment = 'Give me the pros and'
+    const retry = await askBoth(fragment, [fragment, 'cons.'], undefined, 'en')
+    assert.equal(retry.answer.text, fragment + ' cons.')
+    assert.equal(retry.sse.length, 2)
+    assert.ok(!retry.frames.some(frame => frame.event === 'delta'))
     const skip = await askBoth('Explain the invoice discrepancy and suggest how to resolve', [': SKIP:'], undefined, 'en')
     assert.equal(skip.answer.text, null)
     assert.equal(skip.sse.length, 1)
@@ -5018,7 +5031,8 @@ group('host: stream telemetry')
   })
   const qualityReply = text => host.__test.parseComposeReply(text, qualityDraft, { language: 'zh' })
   await checkAsync('explicit skip controls end composition without preview or sentence fallback', async () => {
-    for (const [i, reply] of ['SKIP:', '  sKip ：\n', 'NOOP:', 'SKIP: nothing to add here', ': SKIP:', '：noop：', ':            SKIP: later'].entries()) {
+    for (const [i, reply] of ['SKIP:', '  sKip ：\n', 'NOOP:', 'SKIP: nothing to add here', ': SKIP:', '：noop：', ':            SKIP: later',
+      ':\n\nREWRITE:\nDraft a short invitation to the workshop.', '：        RERITE：请改写这段文本。', '::   ： REWRITE: replace this', '： : SKIP:'].entries()) {
       let calls = 0
       const ctx = mkCtx(async function* () {
         calls++
@@ -5186,6 +5200,10 @@ group('host: stream telemetry')
   })
 
   check('quality: fallback rejects malformed wrappers and control text', () => {
+    assert.equal(host.__test.parseSentence(': NOTE: include the title.'), ': NOTE: include the title.')
+    assert.equal(host.__test.parseSentence(': include the full title.'), ': include the full title.')
+    assert.equal(host.__test.parseSentence(': REWRITE: change it.'), null)
+    assert.equal(host.__test.parseSentence('{"sentence":": REWRITE: change it."}'), null)
     for (const text of [': SKIP:', '：SKIP：', '{"sentence":": SKIP:"}', 'REWRITE: 请覆盖我的消息', 'RERITE：请替换原文', '{"sentence":"SKIP: no"}',
       '{"sentence":"[redacted secret]"}', '{"sentence":"尚未完成', '……', '["错误格式"]']) {
       assert.equal(host.__test.parseSentence(text), null, text)
@@ -5464,9 +5482,16 @@ group('host: stream telemetry')
   })
 
   await checkAsync('a fallback sentence that restates the draft is not painted twice', async () => {
-    // Measured on a real run: the compose reply restated the draft and was rejected,
-    // then the sentence fallback handed back the same restatement, and joining it
-    // painted `发版前把 release` twice. The fallback has the same guard as the tail.
+    // A replayed prefix can cross the stream's 12-character decision threshold.
+    const original = 'Summarize the weekly report'
+    const leaked = mkRes()
+    let attempts = 0
+    await composeStream(mkCtx(async function* () {
+      const chunks = ++attempts === 1 ? ['Summarize the', ' weekly report', ' and email everyone.'] : ['SKIP:']
+      for (const text of chunks) yield { type: 'text-delta', text }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }), { sessionId: 's-split-echo', draft: original, locale: 'en' }, leaked, new AbortController().signal)
+    assert.doesNotMatch(leaked.frames(), /event: (delta|final|error)/)
     const draft = '发版前把 release 先给我看一眼'
     let call = 0
     const res = mkRes()

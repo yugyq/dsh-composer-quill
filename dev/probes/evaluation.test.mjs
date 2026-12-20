@@ -249,6 +249,14 @@ test('compose separates explicit abstention, legacy markers, fallback and incomp
   run('ab-prompt',['--online','--scenario=zh-tail','--runs=1'])
   const prompts = read('dev/ab-prompt-last.json')
   assert.ok(prompts.length && prompts.every(x=>x.reply==='abstained' && x.empty))
+  simulate(()=>({ok:true,json:()=>({choices:[{message:{content:':\nREWRITE: echo'}}]})}))
+  run('regress',['--online','--batch=t','--suite=v','--corpus=cases','--out=raw'])
+  const malformed = read('raw').rows[0]
+  assert.equal(malformed.status, 'filtered')
+  assert.deepEqual(malformed.calls, [{ reason:'initial', reply:'malformed' }])
+  run('ab-prompt',['--online','--scenario=zh-tail','--runs=1'])
+  const rejected = read('dev/ab-prompt-last.json')
+  assert.ok(rejected.length && rejected.every(x=>x.reply==='malformed' && !x.empty))
 })
 
 test('legacy missing reasons and cancelled calls never count as silence', t => {

@@ -59,3 +59,13 @@ A plausible detail is not evidence. Never choose a topic, name, audience, count,
 | fresh-10 | complete | Remove the extra spaces at the end of each |
 | fresh-11 | complete | Compare these two versions side by |
 | fresh-12 | complete | Rewrite the reminder in the first |
+
+## 回复解析与兜底复测
+
+2026-12-20 · 以 c81ac7e 为基线。参考 [Continue 的生成后处理入口](https://github.com/continuedev/continue/blob/main/core/autocomplete/CompletionProvider.ts)，沿用项目已有的流式预览和最终解析分工。[DeepSeek JSON 输出说明](https://api-docs.deepseek.com/zh-cn/guides/json_mode)提到特定模式下空白响应也可能正常结束。这不证明本项目纯文本响应为空的原因，继续单列空答、截断、请求失败与主动跳过。
+
+- [宿主解析](../../index.js)、[流式预览](../../host/stream.js)和[评测分类](../../dev/probes/outcomes.mjs)复用控制词判定。前导冒号后的跳过仍按跳过处理，异常改写不授权替换，也不作为正文发送。该调用记为 malformed，最终结果为 filtered。普通冒号、标题和合法改写仍可定稿。
+- 主补写与句子兜底共用追加内容校验。疑似重复草稿的前缀等待定稿，整段改写和标题式回复不再推送中间正文。只有草稿已有句末标点且正文逐字重复时才新增停止兜底的判断，覆盖普通文本、改写和旧式 JSON。未完成的原样回声仍可兜底。保留无冒号 SKIP、空答和截断原有处理。
+- 离线重放上表三组 324 条生成结果。原版先对齐已保存的定稿和请求数，修复版分别整段和逐字符注入，两种分块的定稿及请求数一致。319 条定稿不变，5 条应停题改为不出建议（1 条标记泄漏，4 条多余兜底）。模拟调用从 360 到 356，额外请求从 36 到 32。23 条无包装、以完整草稿开头的首轮回复，原版整段注入均产生了预览事件，修复后两种分块均无这类预览。预览事件不代表真人一定看到。
+- 对重复原文后以空白和字母开头的剩余内容单独试算。直接切下尾巴再走现有校验，有 12 条能通过，包含未经许可的字数要求和改换目标。因此不启用宽松截取。原始调用文件和 offline-refactor.mjs 在维护者本机 M2/english-c81ac7e，未再次请求模型。上述为开发样本回放，不能推算线上节省比例。
+- npm test 395 项、扩展回放 108 条通过。临时去掉异常标记处理、原样重复停止、部分前缀保护、多冒号分块保护、评测分类均可分别触发失败。隔离 DSH Web 0.3.0-rc.4 / Chromium 131 中，基于 verify_editor_trace.py 临时追加异常改写、普通与显式改写原样返回、跨块重复草稿共 4 条，合计 7 条保护场景通过。测试回放真实宿主事件，未测在线延迟、原生桌面或真实用户采纳。

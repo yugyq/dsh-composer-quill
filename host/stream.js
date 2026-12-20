@@ -1,6 +1,6 @@
 // Live deltas are a provisional preview. Buffer a possible REWRITE marker
 // until its mode is known, then reconcile with the authoritative parsed reply.
-export function createComposeStream({ send, suggestionId, sessionId, receivedAt, progress, trace, isSkipControl, isSentinel, echoesDraft }) {
+export function createComposeStream({ send, suggestionId, sessionId, receivedAt, progress, trace, controlOf, isSentinel, echoesDraft }) {
   let path = 'main'
   let head = ''
   let mode = null
@@ -9,7 +9,7 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
   const marker = /^rewrite\s*[:：]\s*/i
   // A control word or legacy JSON wrapper may declare a rewrite. Wait for
   // the parser to choose the authoritative mode before making it actionable.
-  const structured = /^(?:[a-z]{4,12}\s*[:：]|\{|\x60{3})/i
+  const structured = /^(?:\{|\x60{3})/
   function emit(text) {
     // A bracket can start a split redaction placeholder. Keep the remaining
     // bytes private until the final parser has checked the whole reply.
@@ -29,17 +29,18 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
       return
     }
     const cleaned = head.trimStart()
-    // A skip control can include a long explanation. Suppress later chunks too.
-    if (isSkipControl(cleaned)) {
+    // Suppress the entire response, even when more text follows the control.
+    const control = controlOf(cleaned)
+    if (control?.kind === 'skip' || control?.kind === 'malformed') {
       mode = 'append'
       waitForFinal = true
       head = ''
       return
     }
-    mode = structured.test(cleaned) ? 'full' : 'append'
-    if (mode === 'append' && echoesDraft(cleaned)) waitForFinal = true
+    mode = control || structured.test(cleaned) ? 'full' : 'append'
+    if (mode === 'full' || echoesDraft(cleaned)) waitForFinal = true
     send('start', { mode })
-    emit(cleaned.replace(marker, ''))
+    emit(cleaned)
     head = ''
   }
 
@@ -66,8 +67,8 @@ export function createComposeStream({ send, suggestionId, sessionId, receivedAt,
       if (mode !== null) return emit(delta)
       head += delta
       const lead = head.trimStart()
-      // A colon and whitespace may arrive long before the skip marker.
-      if (/^[:：]\s*(?:[a-z]{1,4}\s*)?$/i.test(lead)) return
+      // Keep the entire possible control prefix until its closing colon.
+      if (/^(?:[:：]\s*)+(?:[a-z]{1,12}\s*)?$/i.test(lead)) return
       if (marker.test(lead) || (lead.length >= 12 && !/^[a-z]{4,12}\s*$/i.test(lead))) decide()
     }
   }

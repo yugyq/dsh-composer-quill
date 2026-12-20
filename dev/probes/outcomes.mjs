@@ -6,12 +6,9 @@ export function replyKind(host, text, compose = true) {
   if (!text.trim()) return 'silent'
   if (!compose) return 'text'
   if (host.isSkipWord(text)) return 'bare'
-  // Reuse the host's control-word parser including tolerant spelling.
-  if (/^(?:[:：]|[a-z]{4,12}\s*[:：])/i.test(text.trimStart())) {
-    const note = {}
-    host.parseComposeReply(text, '', { note, allowTail: false })
-    if (note.reason === 'skip') return 'abstained'
-  }
+  const kind = host.controlOf(text.trimStart())?.kind
+  if (kind === 'skip') return 'abstained'
+  if (kind === 'malformed') return 'malformed'
   return 'text'
 }
 
@@ -20,5 +17,5 @@ export function generationStatus(calls, text) {
   const last = calls.at(-1)?.reply
   if (!last) return 'skipped'
   if (last === 'silent' && calls.some(call => call.reply === 'text')) return 'filtered'
-  return last === 'text' ? 'filtered' : last
+  return last === 'text' || last === 'malformed' ? 'filtered' : last
 }
