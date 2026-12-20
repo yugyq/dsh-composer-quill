@@ -2354,7 +2354,7 @@ function resetEffortRefusals() {
 }
 
 async function ask(ctx, session, events, system, prompt, signal, onDelta, mode = 'compose', override = null, lead = [], resetPreview) {
-  // Settings → 续笔 → 模型 can name its own route. It wins over the Session's, which
+  // Settings → Quill → 模型 can name its own route. It wins over the Session's, which
   // is the point: a cheap model for cheap suggestions.
   // The session this call belongs to, for the per-session rows in the ledger.
   // It has to travel with every noteUsage below: a call without a session is a
@@ -3116,7 +3116,7 @@ async function handlePredict(ctx, token, req, res) {
     // A monotonically increasing turn counter from the browser. The Host's event
     // snapshot can lag behind a turn; this keeps stale answers out of the cache.
     const epoch = Number.isFinite(body?.epoch) ? Math.max(0, Math.trunc(body.epoch)) : 0
-    // Settings → 续笔 → 模型: a route of the plugin's own. Anything malformed is
+    // Settings → Quill → 模型: a route of the plugin's own. Anything malformed is
     // ignored rather than rejected — a bad setting must not break completion.
     const pickedRoute = routeOf(body?.model)
     const reasoning = effortOf(body?.reasoning)
@@ -3233,7 +3233,7 @@ function historyOf(events, limit = 200) {
   return out.slice(-limit)
 }
 
-/** The route list behind Settings → 续笔 → 模型. Cached: providers are stable. */
+/** The route list behind Settings → Quill → 模型. Cached: providers are stable. */
 let modelsCache = { at: 0, value: null }
 /** Test hook: a warm list would hide a broken provider behind a cached answer. */
 const resetModelsCache = () => { modelsCache = { at: 0, value: null } }
@@ -3562,7 +3562,6 @@ export const __test = { controlOf, COMPOSE_RULES, SHORT_RULES, SENTENCE_RULES, N
   EFFORT_BUDGET_FACTOR, REASONING_EFFORTS, CONTEXT_BUDGET, PRICE_TABLE, MAX_BUDGET_TOKENS,
   ASSISTANT_VERB_WORDS, ASSISTANT_VERB_SUFFIXES, ASSISTANT_VERB_DIRECTION, ASSISTANT_ENGLISH_VERBS,
   handleModels, failureOutcome, resetModelsCache, produceCompose, composeStream, predict, cacheEntries, ledgerCandidates, stateDirectory, maxTokensFor, capFor, handleUsage, usageSnapshot, recentSessions, noteAdoption, trimSessions, SESSION_CAPACITY, SESSION_PAYLOAD_LIMIT, noteUsage, resetUsage, forgetLoadedLedger, pruneDays, dayKey, estimateCost, isPeak, emptyUsage, loadUsage, flushUsage, usageLedgerPath, cacheFile, loadCache, rotateLog, LOG_MAX_BYTES, PROBE_SESSION_PREFIX, isProbeSession, buildShortDraftPrompt, sentencePrompt, composePlan, resetEffortRefusals, eventsOf, resolveLanguage, wrongLanguage, latinShareOf, groundedness, MIN_GROUNDEDNESS, RANK_LENGTH_WEIGHT, RANK_OVERLAP_WEIGHT, styleProfile, rankCandidates, looksLikeMeta, repeatsConversation, GREETING_RE, isSkipWord, restatesDraft, repeatedRewrite, rewriteContent, similarityOf, changeKindOf, REWRITE_GUARD_MIN_DRAFT, REWRITE_GUARD_SIMILARITY, REWRITE_GUARD_SWAP_SPAN, REWRITE_GUARD_CLAUSE_ADDED, isPunctuationOnly, scriptOf, sessionDigest, size, shorten, parseCandidates, parseComposed, parseComposeReply, trimEcho, tailOfDraft, clipForPrompt, clampSessionId, MAX_SESSION_ID_CHARS, MAX_DRAFT_CHARS, normalizeAttachments, attachmentStamp, attachmentContent, formatBytes, safeName, fenceFor, addLedgerData, readFileInsight, parseSentence, joinSentence, transcriptOf, rowAt, TRANSCRIPT_STRIDE, historyOf, maskSecrets, cleanLine, authorized, isLoopbackHost, lastAssistantText, assistantVerbs, PLUGIN_BUILD, captureSuggestion, nextSuggestionId, draftFingerprint, cacheKey, composePrompt, languageHint, FRAGMENT_MAX_CHARS, remember, cached, fresh, CACHE_TTL_MS, CACHE_CAPACITY, preflight }
-
 
 
 

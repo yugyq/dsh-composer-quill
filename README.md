@@ -2,6 +2,8 @@
 
 [简体中文](README.zh.md) · [English](README.md)
 
+[![npm version](https://img.shields.io/npm/v/dsh-composer-quill?label=npm&color=orange)](https://www.npmjs.com/package/dsh-composer-quill) [![npm downloads per month](https://img.shields.io/npm/dm/dsh-composer-quill?label=downloads%2Fmonth&color=blue)](https://www.npmjs.com/package/dsh-composer-quill) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![GitHub: yugyq/dsh-composer-quill](https://img.shields.io/badge/GitHub-yugyq%2Fdsh--composer--quill-24292f?logo=github&logoColor=white)](https://github.com/yugyq/dsh-composer-quill) [![Tests passing](https://github.com/yugyq/dsh-composer-quill/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/yugyq/dsh-composer-quill/actions/workflows/test.yml)
+
 **Sometimes a message or prompt is only half a sentence away.** Quill is a third-party plugin for DeepSeek Harness (DSH). Pause mid-draft and see whether grey text can carry your meaning forward.
 
 > **You write**　Turn these meeting notes into an action list, listing each task, its owner, and its due date. If the meeting did not decide who owns a task,
@@ -58,7 +60,7 @@ Open **Settings → Quill** and choose when suggestions should appear:
 | --- | --- |
 | Grey-text completion | Adds the suggestion at the end of your draft. |
 | Whole-draft rewrite | Replaces the draft with the revised version; review it first. |
-| Next message | Writes the candidate into an empty draft. Use `←` and `→` when several are offered. |
+| Next message | Writes the predicted message into an empty draft. Use `←` and `→` when several predictions are offered. |
 | History completion | If your draft starts like a message you sent in this session, adds the rest of that message. |
 
 For Chinese drafts, Quill may withhold a continuation that sounds like an assistant replying, repeats a request, or adds an unrequested edit after you asked for analysis only. Quill also checks for wording that reverses a backup-first instruction, including requests for a full backup, and allows first-person examples when you ask for a sample reply. In those cases a preview may wait for the full reply. Some rewrites that turn a short acknowledgement into a refusal are also filtered. Review any proposed action before accepting.
@@ -100,13 +102,13 @@ If the problem persists, include the DSH and Quill versions, how you installed Q
 | `Tab` | Accept the current suggestion into the editable draft. |
 | `←` `→` | Cycle through next-message candidates when several are available. |
 | `Esc` | Dismiss the current suggestion without changing the draft. Use the manual shortcut to ask again for the same draft. |
-| `Ctrl+Shift+Space` | Request a suggestion now. With an empty composer, it asks for the next message. With a draft, it asks for completion. |
+| `Ctrl+Shift+Space` | Request a suggestion now. With an empty composer, it asks for a next-message prediction. With a draft, it asks for completion. |
 
 Change the accept, dismiss, and manual request shortcuts in **Settings → Quill → Shortcuts**. Quill asks for confirmation before saving a non-default shortcut and waits for the input method to finish composing. Dismiss a suggestion with `Esc` before using `Tab` for focus navigation.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Next message | on | Suggests a follow-up in an empty composer with conversation history. |
+| Next message | on | Predicts your next message in an empty composer using conversation history. |
 | Completion | on | Continues or rewrites the draft. |
 | Keyboard: accept / dismiss / manual | `Tab` / `Esc` / `Ctrl+Shift+Space` | Recordable. Quill asks for confirmation before saving a non-default shortcut. |
 | Mode | automatic | In manual mode, request model suggestions with the shortcut. |

@@ -124,7 +124,7 @@ python dev/verify/verify_emptyline.py  "http://127.0.0.1:PORT/?token=…"
 | `verify_no_storm.py` / `verify_covered.py` | 请求次数（无取消风暴 / 覆盖区间零调用） |
 | `verify_single_char.py` | 单字草稿即触发 |
 | `verify_word_real.py` | Tab 整条采纳 |
-| `verify_after_turn.py` | 回合结束后出现「下一句」 |
+| `verify_after_turn.py` | 回合结束后出现「下一条消息」预测 |
 | `verify_dock_persist.py` | 状态行常驻与高度一致 |
 | `verify_settings_ui.py` | 设置卡片渲染与持久化 |
 | `verify_stream_real.py` / `verify_stream_repaint.py` | 流式首字延迟 / 灰字随流增长 |

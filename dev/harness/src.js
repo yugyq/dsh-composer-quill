@@ -230,7 +230,7 @@ const labels = {
   'settings.section.model': '模型',
   'settings.section.usage': '用量',
   'settings.section.learning': '采纳反馈',
-  'settings.next': '下一句',
+  'settings.next': '下一条消息',
   'settings.compose': '补写',
   'settings.mode': '模式',
   'settings.mode.auto': '自动',
@@ -284,7 +284,7 @@ const labels = {
   'settings.keys.warnBody': '「{key}」不是默认按键。自定义组合可能与其他快捷键冲突，也可能拦住正常输入；确认要保存吗',
   'settings.keys.warnConfirm': '仍然保存',
   'settings.keys.warnCancel': '取消',
-  'settings.next.hint': '回合结束后给出下一轮的建议',
+  'settings.next.hint': '回合结束后预测你的下一条消息',
   'settings.compose.hint': '输入时给出补写和草稿整理',
   'hint.accept': '按 {key} 采纳',
   'hint.complete': '按 {key} 补全',
@@ -302,7 +302,7 @@ const labels = {
   'glue.dot': ' · ',
   'usage.line': '{calls} 次 · {input} 入 · {output} 出 · {cost}',
   'status.prefix': '建议：',
-  'settings.title': '续笔',
+  'settings.title': 'Quill — 输入框补全',
 }
 const t = (key) => labels[key] ?? key
 
@@ -1211,4 +1211,3 @@ main().catch((error) => {
   window.__harnessError = String((error && error.stack) || error)
   console.error(error)
 })
-

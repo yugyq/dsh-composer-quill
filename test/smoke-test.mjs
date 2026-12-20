@@ -163,7 +163,7 @@ check('bilingual release notes keep the title outside the body', () => {
   const en = '### Improvements\n\n- Keep the original intent.'
   const zh = '### 功能改进\n\n- 保留原意。'
   const notes = formatReleaseNotes('1.2.3', '# Old title\r\n## 简体中文\r\n' + zh + '\r\n## English\r\n' + en)
-  assert.equal(notes.title, 'Quill · 续笔 1.2.3')
+  assert.equal(notes.title, 'Quill 1.2.3')
   assert.equal(notes.changelog, '#' + zh)
   assert.ok(!/^# /m.test(notes.body))
   assert.ok(notes.body.indexOf(en) < notes.body.indexOf(zh))
@@ -8709,7 +8709,7 @@ if (filterArg === undefined) {
   //    and every config key has to appear exactly once across the two languages.
   const rows = {
     zh: {
-      keys: '键盘：采纳 / 关闭 / 手动', nextEnabled: '下一句', composeEnabled: '补写', mode: '模式',
+      keys: '键盘：采纳 / 关闭 / 手动', nextEnabled: '下一条消息', composeEnabled: '补写', mode: '模式',
       ignoreLimit: '忽略次数', capture: '记录建议片段', language: '语言', debounceMs: '停顿',
       timeoutMs: '超时', modelRoute: '插件使用模型', reasoning: '思考强度',
     },

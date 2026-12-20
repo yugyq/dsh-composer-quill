@@ -922,7 +922,7 @@
     }
 
     /**
-     * Settings → 续笔 → 模型. The list comes from the Host, so it only offers routes
+     * Settings → Quill → 模型. The list comes from the Host, so it only offers routes
      * this installation can actually reach. Selecting nothing keeps the old
      * behaviour: suggestions use whatever the session uses.
      */

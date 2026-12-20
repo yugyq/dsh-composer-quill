@@ -1,6 +1,6 @@
 # Quill at a glance
 
-While you write in DeepSeek Harness (DSH), pause for a moment and Quill completes the next part in grey. It can also preview a whole-draft rewrite above the composer, suggest a follow-up after a turn, or continue a message you already sent in the current session.
+While you write in DeepSeek Harness (DSH), pause for a moment and Quill completes the next part in grey. It can also preview a whole-draft rewrite above the composer, predict your next message after a turn, or continue a message you already sent in the current session.
 
 Press `Tab` to add a suggestion to your draft, or `Esc` to dismiss it. Accepted text stays editable and you remain in control of sending the message.
 
@@ -32,9 +32,9 @@ After a pause, the remaining suggestion appears in grey. Accepting it shows **Un
 
 ### Next message
 
-After a turn, an empty composer can show follow-up candidates. Use the left and right arrow keys to switch between them, then press `Tab` to accept.
+After a turn, an empty composer can predict your next message and offer several candidates. Use the left and right arrow keys to switch between them, then press `Tab` to accept.
 
-![A follow-up candidate with its position and switch hint](assets/en/composer-next.png)
+![A predicted next-message candidate with its position and switch hint](assets/en/composer-next.png)
 
 ### Rewrite and history
 

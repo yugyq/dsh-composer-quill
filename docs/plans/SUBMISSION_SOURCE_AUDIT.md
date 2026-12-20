@@ -1,6 +1,6 @@
 # DSH 发送链路审查
 
-2026-12-17 · 续笔 0.35.9 · Windows · 实际启动器和运行中桌面均指向 desktop-preview-test。审查该安装包 0.3.0-rc.4 的 app.asar 内置 TypeScript 源码，SHA-256 为 `027428d8f64dee22170ab782af96322358345a7fec0e1b81430fc730b3bf9e02`。另一安装目录为 0.2.1-rc.5，未用其验证。不能将结果直接外推至[此前的 rc.3 探针](SUBMISSION_PROTOTYPE.md)或整个支持区间。
+2026-12-17 · Quill 0.35.9 · Windows · 实际启动器和运行中桌面均指向 desktop-preview-test。审查该安装包 0.3.0-rc.4 的 app.asar 内置 TypeScript 源码，SHA-256 为 `027428d8f64dee22170ab782af96322358345a7fec0e1b81430fc730b3bf9e02`。另一安装目录为 0.2.1-rc.5，未用其验证。不能将结果直接外推至[此前的 rc.3 探针](SUBMISSION_PROTOTYPE.md)或整个支持区间。
 
 ## 结论
 
@@ -8,7 +8,7 @@
 
 源码位置相对 `dsh/node_modules/@deepseek-ai/`。[上游会话控制器说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/api/session-controller/README.md)供后续跟踪，行号按上述本机包。
 
-| 阶段 | 本机包源码 | 对续笔的影响 |
+| 阶段 | 本机包源码 | 对 Quill 的影响 |
 | --- | --- | --- |
 | 冻结输入 | dsh-client-ui-conversation/src/client/input/machine.ts 132–153、206–226，contract/input.ts 277–305、319–363 | 发送时锁定，重复提交被忽略。内部 attempt.seq 不等于请求号。插件的 inputActions.submit() 没有返回句柄。 |
 | 序列化 | 同包 input/facade.ts 469–478、822–848，input/submission-analytics.ts 27–39 | 发送前通知只有时间、模式等信息。引用展开可改变正文。点击统计不能当作写入。 |
@@ -34,7 +34,7 @@
 
 ## 采纳后排队专项验证
 
-Windows · DSH 0.3.0-rc.4 Web · 续笔 0.35.9。使用 [verify_session_events.py](../../dev/verify/verify_session_events.py) 的独立入口，保留默认回归。先确认 dsh 指向预期版本。
+Windows · DSH 0.3.0-rc.4 Web · Quill 0.35.9。使用 [verify_session_events.py](../../dev/verify/verify_session_events.py) 的独立入口，保留默认回归。先确认 dsh 指向预期版本。
 
 ```powershell
 python dev/verify/verify_session_events.py --queue
@@ -42,7 +42,7 @@ python dev/verify/verify_session_events.py
 node --test dev/probes/submission.test.mjs
 ```
 
-续笔在回答期间暂停补写。页面 A 先按 Tab 采纳，页面 B 在同一会话发起另一轮，模拟端点暂缓回复。A 点击排队并操作队列，再放行模拟响应。每例仅一个排队项，核对会话、回显请求号、队列路径、追加事件和最终单段纯文本。合成文本预先列在测试夹具中，宿主回传匹配序号，不传正文或正文哈希。仅限隔离测试，短历史扫描不应照搬到正式插件。
+Quill 在回答期间暂停补写。页面 A 先按 Tab 采纳，页面 B 在同一会话发起另一轮，模拟端点暂缓回复。A 点击排队并操作队列，再放行模拟响应。每例仅一个排队项，核对会话、回显请求号、队列路径、追加事件和最终单段纯文本。合成文本预先列在测试夹具中，宿主回传匹配序号，不传正文或正文哈希。仅限隔离测试，短历史扫描不应照搬到正式插件。
 
 | 采纳后操作 | 相同请求号的用户写入 | 原型提交分类 | 最终文字与采纳后相同 |
 | --- | ---: | --- | --- |

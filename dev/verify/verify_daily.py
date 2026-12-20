@@ -309,7 +309,7 @@ def verify_peer_dock(browser):
         and lifecycle["revived"]["dock"] == 0
         and lifecycle["revived"]["layers"] == 0
     )
-    record("S115 本地停用后续笔 dock 与监听器均被清理且不会被后续槽位变化复活", clean_unload,
+    record("S115 本地停用后 Quill dock 与监听器均被清理且不会被后续槽位变化复活", clean_unload,
            f"停用前 dock={before['dock']} 图层={before['layers']} 监听={before['slot']['listeners']} "
            f"停用后 dock={after['dock']} 图层={after['layers']} 监听={after['slot']['listeners']} "
            f"已解除上沿连接={not after['joined']} 宿主输入框保留={after['card']} "

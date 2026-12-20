@@ -12,7 +12,7 @@
 
 | 来源 | 取舍 |
 | --- | --- |
-| [Gmail Smart Compose，§3–4](https://arxiv.org/pdf/1906.00080) | 参考在相近展示覆盖率下比较命中效果。续笔没有同等的序列置信度与标定数据，不能直接套阈值。 |
+| [Gmail Smart Compose，§3–4](https://arxiv.org/pdf/1906.00080) | 参考在相近展示覆盖率下比较命中效果。Quill 没有同等的序列置信度与标定数据，不能直接套阈值。 |
 | [Continue 补全入口](https://github.com/continuedev/continue/blob/main/core/autocomplete/CompletionProvider.ts)和[请求前过滤](https://github.com/continuedev/continue/blob/main/core/autocomplete/prefiltering/index.ts) | 复用已有状态检查与防抖，明确区分少请求、发了请求后不展示。代码文件规则对聊天草稿不适用。 |
 | [Copilot 反馈研究](https://arxiv.org/abs/2306.04930) | 单独优化采纳可能损害质量。同时看每百次机会的有效建议、越权、空耗和误抑制。 |
 | [文涌论文](https://arxiv.org/pdf/2208.01815)与[中文介绍](https://hub.baai.ac.cn/view/17120) | 分开评估补齐短语和续写新句。自然、流畅也可能违背用户原意。暂不移植检索或训练组件。 |

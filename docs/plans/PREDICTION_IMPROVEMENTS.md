@@ -1,4 +1,4 @@
-# 续笔 0.35.9 之后的预测与补写改进计划
+# Quill 0.35.9 之后的预测与补写改进计划
 
 2026-12-17 · A 阶段已完成首轮验证，见[能力矩阵与测试结果](PREDICTION_EVIDENCE.md)。运行时改进仍为提案。以 [v0.35.9](https://github.com/yugyq/dsh-composer-quill/releases/tag/v0.35.9)（205ef2d）为对照。接续[总计划](PLAN_QUILL_REFACTOR.md)的 02.3，沿用其发布、隐私和回退要求。
 
@@ -8,9 +8,9 @@
 
 ## 一、外部案例与迁移边界
 
-| 案例和一手资料 | 可核查的机制或发现 | 对续笔的启发与限制 |
+| 案例和一手资料 | 可核查的机制或发现 | 对 Quill 的启发与限制 |
 | --- | --- | --- |
-| [Claude Code · Prompt suggestions](https://code.claude.com/docs/en/interactive-mode#prompt-suggestions) | 通过短后台请求建议后续提示，复用会话提示缓存，连续未使用时会降低频率 | 单独核算下一句的额外请求与缓存收益。续笔有结果未知的展示，不能把它们当拒绝。先用明确关闭做离线试验，不能假定 DSH 有相同缓存折扣 |
+| [Claude Code · Prompt suggestions](https://code.claude.com/docs/en/interactive-mode#prompt-suggestions) | 通过短后台请求建议后续提示，复用会话提示缓存，连续未使用时会降低频率 | 单独核算下一句的额外请求与缓存收益。Quill 有结果未知的展示，不能把它们当拒绝。先用明确关闭做离线试验，不能假定 DSH 有相同缓存折扣 |
 | [Codex ACP · AIR 扩展](https://github.com/agentclientprotocol/codex-acp/blob/main/docs/air-extensions.md#predicted-follow-up-prompt) | 新提示开始或预测为空时发送空列表清除旧建议，并避免重复推送。仅适用于该扩展 | 把「没有合适建议」和「请求失败」分开，模拟迟到响应、重挂载和多次清除。这个适配器和 Codex 使用同类底层能力，不能算两次独立的效果证明 |
 | [OpenAI Codex · thread/sample 测试](https://github.com/openai/codex/blob/main/codex-rs/app-server/tests/suite/v2/thread_sample.rs) | 测试覆盖继承上下文、保持原线程不变、局部模型覆盖和阻止 MCP 执行 | 作为宿主能力验收标准。未确认 DSH 提供同等接口，不用创建普通子会话来模拟，也不把完整会话直接复制到外部服务 |
 | [Continue · GeneratorReuseManager](https://github.com/continuedev/continue/blob/main/core/autocomplete/generation/GeneratorReuseManager.ts) | 新前缀与已生成文本匹配且未退格时，可以继续消费同一生成器 | 只试纯追加补写。中文输入法预编辑、整段改写、光标中移与附件变化要独立处理。匹配已显示文字与复用在途流是两件事 |
@@ -23,7 +23,7 @@
 - [请求触发](../REQUEST_TRIGGERS.md)和 [hooks.js](../../client/hooks.js) 已处理回合结束、挂载、草稿变化、409 退避和前缀覆盖。优先标明请求来自哪里。保留暂未就绪时最多六次自动重试的既有行为。
 - [客户端缓存](../../client/config.js)已区分无建议、会话代次及附件。[宿主缓存](../../host/cache.js)还包含对话摘要、模型、语言、思考强度和版本。补充轮次校验不得丢掉这些维度。先查已有保护能否复现缺陷，再决定是否改动。
 - [本地统计](../../host/suggestion-stats.js)以展示为单位处理首次结局，插件撤销单列。[已有基线](QUILL_BASELINE.md)指出空草稿被替换、视图关闭可能没有结局。未知不能推断为忽略。回合、模型请求、独立展示和最终发送分别计数。
-- 只读检查本机 Windows DSH 桌面运行时 0.3.0-rc.3 的 @deepseek-ai 包。dsh-agent-loop/lib/index.js 使用 session/event 并追加 turn/start、turn/end 和 user/message。dsh-api-session-controller/lib/index.js 区分 surfaceOp、source.kind、队列及部分来源的 rpcId。这里只证明运行时存在相关事件，未验证第三方插件权限、跨端关联、事件顺序或稳定性。续笔 [index.js](../../index.js) 当前读取 snapshotEvents 等历史并调用 ctx.llm.stream。未核实有受支持的独立会话采样 API。
+- 只读检查本机 Windows DSH 桌面运行时 0.3.0-rc.3 的 @deepseek-ai 包。dsh-agent-loop/lib/index.js 使用 session/event 并追加 turn/start、turn/end 和 user/message。dsh-api-session-controller/lib/index.js 区分 surfaceOp、source.kind、队列及部分来源的 rpcId。这里只证明运行时存在相关事件，未验证第三方插件权限、跨端关联、事件顺序或稳定性。Quill [index.js](../../index.js) 当前读取 snapshotEvents 等历史并调用 ctx.llm.stream。未核实有受支持的独立会话采样 API。
 
 ## 三、按依赖执行
 

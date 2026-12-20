@@ -1,6 +1,6 @@
 # 采纳、确认写入与完整补写保留
 
-2026-12-18 · 续笔 0.35.9 · DSH 0.3.0-rc.4 · Windows 隔离 Web。开发验证，未接入正式统计。沿用[发送链路审查](SUBMISSION_SOURCE_AUDIT.md)和[项目统计定义](PLAN_QUILL_REFACTOR.md)。
+2026-12-18 · Quill 0.35.9 · DSH 0.3.0-rc.4 · Windows 隔离 Web。开发验证，未接入正式统计。沿用[发送链路审查](SUBMISSION_SOURCE_AUDIT.md)和[项目统计定义](PLAN_QUILL_REFACTOR.md)。
 
 ## 口径
 
