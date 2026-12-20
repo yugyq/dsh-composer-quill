@@ -226,6 +226,45 @@ def verify_spacing(browser):
     record("S113 英文接缝保留用户的空白和缩进", all(a == b for a, b in cases), repr(cases))
 
 
+def verify_ime_dispatch(browser):
+    for case in ("queued", "foreign-end", "late-input"):
+        page = browser.new_page()
+        page.goto(URL)
+        page.wait_for_function("window.__harnessReady === true")
+        page.evaluate("""async scenario => {
+            const el = document.querySelector('[data-composer-input]')
+            const h = window.__harness
+            el.focus()
+            if (scenario === 'queued') {
+                h.type('检查排队中的请求')
+                await new Promise(resolve => setTimeout(resolve, 60))
+            }
+            if (scenario === 'late-input') {
+                el.dispatchEvent(new InputEvent('beforeinput', {
+                    bubbles:true, inputType:'insertCompositionText', isComposing:true
+                }))
+            } else {
+                el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))
+            }
+            if (scenario === 'foreign-end') {
+                document.body.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}))
+            }
+            if (scenario !== 'queued') h.type('检查尚未提交的拼音')
+        }""", case)
+        page.wait_for_timeout(1500)
+        count = page.evaluate("__harness.calls.filter(c => c.mode === 'compose').length")
+        page.evaluate("""() => {
+            document.querySelector('[data-composer-input]').dispatchEvent(
+                new CompositionEvent('compositionend', {bubbles:true}))
+            __harness.type('已经完成输入，请检查这段文字')
+        }""")
+        page.wait_for_timeout(1500)
+        resumed = page.evaluate("__harness.calls.filter(c => c.mode === 'compose').length") - count
+        record("S7b 组字保护 " + case, count == 0 and resumed == 1,
+               f"组字期间请求={count} 提交后请求={resumed}")
+        page.close()
+
+
 def verify_peer_dock(browser):
     page = browser.new_page(viewport={"width": 1100, "height": 720})
     page.goto(URL + "?peer-dock=1")
@@ -280,13 +319,21 @@ def verify_peer_dock(browser):
             }
         }
         const before = { ...domState(), slot: h.slotState() }
+        let layersAtRemoval = null
+        const observer = new MutationObserver(() => {
+            if (!document.querySelector('[data-composer-quill="dock"]')) {
+                layersAtRemoval = layerIds()
+                observer.disconnect()
+            }
+        })
+        observer.observe(document.body, { childList:true, subtree:true })
         const disabled = h.disableQuill()
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
         const after = { ...domState(), slot: h.slotState() }
         const notified = h.pushHostDock('late-host', 5000)
         await new Promise(resolve => requestAnimationFrame(resolve))
         const revived = { ...domState(), slot: h.slotState() }
-        return { before, disabled, after, notified, revived }
+        return { before, disabled, after, notified, revived, layersAtRemoval }
     }""")
     before, after = lifecycle["before"], lifecycle["after"]
     clean_unload = (
@@ -298,6 +345,7 @@ def verify_peer_dock(browser):
         and lifecycle["disabled"]["listeners"] == 0
         and lifecycle["disabled"]["entries"] == []
         and after["dock"] == 0
+        and lifecycle["layersAtRemoval"] == 0
         and after["layers"] == 0
         and not after["joined"]
         and after["card"]
@@ -310,7 +358,7 @@ def verify_peer_dock(browser):
         and lifecycle["revived"]["layers"] == 0
     )
     record("S115 本地停用后 Quill dock 与监听器均被清理且不会被后续槽位变化复活", clean_unload,
-           f"停用前 dock={before['dock']} 图层={before['layers']} 监听={before['slot']['listeners']} "
+           f"移除时图层={lifecycle['layersAtRemoval']} 停用前 dock={before['dock']} 图层={before['layers']} 监听={before['slot']['listeners']} "
            f"停用后 dock={after['dock']} 图层={after['layers']} 监听={after['slot']['listeners']} "
            f"已解除上沿连接={not after['joined']} 宿主输入框保留={after['card']} "
            f"迟到通知后 dock={lifecycle['revived']['dock']} 条目={len(lifecycle['revived']['slot']['entries'])} "
@@ -2955,6 +3003,7 @@ def main() -> int:
 
         verify_prediction_backoff(browser)
         verify_editor_snapshots(browser, errors)
+        verify_ime_dispatch(browser)
         verify_peer_dock(browser)
         verify_copy_and_model_fallback(browser)
         verify_stability(browser)
@@ -2973,7 +3022,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 118
+EXPECTED_SCENARIOS = 121
 
 
 if __name__ == "__main__":

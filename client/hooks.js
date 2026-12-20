@@ -362,6 +362,9 @@
     // Paint the inline ghost while something is visible.
     // Painting belongs to one Session: a switch must not leave the previous ghost on
     // screen while the new composer is being filled in.
+    // The layer sits outside React's tree. Remove it in the unmount commit,
+    // before the host can observe a detached dock with a live suggestion.
+    React.useLayoutEffect(() => () => ghostLayer.clear(), [ghostLayer])
     const paintedSession = React.useRef(sessionId)
     // A dock that has just mounted is the one on screen: it takes the layer from any
     // dock the host left alive behind it, so a stale Session cannot paint here.
@@ -574,12 +577,15 @@
         // Only the composer's own IME session may suppress Tab: a composition
         // anywhere else on the page must not disarm this plugin.
         if (!inOwnEditor(event.target)) return
-        if (event.type === 'compositionstart') {
+        // A dock mounted mid-composition can miss compositionstart.
+        if (event.type === 'compositionstart' || event.isComposing === true) {
           composing.current = true
           ghostLayer.clear()
         }
       }
-      const onCompositionEnd = () => { composing.current = false }
+      const onCompositionEnd = (event) => {
+        if (inOwnEditor(event.target)) composing.current = false
+      }
       const onKeyDown = (event) => {
         if (event.defaultPrevented || composing.current || event.isComposing || event.keyCode === 229) return
         // The dismiss chord works wherever the focus is (issue #11): it only closes this
@@ -898,6 +904,8 @@
         timer.current = setTimeout(() => {
           timer.current = null
           claim.current = { key: '', until: 0 }
+          // The IME may have started after scheduling, with the same DOM text.
+          if (composing.current) return
           const live = latest.current
           if (live.sessionId !== scheduled.sessionId || live.scope !== scheduled.scope ||
               live.attachmentKey !== scheduled.attachmentKey || (!explicit && live.manual)) return
