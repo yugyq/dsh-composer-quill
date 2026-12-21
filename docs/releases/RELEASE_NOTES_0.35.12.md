@@ -1,3 +1,6 @@
+[English](#user-content-english) · [简体中文](#user-content-简体中文)
+
+<a name="english"></a>
 ## English
 
 - Quill stays aligned with the input box when a reply starts or the goal bar appears or disappears.
@@ -6,6 +9,7 @@
 - When the current conversation’s `/` or `@` menu is open, DSH handles Tab, Shift+Tab, Enter, Escape and the arrow keys. Menus in other conversations do not block acceptance.
 - While DSH locks the input box to submit a message or run a command, Quill clears suggestions and blocks acceptance and undo. Late responses cannot change the submitted draft or count as accepted.
 
+<a name="简体中文"></a>
 ## 简体中文
 
 - 修复回复开始、目标进度条出现或消失时，提示栏偏离输入框的问题。
