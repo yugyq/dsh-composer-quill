@@ -4,7 +4,7 @@
     `
 
     function GhostDock(props) {
-      const { session, input, inputActions, t, attachments } = props
+      const { session, input, inputActions, t, attachments, menus } = props
       const [ghost] = React.useState(() => props.ghost ?? createGhostStore())
       const config = props.config ?? defaultConfig()
       const settings = React.useSyncExternalStore(config.subscribe, config.getSnapshot)
@@ -17,6 +17,8 @@
         ? session.sessionId
         : (typeof session?.id === 'string' ? session.id : null)
       const running = session?.running === true
+      const phase = typeof input?.phase === 'string' ? input.phase : 'plain'
+      const locked = submissionLocked(phase)
       // The composer can hold invisible characters (Lexical inserts zero-width
       // spaces around widgets): they must not make an empty composer look
       // non-empty, or the next-message prediction is suppressed forever.
@@ -33,7 +35,7 @@
       // the `restored-` prefix keeps it out of the host's `<hash>-<seq>` namespace.
       const restoredSeq = React.useRef(0)
       const hydrateStored = (kind, forDraft) => {
-        if (!enabled || sessionId === null) return false
+        if (!enabled || sessionId === null || locked) return false
         const attachmentKey = latest.current.attachmentKey ?? ''
         // The Host has the last word: once it says this Session has nothing to
         // open with, storage must not hand an older line back.
@@ -99,16 +101,23 @@
         return stop
       }, [attachments, hasAttachments, attachmentKey])
       const scope = configScope(settings)
-      latest.current = { scope, sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
+      latest.current = { scope, sessionId, running, phase, locked, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
       const layer = React.useRef(null)
       if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '', props.placeholder)
       const ghostLayer = layer.current
       const dockRef = React.useRef(null)
+      // The host slot can replace the row DOM node without remounting this component.
+      // Keep that live node in state so alignment reattaches instead of observing a detached row.
+      const [dockRow, setDockRow] = React.useState(null)
+      const bindDock = React.useCallback((node) => {
+        dockRef.current = node
+        setDockRow(previous => previous === node ? previous : node)
+      }, [])
       const suggestionRef = React.useRef(null)
       const shownIds = React.useRef(new Set())
       const reportShown = React.useCallback(() => {
         const live = latest.current
-        if (document.visibilityState === 'hidden') return
+        if (live.locked === true || document.visibilityState === 'hidden') return
         const id = ghost.suggestionId()
         if (id === '' || shownIds.current.has(id)) return
         const visible = [suggestionRef.current, ghostLayer.suggestionElement()].some((element) => {
@@ -148,6 +157,19 @@
           timer.current = null
         }
       }, [])
+
+      // The Host owns the draft from Submit until the attempt settles. Drop the
+      // proposal and abort late work without counting a user dismissal; any
+      // still-pending fetch is invalidated by `locked` in stillCurrent().
+      React.useEffect(() => {
+        if (!locked) return
+        stopTimer()
+        ghost.cancel(sessionId ?? undefined)
+        ghost.clear(sessionId ?? undefined)
+        ghostLayer.clear()
+        lastRequested.current = null
+        retriedFor.current = null
+      }, [locked, sessionId, ghost, ghostLayer, stopTimer])
 
       /**
        * "Followed" is the third outcome: the suggestion was on screen, nobody pressed
@@ -225,7 +247,7 @@
       const learnedShown = React.useRef(null)
       const dockRefs = { timer, lastRequested, retriedFor, composing, notLive, servedFromStore, lastCall, historyRef }
       const { request } = useGhostRequests({
-        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, sessionId, settings, scope,
+        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, locked, sessionId, settings, scope,
         dockBooking, sendDock, report, stopTimer, domDraft, refs: dockRefs,
       })
 
@@ -260,7 +282,7 @@
 
       // Typing drives the compose request (debounced on the settled draft).
       useTypingRequest({
-        draft, enabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
+        draft, enabled, sessionId, running, locked, settings, state, dockBooking, sendDock, attachmentKey, latest,
         ghost, hydrateStored, report, request, composing, imePending: imeActive || settling, composeEnabled, scope, stopTimer, refs: { lastRequested },
       })
 
@@ -338,11 +360,12 @@
       // The candidates belong to the Session that asked for them: after a switch the
       // store still holds the previous one's, and an empty composer makes every other
       // condition true (issue #10).
-      const nextActive = !imeActive && nextVisible({
+      const nextActive = !locked && !imeActive && nextVisible({
         nextEnabled, running, draftEmpty, kind: state.kind, sessionId,
         storeSessionId: state.sessionId, current, alreadyInEditor, editorText: liveText,
       })
-      const composeActive = !imeActive && composeVisible({
+      // A whole-draft rewrite cannot preserve inline files or quotes.
+      const composeActive = !locked && !imeActive && composeVisible({
         composeEnabled,
         running,
         kind: state.kind,
@@ -353,10 +376,10 @@
         tail: remainder,
         fresh,
         draftBase,
-      })
+      }) && (remainder !== '' || !hasInlineObjects(composerForDock(sessionId)))
       // Model proposal first; while it is missing, the user's own history fills
       // the gap instantly (no request, no debounce).
-      const historyMatch = enabled && !imeActive && !running && !nextActive && !composeActive
+      const historyMatch = enabled && !locked && !imeActive && !running && !nextActive && !composeActive
         && history.sessionId === sessionId
         && dockBooking.current.dismissed !== draft && dockBooking.current.dismissed !== draftBase
         ? /** @type {{ tail: string } | null} */ (bestHistoryMatch(history.items, draftBase))
@@ -392,10 +415,16 @@
         // just typed on screen a second time.
         const editor = composerEditor(live.sessionId, inputActions)
         if (editor === null) return false
+        // Submission owns the read-only draft: leave Enter/Tab/clicks to the
+        // Host and record neither an acceptance nor an empty shortcut.
+        if (live.locked === true || !editor.isEditable()) return null
+        // A text selection is left for the user's next input. Returning null
+        // also tells Tab not to claim this key or record a failed shortcut.
+        if (editor.selectionActive()) return null
         const editorNow = editor.readDraft()
         reportShown()
         const acceptedId = ghost.suggestionId()
-        const afterInsert = (applied, path) => {
+        const afterInsert = (applied, path, insertedSpan = null) => {
           const shown = learnedShown.current
           if (shown !== null && shown.consumed !== true) {
             shown.consumed = true
@@ -430,7 +459,7 @@
           ghostLayer.clear()
           // Keep what it took to get here: the chip offers undo for a few seconds, and the
           // native undo stack only covers the insertText path.
-          setUndoOffer({ id: acceptedId, before: editorNow, after: applied, at: Date.now(), sessionId: live.sessionId, path, attachmentKey: live.attachmentKey })
+          setUndoOffer({ id: acceptedId, before: editorNow, after: applied, at: Date.now(), sessionId: live.sessionId, path, insertedSpan, attachmentKey: live.attachmentKey })
           editor.focus()
           return true
         }
@@ -501,6 +530,7 @@
           const offer = undoOffer
           const editor = composerEditor(sessionId, inputActions)
           if (offer === null || offer.sessionId !== sessionId || editor === null) return false
+          if (latest.current.locked === true || !editor.isEditable()) return false
           // The chip may still be on screen for a render after the draft moved (a Host
           // that reports late, an attachment that changed). Refuse rather than write
           // `before` over text this offer never described.
@@ -525,7 +555,7 @@
          */
         const retry = React.useCallback(() => {
           const live = latest.current
-          if (!live.enabled || live.sessionId === null || live.running === true) return false
+          if (!live.enabled || live.sessionId === null || live.running === true || live.locked === true) return false
           retriedFor.current = null
           request('compose', live.draft, true, 0, true)
           return true
@@ -557,14 +587,14 @@
       useComposerKeys({
         visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef,
         composing, latest, lastRequested, request, sendDock, report,
-        keys: settings.keys ?? DEFAULT_KEYS,
+        keys: settings.keys ?? DEFAULT_KEYS, nativeMenu: menus,
       })
 
       // Only long next-message predictions need more than one row.
       const statusText = nextActive ? current : (composeActive || historyActive) ? proposal : ''
       const suggestionId = nextActive || composeActive ? ghost.suggestionId() : ''
       React.useEffect(() => { reportShown() }, [reportShown, suggestionId, statusText])
-      const ownsStatus = !running && sessionId !== null && state.sessionId === sessionId
+      const ownsStatus = !running && !locked && sessionId !== null && state.sessionId === sessionId
       const canShowStatus = state.kind === 'compose' ? composeEnabled && !draftEmpty : nextEnabled && draftEmpty
       const failureText = ownsStatus && canShowStatus && state.phase === 'error' && typeof state.error === 'string'
         && (forDraft === draftBase || forDraft === draft)
@@ -613,10 +643,10 @@
 
       const kind = statusChipKind({
         pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyRequest !== expiredEmptyRequest,
-        undo: !running && undoOffer !== null, suggestion: statusText,
+        undo: !running && !locked && undoOffer !== null, suggestion: statusText,
       })
-      useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer)
-      const reservePreview = (imeActive || (settling && !liveText.trim())) && !running && nextEnabled && !nextActive
+      useDockAlignment(dockRef, dockRow, sessionId, enabled, composing, bumpEditorText, ghostLayer)
+      const reservePreview = (imeActive || (settling && !liveText.trim())) && !running && !locked && nextEnabled && !nextActive
       React.useLayoutEffect(() => {
         const row = dockRef.current
         if (!row) return
@@ -642,7 +672,7 @@
           if (growth && field.style.minHeight === growth.height) field.style.minHeight = growth.original
         }
       }, [reservePreview, nextActive, sessionId, composing, enabled, ghostLayer])
-      if (!enabled) return null
+      if (!enabled || locked) return null
       const position = nextActive && items.length > 1
         ? t('hint.position').replace('{index}', String(state.index + 1)).replace('{total}', String(items.length))
         : ''
@@ -680,7 +710,7 @@
           // Which Session this dock speaks for. The layer uses it to find the
           // composer it belongs to instead of the first one in the document.
           'data-session': sessionId === null || sessionId === undefined ? '' : String(sessionId),
-          ref: dockRef,
+          ref: bindDock,
           style: {
             display: 'flex',
             position: 'relative',

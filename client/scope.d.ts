@@ -22,6 +22,8 @@ declare function requestSignature(draft: string, attachmentKey: string): string
 declare function signatureAttachmentKey(signature: string | null): string
 declare function layerStats(): { layers: number | null, sessions: string[] }
 declare function browserLocale(): string
+declare function nativeMenuOwnsKey(event: Pick<KeyboardEvent, 'key'>): boolean
+declare function submissionLocked(phase: string | undefined): boolean
 declare function require(name: string): any
 declare module 'react'
 declare function bestHistoryMatch(items: string[], draft: string): { tail: string } | null

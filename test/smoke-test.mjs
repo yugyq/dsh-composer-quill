@@ -1088,7 +1088,7 @@ check('an accept clears the "already asked" mark so the new draft gets asked', (
   // not — the Host answered the draft *before* the insert. Clearing the mark is
   // what lets the typing effect ask again; a source assertion is the only way to
   // see it without a browser, and the behaviour is covered by S75.
-  const idx = dock.indexOf('const afterInsert = (applied, path) => {')
+  const idx = dock.indexOf('const afterInsert = ')
   assert.ok(idx > 0, 'afterInsert not found')
   const body = dock.slice(idx, idx + 3400)
   // The ask is deferred, not dropped: the draft an accept produced is parked until the
@@ -1110,6 +1110,100 @@ check('every accept is reported, whether or not capture is on', () => {
   assert.equal(before.includes("typeof live.sessionId === 'string'"), true, 'the adopted beacon needs a session')
 })
 
+check('inline objects never fall back to plain-text replacement or unverified undo', () => {
+  const geometry = readFileSync(new URL('../client/geometry.js', import.meta.url), 'utf8')
+  const atom = { nodeType: 1, matches: () => true }
+  const block = { tagName: 'P', childNodes: [atom, { nodeType: 3, nodeValue: '📚abc' }] }
+  const node = { firstElementChild: block, childElementCount: 1, querySelector: () => atom }
+  const editorFor = runInNewContext(geometry + '\ncomposerEditor', {
+    composerForDock: () => node, Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+    followRemainder: () => ' tail',
+  })
+  let selection = { start: 2, end: 2, draftRev: 9 }
+  let insertedSpan
+  const edits = []
+  const actions = {
+    captureInsertion: () => selection,
+    insertText: (text, span) => { edits.push([text, span.start, span.end, span.draftRev]); return text !== '' },
+    setDraft: () => assert.fail('a text replacement would flatten inline objects'),
+  }
+  const editor = editorFor('s', actions)
+  const append = () => editor.append('full', 'before', (after, path, span) => { insertedSpan = span; return true })
+  assert.equal(editor.replace('rewritten'), false)
+  assert.equal(editor.restore({ path: 'setDraft', before: 'plain' }), false)
+  assert.equal(editorFor('s', {}).append('full', 'before', () => true), false)
+  selection.end = 3
+  assert.equal(append(), false)
+  selection.end = 2
+  node.contentEditable = 'false'
+  assert.equal(append(), false)
+  node.contentEditable = 'true'
+  assert.equal(append(), true)
+  assert.deepEqual(edits, [[' tail', 6, 6, 9]])
+  block.childNodes[1].nodeValue += ' tail'
+  const offer = { path: 'insert', insertedSpan }
+  selection = { start: 0, end: 0, draftRev: 12 }
+  assert.equal(editor.restore(offer), false)
+  assert.equal(edits.length, 1)
+  selection.draftRev = 10
+  assert.equal(editor.restore(offer), false)
+  assert.deepEqual(edits[1], ['', 6, 11, 10])
+  node.querySelector = () => null
+  assert.equal(editorFor('s', actions).restore(offer), false)
+  assert.equal(edits.length, 2)
+})
+
+check('a non-collapsed selection in the composer pauses every acceptance path', () => {
+  const geometry = readFileSync(new URL('../client/geometry.js', import.meta.url), 'utf8')
+  const textNode = { nodeType: 3, nodeValue: 'abcdef' }
+  const outside = {}
+  const node = {
+    firstElementChild: { tagName: 'P', childNodes: [textNode] }, childElementCount: 1,
+    querySelector: () => null, contentEditable: 'true',
+    contains: value => value === node || value === textNode,
+  }
+  let range = { collapsed: false, startContainer: textNode, endContainer: textNode }
+  let selection = { rangeCount: 1, getRangeAt: () => range }
+  const window = { getSelection: () => selection }
+  let span = { start: 2, end: 4, draftRev: 7 }
+  const edits = []
+  const accepted = []
+  const actions = {
+    captureInsertion: () => span,
+    insertText: (text, at) => { edits.push(['insert', text, at.start, at.end, at.draftRev]); return true },
+    setDraft: text => { edits.push(['replace', text]) },
+  }
+  const editor = runInNewContext(geometry + '\ncomposerEditor', {
+    composerForDock: () => node, window, Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+    followRemainder: () => ' tail',
+  })('s', actions)
+  const mark = (after, path) => { accepted.push([after, path]); return true }
+  assert.equal(editor.selectionActive(), true)
+  assert.equal(editor.append('abcdef tail', 'abcdef', mark), false)
+  assert.equal(editor.insert('!'), false)
+  assert.equal(editor.replace('replacement'), false)
+  assert.deepEqual(edits, [])
+  assert.deepEqual(accepted, [])
+
+  // A selection in the chat or another pane is not this composer's range,
+  // even when the host still remembers an old span from this editor.
+  range = { collapsed: false, startContainer: outside, endContainer: outside }
+  assert.equal(editor.selectionActive(), false)
+  // With no DOM selection exposed, the revision-guarded host span is the fallback.
+  selection = null
+  assert.equal(editor.selectionActive(), true)
+  assert.equal(editor.append('abcdef tail', 'abcdef', mark), false)
+
+  // Collapsing the range restores append, next-message insertion and rewrite.
+  span = { start: 4, end: 4, draftRev: 7 }
+  assert.equal(editor.selectionActive(), false)
+  assert.equal(editor.append('abcdef tail', 'abcdef', mark), true)
+  assert.equal(editor.insert('!'), true)
+  assert.equal(editor.replace('replacement'), true)
+  assert.deepEqual(edits, [['insert', ' tail', 4, 4, 7], ['insert', '!', 4, 4, 7], ['replace', 'replacement']])
+  assert.equal(accepted.length, 1)
+})
+
 check('only an empty or refused acceptance reports tab-empty, and only insertion consumes Tab', () => {
   const hooks = readFileSync(new URL('../client/hooks.js', import.meta.url), 'utf8')
   const editor = {}
@@ -1121,6 +1215,7 @@ check('only an empty or refused acceptance reports tab-empty, and only insertion
     composerForDock: () => editor,
     DEFAULT_KEYS: { accept: 'Tab', manual: 'Space', dismiss: 'Escape' },
     eventMatchesHotkey: (event, key) => event.key === key,
+    nativeMenuOwnsKey: event => ['Tab', 'Escape', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key),
   })
   for (const visible of [true, false]) {
     for (const result of visible ? [true, false, null] : [false, null]) {
@@ -1456,6 +1551,61 @@ fixtureReset = () => {
 const moduleExports = globalThis.__ghostFactory.factory((name) => {
   if (name === 'react') return fakeReact
   throw new Error(`unexpected require(${name})`)
+})
+
+check('native input menus are read per Session and optional on older hosts', () => {
+  const { inputMenuPort, nativeMenuOwnsKey } = moduleExports.__test
+  const scopes = { 's-open': { id: 'open' }, 's-closed': { id: 'closed' }, 's-gone': { id: 'gone' } }
+  const controllers = {
+    open: { menu: { getSnapshot: () => ({ open: true }) } },
+    closed: { menu: { getSnapshot: () => ({ open: false }) } },
+  }
+  const asked = []
+  const triggers = {
+    sessionOf(actx) {
+      asked.push(actx.id)
+      if (actx.id === 'gone') throw new Error('scope was disposed')
+      return controllers[actx.id]
+    },
+  }
+  const sessions = { scope: id => scopes[id] }
+  const ctx = { get: name => name === 'inputTriggers' ? triggers : name === 'sessions' ? sessions : undefined }
+  const port = inputMenuPort(ctx)
+  assert.equal(port.isOpen('s-open'), true)
+  assert.equal(port.isOpen('s-closed'), false)
+  assert.equal(port.isOpen('s-missing'), false)
+  assert.equal(port.isOpen('s-gone'), false)
+  assert.equal(port.isOpen(''), false)
+  assert.deepEqual(asked, ['open', 'closed', 'gone'])
+  assert.equal(inputMenuPort({ get: () => ({}) }).isOpen('s-open'), false)
+  assert.equal(inputMenuPort(null).isOpen('s-open'), false)
+  const owns = key => nativeMenuOwnsKey({ key })
+  for (const key of ['Tab', 'Escape', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) {
+    assert.equal(owns(key), true, key)
+  }
+  for (const key of [' ', 'a', 'Backspace', 'Home']) assert.equal(owns(key), false, key)
+})
+
+check('only Host submit phases lock the composer, not an assistant reply alone', () => {
+  const { submissionLocked } = moduleExports.__test
+  for (const phase of ['adjudicating', 'submitting', 'sending']) assert.equal(submissionLocked(phase), true, phase)
+  for (const phase of ['plain', 'claimed', 'running', 'idle', '', undefined]) {
+    assert.equal(submissionLocked(phase), false, String(phase))
+  }
+  // The DOM check is the second fence if the phase prop has not rendered yet.
+  const geometry = readFileSync(new URL('../client/geometry.js', import.meta.url), 'utf8')
+  const node = {
+    contentEditable: 'true', isContentEditable: true, getAttribute: name => name === 'contenteditable' ? 'true' : null,
+    firstElementChild: null, childElementCount: 0, querySelector: () => null, childNodes: [], contains: () => false,
+  }
+  const editor = runInNewContext(geometry + '\ncomposerEditor', {
+    composerForDock: () => node, Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
+  })('s', {})
+  assert.equal(editor.isEditable(), true)
+  node.contentEditable = 'false'
+  node.getAttribute = name => name === 'contenteditable' ? 'false' : null
+  node.isContentEditable = false
+  assert.equal(editor.isEditable(), false)
 })
 
 check('a stored suggestion keeps the draft out of the storage key', () => {

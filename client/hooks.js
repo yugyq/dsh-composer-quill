@@ -102,9 +102,9 @@
       return tracker.has(composerForDock(sessionId))
     }
 
-    function useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer) {
+    function useDockAlignment(dockRef, dockRow, sessionId, enabled, composing, bumpEditorText, ghostLayer) {
       React.useLayoutEffect(() => {
-        const row = dockRef.current
+        const row = dockRow ?? dockRef.current
         if (row === null || typeof ResizeObserver !== 'function') return undefined
         const frame = row.querySelector('[data-composer-quill="dock-frame"]')
         let editor = null
@@ -188,7 +188,7 @@
           window.removeEventListener('resize', update)
           window.removeEventListener('focusin', update)
         }
-      }, [dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer])
+      }, [dockRow, dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer])
     }
 
     /** Composer-dock entry. */
@@ -652,7 +652,7 @@
      * arrows cycle, Ctrl+Shift+Space asks by hand. IME composition suppresses all of it.
      */
     function useComposerKeys(input) {
-      const { visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef, composing, latest, lastRequested, request, sendDock, report } = input
+      const { visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef, composing, latest, lastRequested, request, sendDock, report, nativeMenu } = input
       const keys = input.keys ?? DEFAULT_KEYS
       const acceptKey = keys.accept ?? DEFAULT_KEYS.accept
       const dismissKey = keys.dismiss ?? DEFAULT_KEYS.dismiss
@@ -687,6 +687,12 @@
       }
       const onKeyDown = (event) => {
         if (event.defaultPrevented || isComposing(composing, latest.current.sessionId) || event.isComposing || event.keyCode === 229) return
+        // While the Host owns the read-only draft for submission, no plugin
+        // shortcut (including its manual request or Enter dismissal) applies.
+        if (latest.current?.locked === true) return
+        // The native slash/reference menu gets first use of its own keys for
+        // this Session; plugin suggestions stay visible and resume afterwards.
+        if (nativeMenuOwnsKey(event) && nativeMenu?.isOpen?.(latest.current?.sessionId) === true) return
         // The dismiss chord works wherever the focus is (issue #11): it only closes this
         // dock's layer, so it cannot disturb another pane or swallow that pane's keys.
         // It does yield to someone else's field or dialog (issue #19) — the user is
@@ -763,7 +769,7 @@
       return () => {
         window.removeEventListener('keydown', onKeyDown, true)
       }
-    }, [visible, nextActive, items.length, ghost, ghostLayer, dismissAll, acceptKey, dismissKey, manualKey])
+    }, [visible, nextActive, items.length, ghost, ghostLayer, dismissAll, acceptKey, dismissKey, manualKey, nativeMenu])
     }
 
     /**
@@ -773,7 +779,7 @@
      */
     function useGhostRequests(input) {
       const {
-        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, sessionId, settings, scope,
+        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, locked, sessionId, settings, scope,
         dockBooking, sendDock, report, stopTimer, domDraft, refs,
       } = input
       // The caller owns every one of these: the Session effect, the typing effect and
@@ -799,7 +805,7 @@
           state.timer = null
           lastRequested.current = null
           const live = latest.current
-          if (!live.enabled || live.running || live.manual || live.sessionId === null) return
+          if (!live.enabled || live.running || live.locked || live.manual || live.sessionId === null) return
           // The safety net only asks about non-empty drafts, so an empty composer
           // would never recover without this explicit retry.
           if (live.draftEmpty) requestRef.current?.('next', '', true)
@@ -828,7 +834,7 @@
       const stillCurrent = (live, epoch) => {
         const now = latest.current
         return now.sessionId === live.sessionId && now.attachmentKey === live.attachmentKey &&
-          now.scope === live.scope && configScope() === live.scope && syncEpoch(live.sessionId) === epoch
+          now.scope === live.scope && now.locked !== true && configScope() === live.scope && syncEpoch(live.sessionId) === epoch
       }
       const composeStream = React.useCallback((live, draftNow) => {
           lastRequested.current = requestSignature(draftNow, live.attachmentKey)
@@ -987,6 +993,7 @@
 
       const request = React.useCallback((mode, forDraft, force = false, delayOverride = null, explicit = false) => {
         if (latest.current.manual && !explicit) return
+        if (latest.current.locked === true) return
         const scheduled = latest.current
         stopTimer()
         // Claim the draft now, not when the call actually starts: the safety net polls
@@ -999,6 +1006,7 @@
           claim.current = { key: '', until: 0 }
           // The IME may have started after scheduling, with the same DOM text.
           const live = latest.current
+          if (live.locked === true) return
           if (isComposing(composing, live.sessionId)) return
           if (live.sessionId !== scheduled.sessionId || live.scope !== scheduled.scope ||
               live.attachmentKey !== scheduled.attachmentKey || (!explicit && live.manual)) return
@@ -1075,7 +1083,7 @@
   
       const retryTimer = React.useRef(null)
       React.useEffect(() => {
-        if (!composeEnabled || running || sessionId === null || settings.mode === 'manual') return undefined
+        if (!composeEnabled || running || locked || sessionId === null || settings.mode === 'manual') return undefined
         if (state.phase !== 'error' || state.kind !== 'compose') return undefined
         const failedFor = state.request !== null && state.request !== undefined ? state.request.draft : ''
         if (failedFor !== draft || retriedFor.current === draft) return undefined
@@ -1093,7 +1101,7 @@
             retryTimer.current = null
           }
         }
-      }, [state.phase, state.kind, state.request, draft, enabled, composeEnabled, running, sessionId, request, settings.mode, scope])
+      }, [state.phase, state.kind, state.request, draft, enabled, composeEnabled, running, locked, sessionId, request, settings.mode, scope])
       React.useEffect(() => () => {
         stopTimer()
         if (retryTimer.current !== null) clearTimeout(retryTimer.current)
@@ -1108,7 +1116,7 @@
           if (typeof window.setInterval !== 'function') return undefined
           const interval = window.setInterval(() => {
             const live = latest.current
-            if (!live.composeEnabled || live.running || live.sessionId === null || live.manual) return
+            if (!live.composeEnabled || live.running || live.locked || live.sessionId === null || live.manual) return
             if (isComposing(composing, live.sessionId)) return
             // This dock's own composer, never "the focused one": the safety net used
             // to pick up another pane's unsent draft and ask about it as this
@@ -1233,7 +1241,7 @@
     /** Typing drives the compose request: debounced on the settled draft. */
     function useTypingRequest(passed) {
       const {
-        draft, composeEnabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
+        draft, composeEnabled, sessionId, running, locked, settings, state, dockBooking, sendDock, attachmentKey, latest,
         ghost, hydrateStored, report, request, composing, imePending, scope, stopTimer, refs,
       } = passed
       const { lastRequested } = refs
@@ -1259,7 +1267,7 @@
         React.useEffect(() => {
           // Preedit text is neither a settled draft nor a rejection of a suggestion.
           if (imePending || isComposing(composing, sessionId)) return
-          cadence.current = composeEnabled && !running && settings.mode !== 'manual'
+          cadence.current = composeEnabled && !running && !locked && settings.mode !== 'manual'
             ? typingCadence(cadence.current, { draft, sessionId, attachmentKey, debounceMs: settings.debounceMs, at: Date.now() })
             : null
           if (draft.trim() !== '') sendDock({ type: 'typed' })
@@ -1273,7 +1281,7 @@
               reason: 'typed-over',
             })
           }
-          if (!composeEnabled || sessionId === null || running || settings.mode === 'manual') return
+          if (!composeEnabled || sessionId === null || running || locked || settings.mode === 'manual') return
           if (draft.trim().length < MIN_DRAFT_CHARS) {
             if (dockBooking.current.hadDraft) stopTimer()
             // Only this Session's compose answer may be dropped here: right after a switch
@@ -1352,7 +1360,7 @@
           const adaptive = pause != null && requestDelay('compose', draft, settings.debounceMs) < pause ? pause : null
           request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : adaptive)
           // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [draft, attachmentKey, composeEnabled, sessionId, running, settings.mode, scope, imePending])
+        }, [draft, attachmentKey, composeEnabled, sessionId, running, locked, settings.mode, scope, imePending])
     }
 
     /** One diagnostic line at mount: which props arrived, and whether the Session exists. */
@@ -1378,4 +1386,3 @@
           })
           // eslint-disable-next-line react-hooks/exhaustive-deps
     }
-

@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'composer-quill'
     const BUILD = '0.35.11'
-    const CLIENT_REVISION = '1fc41812ad8f'
+    const CLIENT_REVISION = 'bd122db30414'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -40,6 +40,45 @@ window.__ModuleLoader__.load({
       } catch {
         return ''
       }
+    }
+
+    /**
+     * Read-only view of DSH's per-Session native input-trigger menu. Older
+     * hosts may not expose these optional services, so absence means closed.
+     */
+    function inputMenuPort(ctx) {
+      const service = (name) => {
+        try {
+          const found = typeof ctx?.get === 'function' ? ctx.get(name) : undefined
+          if (found !== undefined && found !== null) return found
+        } catch { /* optional service unavailable */ }
+        try { return ctx?.[name] } catch { return undefined }
+      }
+      return {
+        isOpen(sessionId) {
+          if (typeof sessionId !== 'string' || sessionId === '') return false
+          try {
+            const triggers = service('inputTriggers')
+            const sessions = service('sessions')
+            if (typeof triggers?.sessionOf !== 'function' || typeof sessions?.scope !== 'function') return false
+            const actx = sessions.scope(sessionId)
+            if (actx === undefined || actx === null) return false
+            return triggers.sessionOf(actx)?.menu?.getSnapshot?.()?.open === true
+          } catch {
+            return false
+          }
+        },
+      }
+    }
+
+    function nativeMenuOwnsKey(event) {
+      return event.key === 'Tab' || event.key === 'Escape' || event.key === 'Enter'
+        || event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+    }
+
+    /** Host submit phases that make the current composer read-only. */
+    function submissionLocked(phase) {
+      return phase === 'adjudicating' || phase === 'submitting' || phase === 'sending'
     }
 
     const TOKEN_GLOBAL = '__DSH_COMPOSER_QUILL_TOKEN__'
@@ -2595,6 +2634,29 @@ const COVERED_DEBOUNCE_MS = 1200
         return rest.toString().trim() === '' ? 'end' : 'inside'
       }
 
+    const referenceSelector = '[data-composer-chip], [data-composer-quote]'
+    function hasInlineObjects(node) {
+      return Boolean(node?.querySelector?.(referenceSelector + ', [data-lexical-decorator], [contenteditable="false"]'))
+    }
+
+    // DSH TokenSpan counts every chip as one UTF-16 unit, not its displayed
+    // label. Mirror the editor projection only for the known Lexical layout.
+    function referenceEnd(node) {
+      const block = node.firstElementChild
+      if (node.childElementCount !== 1 || block?.tagName !== 'P') return null
+      let end = 0
+      for (const child of block.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) end += child.nodeValue.length
+        else if (child.nodeType !== Node.ELEMENT_NODE) return null
+        else if (child.matches(referenceSelector)) end++
+        else if (child.tagName === 'BR') {
+          if (child.nextSibling) end++
+        } else if (child.hasAttribute('data-lexical-text') && !child.childElementCount) end += child.textContent.length
+        else return null
+      }
+      return end
+    }
+
     // Resolve once per user action. A pane can change its DOM node between
     // renders, but selection, insertion and undo must all target the same node.
     function composerEditor(sessionId, actions) {
@@ -2602,13 +2664,46 @@ const COVERED_DEBOUNCE_MS = 1200
       if (node === null) return null
       const readDraft = () => domDraft(node)
       const focus = () => node.focus()
-      const replace = (text) => typeof actions?.setDraft === 'function' && actions.setDraft(text) !== false
-      const insert = (text) => typeof actions?.insertText === 'function'
+      const isEditable = () => node.contentEditable !== 'false'
+        && node.getAttribute?.('contenteditable') !== 'false' && node.isContentEditable !== false
+      const structured = hasInlineObjects(node)
+      // A selected range is the user's next edit. Async suggestions must not
+      // replace it, and the DOM selection is authoritative while it belongs to
+      // this composer. Fall back to the host span when no DOM selection is exposed.
+      const selectionActive = () => {
+        const selection = typeof window !== 'undefined' ? window.getSelection?.() : null
+        if (selection !== null && selection !== undefined && selection.rangeCount > 0) {
+          const range = selection.getRangeAt(0)
+          if (range !== null && range !== undefined && node.contains(range.startContainer) && node.contains(range.endContainer)) {
+            return !range.collapsed
+          }
+          return false
+        }
+        try {
+          const span = actions?.captureInsertion?.()
+          return Number.isSafeInteger(span?.start) && Number.isSafeInteger(span?.end) && span.end > span.start
+        } catch {
+          return false
+        }
+      }
+      const replace = (text) => !selectionActive() && !structured && typeof actions?.setDraft === 'function' && actions.setDraft(text) !== false
+      const insert = (text) => !selectionActive() && !structured && typeof actions?.insertText === 'function'
         && actions.insertText(text, actions.captureInsertion?.()) !== false
       const append = (full, before, accepted) => {
+        if (selectionActive()) return false
         const chunk = followRemainder(full, before)
         if (chunk === '') return false
         const after = before + chunk
+        if (structured) {
+          const span = actions?.captureInsertion?.()
+          const start = referenceEnd(node)
+          if (start === null || !Number.isSafeInteger(span?.draftRev) || !Number.isSafeInteger(span.start) ||
+              span.start !== span.end || span.start < 0 || span.start > start ||
+              typeof actions?.insertText !== 'function' || node.contentEditable === 'false') return false
+          if (!actions.insertText(chunk, { ...span, start, end: start })) return false
+          // One content change advances draftRev once. Caret moves do not.
+          return accepted(after, 'insert', { start, end: start + chunk.length, draftRev: span.draftRev + 1 })
+        }
         // A completion always belongs at the end, even with the caret inside.
         if (caretPlacement(node) === 'inside' && typeof actions?.setDraft === 'function') {
           return replace(after) && accepted(after, 'setDraft')
@@ -2616,13 +2711,21 @@ const COVERED_DEBOUNCE_MS = 1200
         return insert(chunk) && accepted(after, 'insert')
       }
       const restore = (offer) => {
+        // Never roll back a rich draft through setDraft, even if the host
+        // refuses the edit or the current pane has since lost its chips.
+        if (offer.insertedSpan || structured) {
+          const span = offer.insertedSpan
+          if (!structured || !span || node.contentEditable === 'false' || referenceEnd(node) !== span.end ||
+              actions?.captureInsertion?.()?.draftRev !== span.draftRev) return false
+          return actions.insertText?.('', span) === true
+        }
         if (offer.path === 'insert') {
           try { focus(); document.execCommand('undo') } catch { /* older engines */ }
           if (readDraft() === offer.before) return true
         }
         return replace(offer.before)
       }
-      return { readDraft, focus, replace, insert, append, restore }
+      return { readDraft, focus, isEditable, selectionActive, replace, insert, append, restore }
     }
 // --- ghost-layer.js — concatenated into client.js by dev/tools/build-client.mjs ---
     /**
@@ -3386,9 +3489,9 @@ const COVERED_DEBOUNCE_MS = 1200
       return tracker.has(composerForDock(sessionId))
     }
 
-    function useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer) {
+    function useDockAlignment(dockRef, dockRow, sessionId, enabled, composing, bumpEditorText, ghostLayer) {
       React.useLayoutEffect(() => {
-        const row = dockRef.current
+        const row = dockRow ?? dockRef.current
         if (row === null || typeof ResizeObserver !== 'function') return undefined
         const frame = row.querySelector('[data-composer-quill="dock-frame"]')
         let editor = null
@@ -3472,7 +3575,7 @@ const COVERED_DEBOUNCE_MS = 1200
           window.removeEventListener('resize', update)
           window.removeEventListener('focusin', update)
         }
-      }, [dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer])
+      }, [dockRow, dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer])
     }
 
     /** Composer-dock entry. */
@@ -3936,7 +4039,7 @@ const COVERED_DEBOUNCE_MS = 1200
      * arrows cycle, Ctrl+Shift+Space asks by hand. IME composition suppresses all of it.
      */
     function useComposerKeys(input) {
-      const { visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef, composing, latest, lastRequested, request, sendDock, report } = input
+      const { visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef, composing, latest, lastRequested, request, sendDock, report, nativeMenu } = input
       const keys = input.keys ?? DEFAULT_KEYS
       const acceptKey = keys.accept ?? DEFAULT_KEYS.accept
       const dismissKey = keys.dismiss ?? DEFAULT_KEYS.dismiss
@@ -3971,6 +4074,12 @@ const COVERED_DEBOUNCE_MS = 1200
       }
       const onKeyDown = (event) => {
         if (event.defaultPrevented || isComposing(composing, latest.current.sessionId) || event.isComposing || event.keyCode === 229) return
+        // While the Host owns the read-only draft for submission, no plugin
+        // shortcut (including its manual request or Enter dismissal) applies.
+        if (latest.current?.locked === true) return
+        // The native slash/reference menu gets first use of its own keys for
+        // this Session; plugin suggestions stay visible and resume afterwards.
+        if (nativeMenuOwnsKey(event) && nativeMenu?.isOpen?.(latest.current?.sessionId) === true) return
         // The dismiss chord works wherever the focus is (issue #11): it only closes this
         // dock's layer, so it cannot disturb another pane or swallow that pane's keys.
         // It does yield to someone else's field or dialog (issue #19) — the user is
@@ -4047,7 +4156,7 @@ const COVERED_DEBOUNCE_MS = 1200
       return () => {
         window.removeEventListener('keydown', onKeyDown, true)
       }
-    }, [visible, nextActive, items.length, ghost, ghostLayer, dismissAll, acceptKey, dismissKey, manualKey])
+    }, [visible, nextActive, items.length, ghost, ghostLayer, dismissAll, acceptKey, dismissKey, manualKey, nativeMenu])
     }
 
     /**
@@ -4057,7 +4166,7 @@ const COVERED_DEBOUNCE_MS = 1200
      */
     function useGhostRequests(input) {
       const {
-        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, sessionId, settings, scope,
+        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, locked, sessionId, settings, scope,
         dockBooking, sendDock, report, stopTimer, domDraft, refs,
       } = input
       // The caller owns every one of these: the Session effect, the typing effect and
@@ -4083,7 +4192,7 @@ const COVERED_DEBOUNCE_MS = 1200
           state.timer = null
           lastRequested.current = null
           const live = latest.current
-          if (!live.enabled || live.running || live.manual || live.sessionId === null) return
+          if (!live.enabled || live.running || live.locked || live.manual || live.sessionId === null) return
           // The safety net only asks about non-empty drafts, so an empty composer
           // would never recover without this explicit retry.
           if (live.draftEmpty) requestRef.current?.('next', '', true)
@@ -4112,7 +4221,7 @@ const COVERED_DEBOUNCE_MS = 1200
       const stillCurrent = (live, epoch) => {
         const now = latest.current
         return now.sessionId === live.sessionId && now.attachmentKey === live.attachmentKey &&
-          now.scope === live.scope && configScope() === live.scope && syncEpoch(live.sessionId) === epoch
+          now.scope === live.scope && now.locked !== true && configScope() === live.scope && syncEpoch(live.sessionId) === epoch
       }
       const composeStream = React.useCallback((live, draftNow) => {
           lastRequested.current = requestSignature(draftNow, live.attachmentKey)
@@ -4271,6 +4380,7 @@ const COVERED_DEBOUNCE_MS = 1200
 
       const request = React.useCallback((mode, forDraft, force = false, delayOverride = null, explicit = false) => {
         if (latest.current.manual && !explicit) return
+        if (latest.current.locked === true) return
         const scheduled = latest.current
         stopTimer()
         // Claim the draft now, not when the call actually starts: the safety net polls
@@ -4283,6 +4393,7 @@ const COVERED_DEBOUNCE_MS = 1200
           claim.current = { key: '', until: 0 }
           // The IME may have started after scheduling, with the same DOM text.
           const live = latest.current
+          if (live.locked === true) return
           if (isComposing(composing, live.sessionId)) return
           if (live.sessionId !== scheduled.sessionId || live.scope !== scheduled.scope ||
               live.attachmentKey !== scheduled.attachmentKey || (!explicit && live.manual)) return
@@ -4359,7 +4470,7 @@ const COVERED_DEBOUNCE_MS = 1200
   
       const retryTimer = React.useRef(null)
       React.useEffect(() => {
-        if (!composeEnabled || running || sessionId === null || settings.mode === 'manual') return undefined
+        if (!composeEnabled || running || locked || sessionId === null || settings.mode === 'manual') return undefined
         if (state.phase !== 'error' || state.kind !== 'compose') return undefined
         const failedFor = state.request !== null && state.request !== undefined ? state.request.draft : ''
         if (failedFor !== draft || retriedFor.current === draft) return undefined
@@ -4377,7 +4488,7 @@ const COVERED_DEBOUNCE_MS = 1200
             retryTimer.current = null
           }
         }
-      }, [state.phase, state.kind, state.request, draft, enabled, composeEnabled, running, sessionId, request, settings.mode, scope])
+      }, [state.phase, state.kind, state.request, draft, enabled, composeEnabled, running, locked, sessionId, request, settings.mode, scope])
       React.useEffect(() => () => {
         stopTimer()
         if (retryTimer.current !== null) clearTimeout(retryTimer.current)
@@ -4392,7 +4503,7 @@ const COVERED_DEBOUNCE_MS = 1200
           if (typeof window.setInterval !== 'function') return undefined
           const interval = window.setInterval(() => {
             const live = latest.current
-            if (!live.composeEnabled || live.running || live.sessionId === null || live.manual) return
+            if (!live.composeEnabled || live.running || live.locked || live.sessionId === null || live.manual) return
             if (isComposing(composing, live.sessionId)) return
             // This dock's own composer, never "the focused one": the safety net used
             // to pick up another pane's unsent draft and ask about it as this
@@ -4517,7 +4628,7 @@ const COVERED_DEBOUNCE_MS = 1200
     /** Typing drives the compose request: debounced on the settled draft. */
     function useTypingRequest(passed) {
       const {
-        draft, composeEnabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
+        draft, composeEnabled, sessionId, running, locked, settings, state, dockBooking, sendDock, attachmentKey, latest,
         ghost, hydrateStored, report, request, composing, imePending, scope, stopTimer, refs,
       } = passed
       const { lastRequested } = refs
@@ -4543,7 +4654,7 @@ const COVERED_DEBOUNCE_MS = 1200
         React.useEffect(() => {
           // Preedit text is neither a settled draft nor a rejection of a suggestion.
           if (imePending || isComposing(composing, sessionId)) return
-          cadence.current = composeEnabled && !running && settings.mode !== 'manual'
+          cadence.current = composeEnabled && !running && !locked && settings.mode !== 'manual'
             ? typingCadence(cadence.current, { draft, sessionId, attachmentKey, debounceMs: settings.debounceMs, at: Date.now() })
             : null
           if (draft.trim() !== '') sendDock({ type: 'typed' })
@@ -4557,7 +4668,7 @@ const COVERED_DEBOUNCE_MS = 1200
               reason: 'typed-over',
             })
           }
-          if (!composeEnabled || sessionId === null || running || settings.mode === 'manual') return
+          if (!composeEnabled || sessionId === null || running || locked || settings.mode === 'manual') return
           if (draft.trim().length < MIN_DRAFT_CHARS) {
             if (dockBooking.current.hadDraft) stopTimer()
             // Only this Session's compose answer may be dropped here: right after a switch
@@ -4636,7 +4747,7 @@ const COVERED_DEBOUNCE_MS = 1200
           const adaptive = pause != null && requestDelay('compose', draft, settings.debounceMs) < pause ? pause : null
           request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : adaptive)
           // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [draft, attachmentKey, composeEnabled, sessionId, running, settings.mode, scope, imePending])
+        }, [draft, attachmentKey, composeEnabled, sessionId, running, locked, settings.mode, scope, imePending])
     }
 
     /** One diagnostic line at mount: which props arrived, and whether the Session exists. */
@@ -4662,14 +4773,13 @@ const COVERED_DEBOUNCE_MS = 1200
           })
           // eslint-disable-next-line react-hooks/exhaustive-deps
     }
-
 // --- dock.js — concatenated into client.js by dev/tools/build-client.mjs ---
     const dockFrameStyles = `
       [data-composer-quill-joined] { border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }
     `
 
     function GhostDock(props) {
-      const { session, input, inputActions, t, attachments } = props
+      const { session, input, inputActions, t, attachments, menus } = props
       const [ghost] = React.useState(() => props.ghost ?? createGhostStore())
       const config = props.config ?? defaultConfig()
       const settings = React.useSyncExternalStore(config.subscribe, config.getSnapshot)
@@ -4682,6 +4792,8 @@ const COVERED_DEBOUNCE_MS = 1200
         ? session.sessionId
         : (typeof session?.id === 'string' ? session.id : null)
       const running = session?.running === true
+      const phase = typeof input?.phase === 'string' ? input.phase : 'plain'
+      const locked = submissionLocked(phase)
       // The composer can hold invisible characters (Lexical inserts zero-width
       // spaces around widgets): they must not make an empty composer look
       // non-empty, or the next-message prediction is suppressed forever.
@@ -4698,7 +4810,7 @@ const COVERED_DEBOUNCE_MS = 1200
       // the `restored-` prefix keeps it out of the host's `<hash>-<seq>` namespace.
       const restoredSeq = React.useRef(0)
       const hydrateStored = (kind, forDraft) => {
-        if (!enabled || sessionId === null) return false
+        if (!enabled || sessionId === null || locked) return false
         const attachmentKey = latest.current.attachmentKey ?? ''
         // The Host has the last word: once it says this Session has nothing to
         // open with, storage must not hand an older line back.
@@ -4764,16 +4876,23 @@ const COVERED_DEBOUNCE_MS = 1200
         return stop
       }, [attachments, hasAttachments, attachmentKey])
       const scope = configScope(settings)
-      latest.current = { scope, sessionId, running, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
+      latest.current = { scope, sessionId, running, phase, locked, enabled, nextEnabled, composeEnabled, draft, draftEmpty, attachments: attached, attachmentTotal, attachmentKey, capture: settings.capture === true, debounceMs: settings.debounceMs, timeoutMs: settings.timeoutMs, manual: settings.mode === 'manual' }
       const layer = React.useRef(null)
       if (layer.current === null) layer.current = createGhostLayer(sessionId ?? '', props.placeholder)
       const ghostLayer = layer.current
       const dockRef = React.useRef(null)
+      // The host slot can replace the row DOM node without remounting this component.
+      // Keep that live node in state so alignment reattaches instead of observing a detached row.
+      const [dockRow, setDockRow] = React.useState(null)
+      const bindDock = React.useCallback((node) => {
+        dockRef.current = node
+        setDockRow(previous => previous === node ? previous : node)
+      }, [])
       const suggestionRef = React.useRef(null)
       const shownIds = React.useRef(new Set())
       const reportShown = React.useCallback(() => {
         const live = latest.current
-        if (document.visibilityState === 'hidden') return
+        if (live.locked === true || document.visibilityState === 'hidden') return
         const id = ghost.suggestionId()
         if (id === '' || shownIds.current.has(id)) return
         const visible = [suggestionRef.current, ghostLayer.suggestionElement()].some((element) => {
@@ -4813,6 +4932,19 @@ const COVERED_DEBOUNCE_MS = 1200
           timer.current = null
         }
       }, [])
+
+      // The Host owns the draft from Submit until the attempt settles. Drop the
+      // proposal and abort late work without counting a user dismissal; any
+      // still-pending fetch is invalidated by `locked` in stillCurrent().
+      React.useEffect(() => {
+        if (!locked) return
+        stopTimer()
+        ghost.cancel(sessionId ?? undefined)
+        ghost.clear(sessionId ?? undefined)
+        ghostLayer.clear()
+        lastRequested.current = null
+        retriedFor.current = null
+      }, [locked, sessionId, ghost, ghostLayer, stopTimer])
 
       /**
        * "Followed" is the third outcome: the suggestion was on screen, nobody pressed
@@ -4890,7 +5022,7 @@ const COVERED_DEBOUNCE_MS = 1200
       const learnedShown = React.useRef(null)
       const dockRefs = { timer, lastRequested, retriedFor, composing, notLive, servedFromStore, lastCall, historyRef }
       const { request } = useGhostRequests({
-        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, sessionId, settings, scope,
+        ghost, ghostLayer, latest, state, draft, enabled, composeEnabled, running, locked, sessionId, settings, scope,
         dockBooking, sendDock, report, stopTimer, domDraft, refs: dockRefs,
       })
 
@@ -4925,7 +5057,7 @@ const COVERED_DEBOUNCE_MS = 1200
 
       // Typing drives the compose request (debounced on the settled draft).
       useTypingRequest({
-        draft, enabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
+        draft, enabled, sessionId, running, locked, settings, state, dockBooking, sendDock, attachmentKey, latest,
         ghost, hydrateStored, report, request, composing, imePending: imeActive || settling, composeEnabled, scope, stopTimer, refs: { lastRequested },
       })
 
@@ -5003,11 +5135,12 @@ const COVERED_DEBOUNCE_MS = 1200
       // The candidates belong to the Session that asked for them: after a switch the
       // store still holds the previous one's, and an empty composer makes every other
       // condition true (issue #10).
-      const nextActive = !imeActive && nextVisible({
+      const nextActive = !locked && !imeActive && nextVisible({
         nextEnabled, running, draftEmpty, kind: state.kind, sessionId,
         storeSessionId: state.sessionId, current, alreadyInEditor, editorText: liveText,
       })
-      const composeActive = !imeActive && composeVisible({
+      // A whole-draft rewrite cannot preserve inline files or quotes.
+      const composeActive = !locked && !imeActive && composeVisible({
         composeEnabled,
         running,
         kind: state.kind,
@@ -5018,10 +5151,10 @@ const COVERED_DEBOUNCE_MS = 1200
         tail: remainder,
         fresh,
         draftBase,
-      })
+      }) && (remainder !== '' || !hasInlineObjects(composerForDock(sessionId)))
       // Model proposal first; while it is missing, the user's own history fills
       // the gap instantly (no request, no debounce).
-      const historyMatch = enabled && !imeActive && !running && !nextActive && !composeActive
+      const historyMatch = enabled && !locked && !imeActive && !running && !nextActive && !composeActive
         && history.sessionId === sessionId
         && dockBooking.current.dismissed !== draft && dockBooking.current.dismissed !== draftBase
         ? /** @type {{ tail: string } | null} */ (bestHistoryMatch(history.items, draftBase))
@@ -5057,10 +5190,16 @@ const COVERED_DEBOUNCE_MS = 1200
         // just typed on screen a second time.
         const editor = composerEditor(live.sessionId, inputActions)
         if (editor === null) return false
+        // Submission owns the read-only draft: leave Enter/Tab/clicks to the
+        // Host and record neither an acceptance nor an empty shortcut.
+        if (live.locked === true || !editor.isEditable()) return null
+        // A text selection is left for the user's next input. Returning null
+        // also tells Tab not to claim this key or record a failed shortcut.
+        if (editor.selectionActive()) return null
         const editorNow = editor.readDraft()
         reportShown()
         const acceptedId = ghost.suggestionId()
-        const afterInsert = (applied, path) => {
+        const afterInsert = (applied, path, insertedSpan = null) => {
           const shown = learnedShown.current
           if (shown !== null && shown.consumed !== true) {
             shown.consumed = true
@@ -5095,7 +5234,7 @@ const COVERED_DEBOUNCE_MS = 1200
           ghostLayer.clear()
           // Keep what it took to get here: the chip offers undo for a few seconds, and the
           // native undo stack only covers the insertText path.
-          setUndoOffer({ id: acceptedId, before: editorNow, after: applied, at: Date.now(), sessionId: live.sessionId, path, attachmentKey: live.attachmentKey })
+          setUndoOffer({ id: acceptedId, before: editorNow, after: applied, at: Date.now(), sessionId: live.sessionId, path, insertedSpan, attachmentKey: live.attachmentKey })
           editor.focus()
           return true
         }
@@ -5166,6 +5305,7 @@ const COVERED_DEBOUNCE_MS = 1200
           const offer = undoOffer
           const editor = composerEditor(sessionId, inputActions)
           if (offer === null || offer.sessionId !== sessionId || editor === null) return false
+          if (latest.current.locked === true || !editor.isEditable()) return false
           // The chip may still be on screen for a render after the draft moved (a Host
           // that reports late, an attachment that changed). Refuse rather than write
           // `before` over text this offer never described.
@@ -5190,7 +5330,7 @@ const COVERED_DEBOUNCE_MS = 1200
          */
         const retry = React.useCallback(() => {
           const live = latest.current
-          if (!live.enabled || live.sessionId === null || live.running === true) return false
+          if (!live.enabled || live.sessionId === null || live.running === true || live.locked === true) return false
           retriedFor.current = null
           request('compose', live.draft, true, 0, true)
           return true
@@ -5222,14 +5362,14 @@ const COVERED_DEBOUNCE_MS = 1200
       useComposerKeys({
         visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef,
         composing, latest, lastRequested, request, sendDock, report,
-        keys: settings.keys ?? DEFAULT_KEYS,
+        keys: settings.keys ?? DEFAULT_KEYS, nativeMenu: menus,
       })
 
       // Only long next-message predictions need more than one row.
       const statusText = nextActive ? current : (composeActive || historyActive) ? proposal : ''
       const suggestionId = nextActive || composeActive ? ghost.suggestionId() : ''
       React.useEffect(() => { reportShown() }, [reportShown, suggestionId, statusText])
-      const ownsStatus = !running && sessionId !== null && state.sessionId === sessionId
+      const ownsStatus = !running && !locked && sessionId !== null && state.sessionId === sessionId
       const canShowStatus = state.kind === 'compose' ? composeEnabled && !draftEmpty : nextEnabled && draftEmpty
       const failureText = ownsStatus && canShowStatus && state.phase === 'error' && typeof state.error === 'string'
         && (forDraft === draftBase || forDraft === draft)
@@ -5278,10 +5418,10 @@ const COVERED_DEBOUNCE_MS = 1200
 
       const kind = statusChipKind({
         pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyRequest !== expiredEmptyRequest,
-        undo: !running && undoOffer !== null, suggestion: statusText,
+        undo: !running && !locked && undoOffer !== null, suggestion: statusText,
       })
-      useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer)
-      const reservePreview = (imeActive || (settling && !liveText.trim())) && !running && nextEnabled && !nextActive
+      useDockAlignment(dockRef, dockRow, sessionId, enabled, composing, bumpEditorText, ghostLayer)
+      const reservePreview = (imeActive || (settling && !liveText.trim())) && !running && !locked && nextEnabled && !nextActive
       React.useLayoutEffect(() => {
         const row = dockRef.current
         if (!row) return
@@ -5307,7 +5447,7 @@ const COVERED_DEBOUNCE_MS = 1200
           if (growth && field.style.minHeight === growth.height) field.style.minHeight = growth.original
         }
       }, [reservePreview, nextActive, sessionId, composing, enabled, ghostLayer])
-      if (!enabled) return null
+      if (!enabled || locked) return null
       const position = nextActive && items.length > 1
         ? t('hint.position').replace('{index}', String(state.index + 1)).replace('{total}', String(items.length))
         : ''
@@ -5345,7 +5485,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // Which Session this dock speaks for. The layer uses it to find the
           // composer it belongs to instead of the first one in the document.
           'data-session': sessionId === null || sessionId === undefined ? '' : String(sessionId),
-          ref: dockRef,
+          ref: bindDock,
           style: {
             display: 'flex',
             position: 'relative',
@@ -6210,6 +6350,7 @@ const COVERED_DEBOUNCE_MS = 1200
       ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'composer-quill: dictionaries')
 
       const config = createConfigStore()
+      const menus = inputMenuPort(ctx)
       const slot = 'conversation.input.placeholder'
       const placeholder = { mount: null }
       let serial = 0
@@ -6271,7 +6412,7 @@ const COVERED_DEBOUNCE_MS = 1200
             id: 'composer-quill',
             order,
             locale: NS,
-            inject: () => ({ config, composing, attachments: attachmentPort(ctx), placeholder }),
+            inject: () => ({ config, composing, attachments: attachmentPort(ctx), placeholder, menus }),
           }, GhostDockEntry)
           // Host registration is synchronous, but its callbacks can re-enter
           // synchronously. If cleanup ran while register() was on the stack,
@@ -6332,6 +6473,6 @@ const COVERED_DEBOUNCE_MS = 1200
     }
 
     report('module', { detail: String((window.location && window.location.pathname) || '') })
-    return { inject, apply, __test: { zh, en, labelLine, typingCadence, requestDelay, attachmentPort, requestSignature, signatureAttachmentKey, nextAskForAttachments, nextVisible, ownsCompose, composeVisible, composerForDock, token, report, beaconTally, closeOnEscape, undoStillValid, boundedNumber, historyRetryDelay, learningMatches, layerStats, pickEditor, formatTokens, formatCost, isAcceptKey, restoredSuggestionId, claimBlocksRetrigger, statusChipKind, gateFor, createGhostStore, createGhostLayer, dockReducer, createDockBooking, describeAnnouncement, usableItems, followRemainder, bestHistoryMatch, normalizeConfig, saveSuggestion, loadSuggestion, readSuggestions, clearSessionSuggestions, markNoSuggestion, saidNothing, streamRoute, featuresOf, rankByLearning, recordOutcome, learningSummary, proposalIsStale, inFlightCovers, transcriptVersion, epochOf, bumpEpoch, syncEpoch, DEFAULT_KEYS, DEFAULT_CONFIG, normalizeKeys, normalizeHotkey, parseHotkey, hotkeyFromEvent, eventMatchesHotkey, isSafeHotkey, manualAsk } }
+    return { inject, apply, __test: { zh, en, labelLine, typingCadence, requestDelay, attachmentPort, inputMenuPort, nativeMenuOwnsKey, submissionLocked, requestSignature, signatureAttachmentKey, nextAskForAttachments, nextVisible, ownsCompose, composeVisible, composerForDock, token, report, beaconTally, closeOnEscape, undoStillValid, boundedNumber, historyRetryDelay, learningMatches, layerStats, pickEditor, formatTokens, formatCost, isAcceptKey, restoredSuggestionId, claimBlocksRetrigger, statusChipKind, gateFor, createGhostStore, createGhostLayer, dockReducer, createDockBooking, describeAnnouncement, usableItems, followRemainder, bestHistoryMatch, normalizeConfig, saveSuggestion, loadSuggestion, readSuggestions, clearSessionSuggestions, markNoSuggestion, saidNothing, streamRoute, featuresOf, rankByLearning, recordOutcome, learningSummary, proposalIsStale, inFlightCovers, transcriptVersion, epochOf, bumpEpoch, syncEpoch, DEFAULT_KEYS, DEFAULT_CONFIG, normalizeKeys, normalizeHotkey, parseHotkey, hotkeyFromEvent, eventMatchesHotkey, isSafeHotkey, manualAsk } }
   },
 })

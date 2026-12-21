@@ -16,6 +16,45 @@
       }
     }
 
+    /**
+     * Read-only view of DSH's per-Session native input-trigger menu. Older
+     * hosts may not expose these optional services, so absence means closed.
+     */
+    function inputMenuPort(ctx) {
+      const service = (name) => {
+        try {
+          const found = typeof ctx?.get === 'function' ? ctx.get(name) : undefined
+          if (found !== undefined && found !== null) return found
+        } catch { /* optional service unavailable */ }
+        try { return ctx?.[name] } catch { return undefined }
+      }
+      return {
+        isOpen(sessionId) {
+          if (typeof sessionId !== 'string' || sessionId === '') return false
+          try {
+            const triggers = service('inputTriggers')
+            const sessions = service('sessions')
+            if (typeof triggers?.sessionOf !== 'function' || typeof sessions?.scope !== 'function') return false
+            const actx = sessions.scope(sessionId)
+            if (actx === undefined || actx === null) return false
+            return triggers.sessionOf(actx)?.menu?.getSnapshot?.()?.open === true
+          } catch {
+            return false
+          }
+        },
+      }
+    }
+
+    function nativeMenuOwnsKey(event) {
+      return event.key === 'Tab' || event.key === 'Escape' || event.key === 'Enter'
+        || event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+    }
+
+    /** Host submit phases that make the current composer read-only. */
+    function submissionLocked(phase) {
+      return phase === 'adjudicating' || phase === 'submitting' || phase === 'sending'
+    }
+
     const TOKEN_GLOBAL = '__DSH_COMPOSER_QUILL_TOKEN__'
     const TOKEN_HEADER = 'x-composer-quill-token'
     // Forces a CORS preflight from any other origin; the Host relies on it.

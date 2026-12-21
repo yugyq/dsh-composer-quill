@@ -87,6 +87,7 @@
   "scripts": {
     "test": "node test/smoke-test.mjs",
     "test:ui": "npm run harness:build && python dev/verify/verify_daily.py",
+    "test:desktop:alignment": "python dev/verify/verify_desktop_alignment.py",
     "test:all": "npm test && npm run test:ui",
     "test:log": "node dev/tools/summarize-log.mjs 1",
     "test:ui:retry": "python dev/verify/verify_with_retry.py --attempts 2 --threshold 3",

@@ -124,7 +124,7 @@ npm run test:log -- 1             # 汇总最近 1 小时的诊断日志
 PROTOCOL 的退避阶梯、client 片段数，以及 `docs/*.md` 里的链接是否还能解析；还会核对**接口**：
 文档里出现的每个 `npm run x` 必须真的是脚本、写在某条探针命令后面的每个 `--flag` 必须真被那个脚本解析、
 `config.set({ key })` 的 key 必须在 `DEFAULT_CONFIG` 里（拼错就是静默无效）、每个配置项都必须在设置面板里有控件。
-任一处与代码不符就判失败。405 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
+任一处与代码不符就判失败。409 条用例分二十余组（`npm test -- --list` 是权威清单，这里只列新增/关键的）：
 
 - **host: pure helpers** — 解析器、`transcriptOf`、`sessionDigest`、语言闸、输入清洗、缓存开关
 - **host: compose prompt / one question for both transports** — `composePlan()` 的判定；同一个草稿走 SSE 与走 JSON 时系统提示词、用户提示词、`maxTokens`、`reasoningEffort` 必须逐字相同；JSON 重试并入正在跑的流
@@ -398,6 +398,46 @@ python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.35
 验收脚本同时观察子节点和 `data-composer-quill` 属性。建议切换为撤销时，按钮与子元素可以原位复用，只观察子节点会漏记撤销状态。参见 [MutationObserver.observe](https://developer.mozilla.org/zh-CN/docs/Web/API/MutationObserver/observe)。
 
 默认给补写使用可重复的流式响应。用 `--live-model` 走 DSH 实际配置的模型。验证待发布的本地包时，可通过 `--package` 指定 `npm pack` 生成的归档。
+
+### 真实编辑器引用与选区回归
+
+在仓库根目录运行 `python dev/verify/verify_editor_references.py`。依赖 dsh、npm、Python Playwright 和 Chromium。用临时 DSH_HOME 安装当前打包结果，在 DSH Web 0.3.0-rc.4 上验证。文件候选、补写响应、整段改写和聊天回复由本地测试提供，文件菜单、聊天引用、编辑器、采纳与撤销走真实界面。
+
+八个场景覆盖文件和聊天引用的句中、句末采纳与原生 Ctrl+Z，以及两种引用并存时的键盘和鼠标采纳。对比采纳前后和撤销后的正文、引用类型、顺序、位置、可见性及标签，防止仅凭纯文本相等就误判通过。
+
+同一脚本还验证普通草稿的非折叠选区：键盘正反向、全选和跨行选区下 `Tab` 不采纳、不记采纳或空按、选区与正文保留；点击建议前不丢失选区；折叠后追加恢复可用且原生撤销正常；整段改写与历史补全同样暂停并可在折叠后恢复。聊天正文的选区不阻塞当前输入框的采纳。
+
+原生 `/` 与 `@` 菜单同时有续笔建议时，验证 `Tab`、`Shift+Tab`、`Enter`、`Esc`、方向键和无高亮加载态都先交给 DSH：`@` 插入文件引用，`/mod` 打开模型列表，关闭菜单后仍可由续笔采纳；另一个会话打开原生菜单不会阻塞当前会话。
+
+### 真实编辑器发送锁定回归
+
+在隔离临时 `DSH_HOME` 中运行 `python dev/verify/verify_editor_submission.py`。用异步浏览器路由暂缓真实的 `/api/session/prompt`，等续笔观察到的输入框变为 `contenteditable="false"` 后，共验证五个独立场景：点击已经显示的整段改写、自然失焦后的 Tab、测试将只读编辑器重新聚焦后的 Tab、点击之前采纳产生的撤销入口，以及放行一个发送后才返回的改写响应。核对锁定期间正文不变、无采纳/撤销/空按记录；放行后只发生一次提交，提交请求里是最初草稿或已采纳文本，助手回复后草稿为空。
+
+### Windows 桌面端控件回归
+
+在 Windows 上运行 `python dev/verify/verify_desktop_controls.py`。
+
+脚本为真实 Electron 使用临时 `--user-data-dir`、临时 `DSH_HOME` 和本地假模型服务，并移除继承的 `ELECTRON_RUN_AS_NODE`，不会连接日常桌面配置。验证普通草稿选区拦截、折叠后采纳与原生撤销、`/mod` 的 Tab 原生模型列表，以及发送暂缓后的整段改写点击、撤销和迟到响应；桌面原生 RPC 的相对路径是 `api/session/prompt`，由测试包装器暂缓。结果覆盖 A/B/C，均无续笔误采纳或草稿改写。
+
+`verify_editor_references.py`、`verify_editor_submission.py` 支持用环境变量 `QUILL_TEST_DSH` 指向指定旧宿主的启动器；这个入口只用于隔离验证。当前候选包在 `0.2.2-rc.5` 与 `0.2.3-alpha.4` 上分别通过 28 项行为场景（8 项文件和聊天引用、10 项选区、10 项原生菜单）；另有 3 次模块加载检查，不混入行为场景计数。发送锁定测试单独统计：Web `0.3.0-rc.4`、`0.2.2-rc.5`、`0.2.3-alpha.4` 各通过 5 项（鼠标、自然失焦 Tab、只读仍聚焦 Tab、撤销、迟到响应）。`npm run check:compat` 另覆盖旧版到候选包的升级、模块加载、组字、补写、采纳和撤销。
+
+### 真实编辑器提示栏对齐回归
+
+在隔离临时 `DSH_HOME`、本地假模型和受控预测响应下运行 `python dev/verify/verify_editor_alignment.py --evidence-dir <目录>`；该参数指定仓库外的证据目录，脚本保存完整窗口与裁切后的修复前后对比截图。脚本在真实 DSH Web `0.3.0-rc.4` 中读取提示栏、原生输入卡片、编辑器文字区和操作按钮的实际 CSS 像素坐标，要求外框左右边界与输入卡片相差不超过 2px、各状态提示正文左缘与输入文字区左缘相差不超过 2px，多候选切换和 Tab／撤销／重试操作不越过输入文字区右缘；同时验证多候选正文仍同时出现在上沿和原生占位符，未改预测、采纳或快捷键逻辑。
+
+覆盖最大化、普通、窄窗口、左侧栏收起与展开、右侧原生面板并排、真实回合使 dock 行节点替换、空框下一条加载与三候选、普通补写、草稿增高后的加载／采纳／撤销、失败、真实 `/goal` 进度条出现／清除／消失、整页重载、新建及切回会话，以及并排的两个活动窗口。基线上可见旧实现的节点被宿主替换后 CSS 变量为空、外框不显示，提示栏退到面板起点；修复后回调 ref 的节点状态触发对齐重新挂接。
+
+### Windows 桌面提示栏对齐回归
+
+修改建议栏挂载、输入卡片布局或宿主适配后，在发布前运行 `npm run test:desktop:alignment`。需要中文 Windows 桌面会话、中文 DSH、Python Playwright 和 npm。将目标安装目录下的 `resources/runtime/cli/bin` 放到 PATH 前面。测试选择首个带桌面程序的启动器，输出实际路径，使用临时配置与本地模型替身。运行期间会弹出并调整隔离窗口，请勿操作该窗口。此项依赖真实桌面，单独运行，不放入跨平台的 `test:all`。
+
+默认打包工作树。验收指定归档并保存每个检查点的截图与坐标可运行下列命令。请为不同版本选用不同的仓库外目录。
+
+```powershell
+npm run test:desktop:alignment -- --package $archive --evidence-dir $evidence
+```
+
+共 15 个检查点，覆盖最大化、等待回复、三候选、目标进度条出现和清除、切换候选、收放侧栏、窄窗口、宽度恢复、补写、采纳和撤销。正文左缘和输入文字区对齐，预测右缘对齐，多种状态下检查外框左右边缘及其与卡片的接缝，容差均为 2 CSS 像素。按实际选中的候选核对灰字，避免把学习排序当成显示错误。窄屏宿主隐藏原生占位时仍检查上沿。检查失败或未跑全均以非零状态退出。
 
 ### 真实编辑器离线回放
 

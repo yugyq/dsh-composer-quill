@@ -265,6 +265,29 @@
         return rest.toString().trim() === '' ? 'end' : 'inside'
       }
 
+    const referenceSelector = '[data-composer-chip], [data-composer-quote]'
+    function hasInlineObjects(node) {
+      return Boolean(node?.querySelector?.(referenceSelector + ', [data-lexical-decorator], [contenteditable="false"]'))
+    }
+
+    // DSH TokenSpan counts every chip as one UTF-16 unit, not its displayed
+    // label. Mirror the editor projection only for the known Lexical layout.
+    function referenceEnd(node) {
+      const block = node.firstElementChild
+      if (node.childElementCount !== 1 || block?.tagName !== 'P') return null
+      let end = 0
+      for (const child of block.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) end += child.nodeValue.length
+        else if (child.nodeType !== Node.ELEMENT_NODE) return null
+        else if (child.matches(referenceSelector)) end++
+        else if (child.tagName === 'BR') {
+          if (child.nextSibling) end++
+        } else if (child.hasAttribute('data-lexical-text') && !child.childElementCount) end += child.textContent.length
+        else return null
+      }
+      return end
+    }
+
     // Resolve once per user action. A pane can change its DOM node between
     // renders, but selection, insertion and undo must all target the same node.
     function composerEditor(sessionId, actions) {
@@ -272,13 +295,46 @@
       if (node === null) return null
       const readDraft = () => domDraft(node)
       const focus = () => node.focus()
-      const replace = (text) => typeof actions?.setDraft === 'function' && actions.setDraft(text) !== false
-      const insert = (text) => typeof actions?.insertText === 'function'
+      const isEditable = () => node.contentEditable !== 'false'
+        && node.getAttribute?.('contenteditable') !== 'false' && node.isContentEditable !== false
+      const structured = hasInlineObjects(node)
+      // A selected range is the user's next edit. Async suggestions must not
+      // replace it, and the DOM selection is authoritative while it belongs to
+      // this composer. Fall back to the host span when no DOM selection is exposed.
+      const selectionActive = () => {
+        const selection = typeof window !== 'undefined' ? window.getSelection?.() : null
+        if (selection !== null && selection !== undefined && selection.rangeCount > 0) {
+          const range = selection.getRangeAt(0)
+          if (range !== null && range !== undefined && node.contains(range.startContainer) && node.contains(range.endContainer)) {
+            return !range.collapsed
+          }
+          return false
+        }
+        try {
+          const span = actions?.captureInsertion?.()
+          return Number.isSafeInteger(span?.start) && Number.isSafeInteger(span?.end) && span.end > span.start
+        } catch {
+          return false
+        }
+      }
+      const replace = (text) => !selectionActive() && !structured && typeof actions?.setDraft === 'function' && actions.setDraft(text) !== false
+      const insert = (text) => !selectionActive() && !structured && typeof actions?.insertText === 'function'
         && actions.insertText(text, actions.captureInsertion?.()) !== false
       const append = (full, before, accepted) => {
+        if (selectionActive()) return false
         const chunk = followRemainder(full, before)
         if (chunk === '') return false
         const after = before + chunk
+        if (structured) {
+          const span = actions?.captureInsertion?.()
+          const start = referenceEnd(node)
+          if (start === null || !Number.isSafeInteger(span?.draftRev) || !Number.isSafeInteger(span.start) ||
+              span.start !== span.end || span.start < 0 || span.start > start ||
+              typeof actions?.insertText !== 'function' || node.contentEditable === 'false') return false
+          if (!actions.insertText(chunk, { ...span, start, end: start })) return false
+          // One content change advances draftRev once. Caret moves do not.
+          return accepted(after, 'insert', { start, end: start + chunk.length, draftRev: span.draftRev + 1 })
+        }
         // A completion always belongs at the end, even with the caret inside.
         if (caretPlacement(node) === 'inside' && typeof actions?.setDraft === 'function') {
           return replace(after) && accepted(after, 'setDraft')
@@ -286,11 +342,19 @@
         return insert(chunk) && accepted(after, 'insert')
       }
       const restore = (offer) => {
+        // Never roll back a rich draft through setDraft, even if the host
+        // refuses the edit or the current pane has since lost its chips.
+        if (offer.insertedSpan || structured) {
+          const span = offer.insertedSpan
+          if (!structured || !span || node.contentEditable === 'false' || referenceEnd(node) !== span.end ||
+              actions?.captureInsertion?.()?.draftRev !== span.draftRev) return false
+          return actions.insertText?.('', span) === true
+        }
         if (offer.path === 'insert') {
           try { focus(); document.execCommand('undo') } catch { /* older engines */ }
           if (readDraft() === offer.before) return true
         }
         return replace(offer.before)
       }
-      return { readDraft, focus, replace, insert, append, restore }
+      return { readDraft, focus, isEditable, selectionActive, replace, insert, append, restore }
     }

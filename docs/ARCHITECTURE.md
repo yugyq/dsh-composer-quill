@@ -29,10 +29,13 @@
 **浏览器侧（`client.js`，由 `__ModuleLoader__` 注入）**
 
 - `conversation.input.dock` —— 常驻建议栏。组字监听随插槽启停，按编辑器节点在 WeakMap 中记录活跃或等待结束的状态，不保存拼音。组字期间临时记住空框预测序号，重挂后只有会话、配置范围和附件标识均匹配，且恢复了有效缓存，才还原该序号。各建议组件通过 useSyncExternalStore 订阅自己的编辑器，组件重挂不丢保护，输入框替换不继承旧状态。长预测的实际高度按输入框节点和会话区分，组字时在单行提示条外临时留出高度差，确认输入后释放。空框预测按可用宽度换行显示全文，切换提示与采纳操作可移至下一行，其他状态保持单行
+- 提示栏跟随当前原生输入框，而不是窗口或面板左边缘。DSH 在回合开始或宿主任务进度条等 dock 条目变化时可能替换插槽行节点而不重建组件；回调 `ref` 把当前节点存入状态，`useDockAlignment` 依赖该节点重新挂载 ResizeObserver、输入框／卡片监听，并重新查询 `[data-composer-input]`。`positionDockFrame` 量取输入卡片外框，行内边距量取编辑器真实边框、内边距内的左右文字边界，通过 CSS 变量交给现有布局；不写死窗口宽度、左右偏移或截图尺寸。只有节点仍与当前输入卡片相邻时才绘制外框，避免把其他会话或已脱离文档的节点当作参照。
 - `conversation.input.placeholder` —— 空框的下一条消息预测（可选）
 - `settings.section` —— 设置页里独立的一节（`id: composer-quill`，`order: 30`，导航名走 `nav` 文案）
 - `settings.section.icon` —— 那一行的图标（id 必须与分节 id 一致，否则不渲染）
-- `composerEditor()` 在每次采纳或撤销时定位当前面板，统一读取草稿、追加、替换与恢复。
+- `composerEditor()` 在每次采纳或撤销时定位当前面板，统一读取草稿、追加、替换与恢复。带有行内引用时，按 [DSH 编辑器投影](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/packages/client/ui-conversation/src/client/input/editor/projection.ts) 计算末尾位置，每个引用只占一个偏移单位。用 `inputActions.insertText` 在末尾插入，撤销时核对草稿、附件、修订号及末尾位置，再按原插入范围写入空串。引用存在时禁止用纯文本替换整段。当前输入框内存在非折叠选区时，插入、替换与追加全部暂停并返回 `null`，键盘与指针都不消费 Tab，也不上报采纳或空按；选区折叠后恢复。其他聊天正文或非当前输入框的选区不阻塞；真实编辑器中点击建议后原选区仍保留。
+- `useComposerKeys()` 通过可选的只读端口读取 `sessions.scope(sessionId)` → `inputTriggers.sessionOf(actx).menu` 快照。当前会话的原生 `/` 或 `@` 菜单打开时，Tab、Shift+Tab、Enter、Esc 与方向键直接放行给 DSH，即使候选仍在加载、没有高亮也如此；按钮触发与手动请求仍由各自入口处理。端口按 Session 隔离，服务不存在或作用域已释放时按未打开处理，不改变旧宿主的 Tab/Esc 行为。
+- 提交锁由 Host 的 `input.phase` 判定：`adjudicating`、`submitting`、`sending` 时输入框与附件只读，`plain` 与 `claimed` 不按提交锁处理。助手回复中即使 `session.running` 为真，只要输入框仍可编辑就不属于提交锁。锁定后停掉计时器、取消在途预测并清掉建议与浮层，但不记为用户忽略；`accept` 与撤销同时核对最新 `locked` 快照和真实 DOM `contenteditable`，迟到响应在 `stillCurrent()` 被拒绝。旧宿主缺少 `input.phase` 时按 `plain` 处理，DOM 只读检查仍生效。
 - `createGhostStore()` —— 建议状态机
 - `createGhostLayer()` —— 协调空框原生占位提示与光标后浮层，两者互斥
 - `localStorage` —— 建议持久化与设置（含三个可录制的按键和「忽略次数」）
