@@ -52,6 +52,7 @@
       }
 
       ctx.slots.inject('conversation.input.dock', () => {
+        const composing = createCompositionTracker()
         let active = true
         let adjusting = false
         let currentOrder = null
@@ -80,7 +81,7 @@
             id: 'composer-quill',
             order,
             locale: NS,
-            inject: () => ({ config, attachments: attachmentPort(ctx), placeholder }),
+            inject: () => ({ config, composing, attachments: attachmentPort(ctx), placeholder }),
           }, GhostDockEntry)
           // Host registration is synchronous, but its callbacks can re-enter
           // synchronously. If cleanup ran while register() was on the stack,
@@ -112,6 +113,7 @@
           : () => {}
         return () => {
           active = false
+          composing.dispose()
           unsubscribe()
           disposeRegistration?.()
           disposeRegistration = null

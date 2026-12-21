@@ -177,7 +177,11 @@ def smoke_after_restart(page, log, live_model):
             const previous = states.at(-1);
             if (!previous || previous.kind !== kind || previous.frame !== id) states.push({kind, frame:id});
         };
-        new MutationObserver(record).observe(document.body, {childList:true, subtree:true});
+        // React can reuse the suggestion button and both spans for Undo.
+        // The status attribute then changes without any childList mutation.
+        new MutationObserver(record).observe(document.body, {
+            childList:true, subtree:true, attributes:true, attributeFilter:['data-composer-quill']
+        });
         window.quillSmokeStates = states;
         record();
     }""")

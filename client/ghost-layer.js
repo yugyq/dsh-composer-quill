@@ -637,6 +637,10 @@
 
       return {
         render,
+        // Only preserve growth introduced by this layer, never a host size.
+        previewGrowth: editor => editor === target && grownFor !== -1
+          ? { height: target.style.minHeight, original: restoreMinHeight }
+          : null,
         suggestionElement: () => native?.element.current ?? textEl,
         clear,
         sweep,

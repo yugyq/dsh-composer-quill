@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'composer-quill'
     const BUILD = '0.35.10'
-    const CLIENT_REVISION = '38f628f2f53f'
+    const CLIENT_REVISION = '95ab438f753b'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -3263,6 +3263,10 @@ const COVERED_DEBOUNCE_MS = 1200
 
       return {
         render,
+        // Only preserve growth introduced by this layer, never a host size.
+        previewGrowth: editor => editor === target && grownFor !== -1
+          ? { height: target.style.minHeight, original: restoreMinHeight }
+          : null,
         suggestionElement: () => native?.element.current ?? textEl,
         clear,
         sweep,
@@ -3301,6 +3305,7 @@ const COVERED_DEBOUNCE_MS = 1200
     const defaultConfig = () => (defaultConfigStore ??= createConfigStore())
 
     const joinedDockFrames = new WeakMap()
+    const DOCK_MIN_HEIGHT = 32
 
     function positionDockFrame(frame, card, rowBounds) {
       const bounds = card.getBoundingClientRect()
@@ -3327,14 +3332,61 @@ const COVERED_DEBOUNCE_MS = 1200
       return offset
     }
 
-    // An editor can disappear without compositionend. Never inherit its IME
-    // lock in a replacement field, even before the layout observer runs.
-    function isComposing(owner, sessionId) {
-      const editor = owner.current
-      return editor !== null && editor.isConnected && editor === composerForDock(sessionId)
+    // A dock can remount during one IME session. Track the editing host for
+    // the lifetime of the slot, without retaining preedit text.
+    function createCompositionTracker() {
+      const editors = new WeakMap()
+      const selections = new WeakMap()
+      const frames = new Set()
+      const changes = createSnapshotStore(0)
+      const notify = () => changes.set(changes.getSnapshot() + 1)
+      const onComposition = (event) => {
+        const editor = event.target?.closest?.('[data-composer-input]')
+        if (!editor) return
+        const pending = editors.get(editor)
+        if (event.type === 'compositionend') {
+          if (pending !== null) return
+          // The host can still be reporting the preedit draft at compositionend.
+          // Let its final input settle before interpreting an empty draft as a clear.
+          const frame = window.requestAnimationFrame(() => {
+            frames.delete(frame)
+            if (editors.get(editor) !== frame) return
+            editors.delete(editor)
+            selections.delete(editor)
+            notify()
+          })
+          frames.add(frame)
+          editors.set(editor, frame)
+        } else if (event.type === 'compositionstart' || event.isComposing === true) {
+          if (pending === null) return
+          if (pending !== undefined) {
+            window.cancelAnimationFrame(pending)
+            frames.delete(pending)
+          }
+          editors.set(editor, null)
+          notify()
+        }
+      }
+      const events = ['compositionstart', 'beforeinput', 'input', 'compositionend']
+      for (const type of events) window.addEventListener(type, onComposition, true)
+      return {
+        subscribe: changes.subscribe,
+        has: editor => editors.has(editor),
+        selections,
+        previewHeights: new WeakMap(),
+        dispose() {
+          for (const type of events) window.removeEventListener(type, onComposition, true)
+          for (const frame of frames) window.cancelAnimationFrame(frame)
+          frames.clear()
+        },
+      }
     }
 
-    function useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText) {
+    function isComposing(tracker, sessionId) {
+      return tracker.has(composerForDock(sessionId))
+    }
+
+    function useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer) {
       React.useLayoutEffect(() => {
         const row = dockRef.current
         if (row === null || typeof ResizeObserver !== 'function') return undefined
@@ -3349,11 +3401,8 @@ const COVERED_DEBOUNCE_MS = 1200
         }
         const update = () => {
           const own = composerForDock(sessionId)
-          if (composing.current !== null && composing.current !== own) {
-            composing.current = null
-            bumpEditorText()
-          }
           if (own !== editor) {
+            if (composing.has(editor) || composing.has(own)) bumpEditorText()
             if (editor !== null) resize.unobserve(editor)
             if (parent !== null) resize.unobserve(parent)
             editor = own
@@ -3364,6 +3413,16 @@ const COVERED_DEBOUNCE_MS = 1200
             if (parent !== null) mutations?.observe(parent, { childList: true })
           }
           const bounds = row.getBoundingClientRect()
+          // The editor can outlive its dock. Preserve the last wrapped height
+          // across a remount, but never borrow space from another session.
+          if (own && !composing.has(own) && !row.style.marginBlockStart) {
+            const growth = ghostLayer.previewGrowth(own)
+            if ((bounds.height > DOCK_MIN_HEIGHT || growth) && row.hasAttribute('data-quill-next')) {
+              composing.previewHeights.set(own, { sessionId, height: bounds.height, growth })
+            } else {
+              composing.previewHeights.delete(own)
+            }
+          }
           const field = own?.getBoundingClientRect()
           let left = 12
           let right = 12
@@ -3413,7 +3472,7 @@ const COVERED_DEBOUNCE_MS = 1200
           window.removeEventListener('resize', update)
           window.removeEventListener('focusin', update)
         }
-      }, [dockRef, sessionId, enabled, composing, bumpEditorText])
+      }, [dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer])
     }
 
     /** Composer-dock entry. */
@@ -3655,6 +3714,29 @@ const COVERED_DEBOUNCE_MS = 1200
       return { history, historyRef, bumpHistoryEpoch: () => setEpoch((value) => value + 1) }
     }
 
+    const dialogSelector = '[aria-modal="true"], [role="dialog"], [role="alertdialog"]'
+    function blockingDialog(editor) {
+      // Dialogs (modals at 1000) now stack above the ghost on their own, but the
+      // ghost is still cleared: a dialog with a translucent mask would otherwise
+      // leave the suggestion half-visible inside it. Menus, popovers and tooltips
+      // are deliberately NOT in this list — they open and close around a draft
+      // whose suggestion should survive, and the layer's z-index already puts
+      // them above it (see LAYER_Z_INDEX in ghost-layer.js). A dialog that
+      // contains the composer itself (some hosts nest it) must not count.
+      const dialogs = typeof document.querySelectorAll === 'function'
+        ? document.querySelectorAll(dialogSelector)
+        : []
+      for (const node of dialogs) {
+        if (editor !== null && node.contains(editor)) continue
+        const rect = node.getBoundingClientRect()
+        // A collapsed DSH navigation drawer still has a nonzero rectangle.
+        if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
+            rect.left >= window.innerWidth || rect.top >= window.innerHeight) continue
+        if (window.getComputedStyle(node).visibility === 'visible') return node
+      }
+      return null
+    }
+
     /**
      * Paints the inline ghost and keeps it in sync with the composer: streamed text,
      * resizes, caret moves, and dialogs that cover it.
@@ -3688,47 +3770,24 @@ const COVERED_DEBOUNCE_MS = 1200
         ghostLayer.clear()
         return undefined
       }
-      const dialogSelector = '[aria-modal="true"], [role="dialog"], [role="alertdialog"]'
-      const blockingDialog = () => {
-        // Dialogs (modals at 1000) now stack above the ghost on their own, but the
-        // ghost is still cleared: a dialog with a translucent mask would otherwise
-        // leave the suggestion half-visible inside it. Menus, popovers and tooltips
-        // are deliberately NOT in this list — they open and close around a draft
-        // whose suggestion should survive, and the layer's z-index already puts
-        // them above it (see LAYER_Z_INDEX in ghost-layer.js). A dialog that
-        // contains the composer itself (some hosts nest it) must not count.
-        const editor = editorEl()
-        const dialogs = typeof document.querySelectorAll === 'function'
-          ? document.querySelectorAll(dialogSelector)
-          : []
-        for (const node of dialogs) {
-          if (editor !== null && node.contains(editor)) continue
-          const rect = node.getBoundingClientRect()
-          // A collapsed DSH navigation drawer still has a nonzero rectangle.
-          if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
-              rect.left >= window.innerWidth || rect.top >= window.innerHeight) continue
-          if (window.getComputedStyle(node).visibility === 'visible') return node
-        }
-        return null
-      }
       // Not a hook: this lives in an effect closure, where hooks are illegal.
       let skippedFor = null
       // Which composer this dock last bound to. The host rebuilds the pane on a
       // Session switch, so the node can be replaced under us; the observer below
       // repaints only when the answer to "where do I paint" really changed.
       const paint = () => {
-        const dialog = blockingDialog()
-        watchDialog(dialog)
-        if (dialog || isComposing(composing, sessionId)) {
-          ghostLayer.clear()
-          return
-        }
         const data = paintData.current
         // Only the composer holding this dock's own chip may receive a ghost. The host
         // keeps a replaced dock mounted, and `editorEl()` would hand it whatever
         // composer is first in the document — that is how one Session's tail showed up
         // in another Session's empty field.
         const mine = composerForDock(data.sessionId)
+        const dialog = blockingDialog(mine)
+        watchDialog(dialog)
+        if (dialog || composing.has(mine)) {
+          ghostLayer.clear()
+          return
+        }
         if (typeof ghostLayer.bind === 'function' && !ghostLayer.bind(mine)) {
           ghostLayer.clear()
           // Say so once per Session instead of going quiet: a dock that cannot find
@@ -3877,7 +3936,7 @@ const COVERED_DEBOUNCE_MS = 1200
      * arrows cycle, Ctrl+Shift+Space asks by hand. IME composition suppresses all of it.
      */
     function useComposerKeys(input) {
-      const { visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef, composing, bumpEditorText, latest, lastRequested, request, sendDock, report } = input
+      const { visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef, composing, latest, lastRequested, request, sendDock, report } = input
       const keys = input.keys ?? DEFAULT_KEYS
       const acceptKey = keys.accept ?? DEFAULT_KEYS.accept
       const dismissKey = keys.dismiss ?? DEFAULT_KEYS.dismiss
@@ -3905,26 +3964,10 @@ const COVERED_DEBOUNCE_MS = 1200
         if (node === null || node === undefined || typeof node.closest !== 'function') return false
         const field = node.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
         if (field !== null && field.closest('[data-composer-input]') === null) return true
-        const dialog = node.closest('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')
+        const dialog = node.closest(dialogSelector)
         if (dialog === null) return false
         const own = ownComposer()
         return own === null || !dialog.contains(own)
-      }
-      const onEdit = (event) => {
-        // Only the composer's own IME session may suppress Tab: a composition
-        // anywhere else on the page must not disarm this plugin.
-        // A dock mounted mid-composition can miss compositionstart.
-        if (event.type !== 'compositionstart' && event.isComposing !== true) return
-        const editor = composerForDock(latest.current.sessionId)
-        if (!editor?.contains(event.target) || composing.current === editor) return
-        composing.current = editor
-        ghostLayer.clear()
-        bumpEditorText()
-      }
-      const onCompositionEnd = (event) => {
-        if (!composing.current?.contains(event.target)) return
-        composing.current = null
-        bumpEditorText()
       }
       const onKeyDown = (event) => {
         if (event.defaultPrevented || isComposing(composing, latest.current.sessionId) || event.isComposing || event.keyCode === 229) return
@@ -3983,11 +4026,8 @@ const COVERED_DEBOUNCE_MS = 1200
           // plugin did nothing. Recorded because "I pressed Tab and nothing happened"
           // is otherwise invisible in the logs (issue #12), and the count is what tells
           // us whether capture-on-accept is worth its cost.
-          if (!visible) {
-            report('tab-empty', { sessionId: latest.current.sessionId ?? undefined, phase: ghost.snapshot?.()?.phase ?? null })
-            return
-          }
           const took = acceptRef.current('shortcut')
+          if (took === null) return // Tab belongs to the dialog, even if focus has not moved.
           if (took) {
             event.preventDefault()
             event.stopPropagation()
@@ -4003,13 +4043,8 @@ const COVERED_DEBOUNCE_MS = 1200
           ghost.cycle(event.key === 'ArrowRight' ? 1 : -1)
         }
       }
-      const editEvents = ['beforeinput', 'input', 'paste', 'drop', 'compositionstart']
-      for (const type of editEvents) window.addEventListener(type, onEdit, true)
-      window.addEventListener('compositionend', onCompositionEnd, true)
       window.addEventListener('keydown', onKeyDown, true)
       return () => {
-        for (const type of editEvents) window.removeEventListener(type, onEdit, true)
-        window.removeEventListener('compositionend', onCompositionEnd, true)
         window.removeEventListener('keydown', onKeyDown, true)
       }
     }, [visible, nextActive, items.length, ghost, ghostLayer, dismissAll, acceptKey, dismissKey, manualKey])
@@ -4403,19 +4438,41 @@ const COVERED_DEBOUNCE_MS = 1200
     function useSessionBoundary(passed) {
       const {
         sessionId, running, nextEnabled, draftEmpty, settings, request, dismissAll, latest,
-        ghost, ghostLayer, sendDock, hydrateStored, bumpHistoryEpoch, refs, stopTimer,
+        ghost, ghostLayer, sendDock, hydrateStored, bumpHistoryEpoch, refs, stopTimer, composing, imePending,
       } = passed
-      const { previous, composing, hydratedFor, lastRequested, lastCall, retriedFor, notLive, learnedShown } = refs
+      const { previous, retriedFor, learnedShown } = refs
+      // A dock remounted during preedit must defer its initial prediction.
+      // Only remember the position, never transfer text across sessions.
+      const resume = React.useRef(null)
+      React.useLayoutEffect(() => {
+        const editor = composerForDock(sessionId)
+        if (!composing.has(editor)) return
+        const shown = ghost.getSnapshot()
+        if (shown.sessionId === sessionId && shown.kind === 'next' && shown.phase === 'ready') {
+          const { scope, attachmentKey } = latest.current
+          composing.selections.set(editor, { sessionId, scope, attachmentKey, index: shown.index })
+        }
+        if (previous.current === null) resume.current = composing.selections.get(editor) ?? null
+      }, [imePending, sessionId, composing, ghost])
         React.useEffect(() => {
           const prior = previous.current
+          if (prior === null && !running && (imePending || isComposing(composing, sessionId))) return
           previous.current = { sessionId, running }
           if (prior === null) {
             // This host builds a new dock for every Session, so a fresh instance is a
             // Session switch: the previous one's ignored streak must not silence
             // rewrites here (measured: one Esc in Session A kept rewrites off in B).
             ghost.resetStreak()
+            const saved = resume.current
+            resume.current = null
             if (!running && sessionId !== null && nextEnabled && draftEmpty && settings.mode !== 'manual') {
-              if (!hydrateStored('next', '')) request('next', '', true)
+              if (!hydrateStored('next', '')) {
+                request('next', '', true)
+              } else if (saved && saved.sessionId === sessionId && saved.scope === latest.current.scope
+                  && saved.attachmentKey === latest.current.attachmentKey && saved.index > 0
+                  && saved.index < ghost.getSnapshot().items.length) {
+                ghost.cycle(saved.index)
+              }
             }
             return
           }
@@ -4454,14 +4511,14 @@ const COVERED_DEBOUNCE_MS = 1200
             ghost.cancel()
             ghostLayer.clear()
           }
-        }, [sessionId, running, nextEnabled, draftEmpty, request, dismissAll])
+        }, [sessionId, running, nextEnabled, draftEmpty, request, dismissAll, imePending])
     }
 
     /** Typing drives the compose request: debounced on the settled draft. */
     function useTypingRequest(passed) {
       const {
         draft, composeEnabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
-        ghost, hydrateStored, report, request, composing, imeActive, scope, stopTimer, refs,
+        ghost, hydrateStored, report, request, composing, imePending, scope, stopTimer, refs,
       } = passed
       const { lastRequested } = refs
       // The draft alone is not the question: the same sentence with a picture
@@ -4485,7 +4542,7 @@ const COVERED_DEBOUNCE_MS = 1200
       const sameAttachments = askedKey === (attachmentKey ?? '')
         React.useEffect(() => {
           // Preedit text is neither a settled draft nor a rejection of a suggestion.
-          if (imeActive || isComposing(composing, sessionId)) return
+          if (imePending || isComposing(composing, sessionId)) return
           cadence.current = composeEnabled && !running && settings.mode !== 'manual'
             ? typingCadence(cadence.current, { draft, sessionId, attachmentKey, debounceMs: settings.debounceMs, at: Date.now() })
             : null
@@ -4579,7 +4636,7 @@ const COVERED_DEBOUNCE_MS = 1200
           const adaptive = pause != null && requestDelay('compose', draft, settings.debounceMs) < pause ? pause : null
           request('compose', draft, false, covered ? COVERED_DEBOUNCE_MS : adaptive)
           // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [draft, attachmentKey, composeEnabled, sessionId, running, settings.mode, scope, imeActive])
+        }, [draft, attachmentKey, composeEnabled, sessionId, running, settings.mode, scope, imePending])
     }
 
     /** One diagnostic line at mount: which props arrived, and whether the Session exists. */
@@ -4671,8 +4728,16 @@ const COVERED_DEBOUNCE_MS = 1200
       }
       const previous = React.useRef(null)
       const timer = React.useRef(null)
-      const composing = React.useRef(null)
-      const imeActive = isComposing(composing, sessionId)
+      const composing = props.composing
+      const imeActive = React.useSyncExternalStore(composing.subscribe, () => isComposing(composing, sessionId))
+      // A delayed host update may still contain preedit text after the browser
+      // has cancelled it. Do not count it as typing followed by a real clear.
+      const imeEditor = React.useRef(null)
+      const settling = !imeActive && imeEditor.current !== null
+        && imeEditor.current === composerForDock(sessionId) && domDraft(imeEditor.current) !== draft
+      React.useLayoutEffect(() => {
+        if (!settling) imeEditor.current = imeActive ? composerForDock(sessionId) : null
+      }, [imeActive, settling, sessionId])
       const beaconSent = React.useRef(false)
       const lastRequested = React.useRef(null)
       // The draft an accept produced, waiting for the undo chip to close before it is
@@ -4761,11 +4826,11 @@ const COVERED_DEBOUNCE_MS = 1200
         if (typeof report !== 'function') return
         const shown = learnedShown.current
         if (shown !== null && shown.consumed === true) return
-        if (ghost.followed?.(draft) !== true) return
+        if (imeActive || settling || ghost.followed?.(draft) !== true) return
         const id = ghost.followedSuggestionId()
         if (shown !== null && id === ghost.suggestionId()) shown.consumed = true
         report('followed', { sessionId: latest.current.sessionId ?? sessionId, id })
-      }, [draft])
+      }, [draft, imeActive, settling])
 
       /**
        * The one outcome the log could not see: a showing that went away because the
@@ -4855,13 +4920,13 @@ const COVERED_DEBOUNCE_MS = 1200
       useSessionBoundary({
         sessionId, running, nextEnabled, draftEmpty, settings, request, dismissAll, latest,
         ghost, ghostLayer, sendDock, hydrateStored, bumpHistoryEpoch, stopTimer,
-        refs: { previous, composing, hydratedFor, lastRequested, lastCall, retriedFor, notLive, learnedShown },
+        composing, imePending: imeActive || settling, refs: { previous, retriedFor, learnedShown },
       })
 
       // Typing drives the compose request (debounced on the settled draft).
       useTypingRequest({
         draft, enabled, sessionId, running, settings, state, dockBooking, sendDock, attachmentKey, latest,
-        ghost, hydrateStored, report, request, composing, imeActive, composeEnabled, scope, stopTimer, refs: { lastRequested },
+        ghost, hydrateStored, report, request, composing, imePending: imeActive || settling, composeEnabled, scope, stopTimer, refs: { lastRequested },
       })
 
       /**
@@ -4981,8 +5046,11 @@ const COVERED_DEBOUNCE_MS = 1200
 
       const accept = React.useCallback((via) => {
         const live = latest.current
-        // A click can arrive before React removes the previous suggestion.
-        if (isComposing(composing, live.sessionId)) return false
+        // A dialog can mount before focus moves or the ghost repaints. Return
+        // null to leave the shortcut and its telemetry entirely to the host.
+        const own = composerForDock(live.sessionId)
+        if (blockingDialog(own)) return null
+        if (!visible || composing.has(own)) return false
         // Accept inserts what the editor shows, trimmed at the moment of the keypress.
         // A keystroke reaches the editor one frame before React sees it, so trimming
         // against the draft this render was handed would put the character the user
@@ -5047,7 +5115,7 @@ const COVERED_DEBOUNCE_MS = 1200
         // A rewrite belongs only to the exact draft it was computed for.
         if (editorNow.replace(/\u200b/g, '').trimEnd() !== forDraft.trimEnd()) return false
         return editor.replace(proposal) && afterInsert(proposal, 'setDraft')
-      }, [nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer, reportShown])
+      }, [visible, nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer, reportShown])
 
         const [undoOffer, setUndoOffer] = React.useState(null)
 
@@ -5153,7 +5221,7 @@ const COVERED_DEBOUNCE_MS = 1200
 
       useComposerKeys({
         visible, nextActive, items, ghost, ghostLayer, dismissAll, acceptRef,
-        composing, bumpEditorText, latest, lastRequested, request, sendDock, report,
+        composing, latest, lastRequested, request, sendDock, report,
         keys: settings.keys ?? DEFAULT_KEYS,
       })
 
@@ -5212,7 +5280,33 @@ const COVERED_DEBOUNCE_MS = 1200
         pending: pendingAny, failure: failureText, empty: emptyRequest !== null && emptyRequest !== expiredEmptyRequest,
         undo: !running && undoOffer !== null, suggestion: statusText,
       })
-      useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText)
+      useDockAlignment(dockRef, sessionId, enabled, composing, bumpEditorText, ghostLayer)
+      const reservePreview = (imeActive || (settling && !liveText.trim())) && !running && nextEnabled && !nextActive
+      React.useLayoutEffect(() => {
+        const row = dockRef.current
+        if (!row) return
+        const editor = composerForDock(sessionId)
+        if (!editor) return
+        const preview = composing.previewHeights.get(editor)
+        if (!preview || preview.sessionId !== sessionId) return
+        if (!reservePreview) {
+          if (!nextActive && !composing.has(editor)) composing.previewHeights.delete(editor)
+          return
+        }
+        // Keep the empty space outside the compact status row until commit.
+        row.style.marginBlockStart = `${(preview.height - DOCK_MIN_HEIGHT).toFixed(3)}px`
+        // The legacy box overlay can also have grown the editor itself.
+        const field = /** @type {HTMLElement} */ (editor)
+        const growth = preview.growth
+        if (growth) {
+          ghostLayer.clear()
+          field.style.minHeight = growth.height
+        }
+        return () => {
+          row.style.marginBlockStart = ''
+          if (growth && field.style.minHeight === growth.height) field.style.minHeight = growth.original
+        }
+      }, [reservePreview, nextActive, sessionId, composing, enabled, ghostLayer])
       if (!enabled) return null
       const position = nextActive && items.length > 1
         ? t('hint.position').replace('{index}', String(state.index + 1)).replace('{total}', String(items.length))
@@ -5247,6 +5341,7 @@ const COVERED_DEBOUNCE_MS = 1200
       return h(React.Fragment, null,
         h('div', {
           'data-composer-quill': 'dock',
+          'data-quill-next': kind === 'suggestion' && nextActive ? '' : undefined,
           // Which Session this dock speaks for. The layer uses it to find the
           // composer it belongs to instead of the first one in the document.
           'data-session': sessionId === null || sessionId === undefined ? '' : String(sessionId),
@@ -5257,7 +5352,7 @@ const COVERED_DEBOUNCE_MS = 1200
             alignItems: 'center',
             justifyContent: 'flex-start',
             padding: '0 var(--quill-dock-right, 12px) 0 var(--quill-dock-left, 12px)',
-            minHeight: '32px',
+            minHeight: DOCK_MIN_HEIGHT,
             // The host can shrink dock rows inside its vertical composer stack.
             ...(kind === 'suggestion' && nextActive && { flexShrink: 0, boxSizing: 'border-box', paddingBlock: '4px' }),
           },
@@ -6147,6 +6242,7 @@ const COVERED_DEBOUNCE_MS = 1200
       }
 
       ctx.slots.inject('conversation.input.dock', () => {
+        const composing = createCompositionTracker()
         let active = true
         let adjusting = false
         let currentOrder = null
@@ -6175,7 +6271,7 @@ const COVERED_DEBOUNCE_MS = 1200
             id: 'composer-quill',
             order,
             locale: NS,
-            inject: () => ({ config, attachments: attachmentPort(ctx), placeholder }),
+            inject: () => ({ config, composing, attachments: attachmentPort(ctx), placeholder }),
           }, GhostDockEntry)
           // Host registration is synchronous, but its callbacks can re-enter
           // synchronously. If cleanup ran while register() was on the stack,
@@ -6207,6 +6303,7 @@ const COVERED_DEBOUNCE_MS = 1200
           : () => {}
         return () => {
           active = false
+          composing.dispose()
           unsubscribe()
           disposeRegistration?.()
           disposeRegistration = null

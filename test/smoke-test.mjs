@@ -13,6 +13,7 @@ process.env.DSH_COMPOSER_QUILL_NO_CACHE = '1'
 // DSH_PROFILE_DIR (two checks failed with EPERM/ENOENT because of exactly that).
 process.env.DSH_COMPOSER_QUILL_STATE_DIR = mkdtempSync(join(tmpdir(), 'quill-state-'))
 import assert from 'node:assert/strict'
+import { runInNewContext } from 'node:vm'
 import { EventEmitter } from 'node:events'
 import { rm } from 'node:fs/promises'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
@@ -1109,13 +1110,31 @@ check('every accept is reported, whether or not capture is on', () => {
   assert.equal(before.includes("typeof live.sessionId === 'string'"), true, 'the adopted beacon needs a session')
 })
 
-check('a Tab that inserts nothing is reported, not silently swallowed', () => {
+check('only an empty or refused acceptance reports tab-empty, and only insertion consumes Tab', () => {
   const hooks = readFileSync(new URL('../client/hooks.js', import.meta.url), 'utf8')
-  // Two ways to end up with nothing: no suggestion on screen, and a suggestion the
-  // accept path refuses. Both used to look identical to "the user never pressed Tab".
-  const hits = hooks.match(/report\('tab-empty'/g) ?? []
-  assert.equal(hits.length, 2, `expected two tab-empty reports, found ${hits.length}`)
-  assert.equal(hooks.includes('phase: ghost.snapshot?.()?.phase ?? null'), true, 'the record should carry the phase')
+  const editor = {}
+  let keydown
+  const useKeys = runInNewContext(hooks + '\nuseComposerKeys', {
+    React: { useEffect: effect => effect() },
+    window: { addEventListener: (type, fn) => { if (type === 'keydown') keydown = fn } },
+    document: { activeElement: editor },
+    composerForDock: () => editor,
+    DEFAULT_KEYS: { accept: 'Tab', manual: 'Space', dismiss: 'Escape' },
+    eventMatchesHotkey: (event, key) => event.key === key,
+  })
+  for (const visible of [true, false]) {
+    for (const result of visible ? [true, false, null] : [false, null]) {
+      const events = []
+      useKeys({
+        visible, items: [], composing: new WeakSet(), latest: { current: { sessionId: 'test' } },
+        ghost: { snapshot: () => ({ phase: 'idle' }) }, acceptRef: { current: () => result },
+        report: (event, data) => events.push([event, data.sessionId, data.phase]),
+      })
+      keydown({ key: 'Tab', preventDefault: () => events.push('prevent'), stopPropagation: () => events.push('stop') })
+      const expected = result === null ? [] : result ? ['prevent', 'stop'] : [['tab-empty', 'test', 'idle']]
+      assert.deepEqual(events, expected, 'visible=' + visible + ' result=' + result)
+    }
+  }
 })
 
 check('a Chinese greeting is recognised as one', () => {

@@ -346,6 +346,62 @@ def verify_dialog_close(browser):
         page.close()
 
 
+def verify_modal_accept(browser):
+    for mode in ("native", "legacy-placeholder", "compose"):
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.goto(URL + "?" + mode + "=1")
+        page.wait_for_function("window.__harnessReady === true")
+        editor = page.locator('[data-composer-input]').first
+        editor.focus()
+        text = page.locator('[data-composer-quill=text]')
+        text.wait_for()
+        if mode == "compose":
+            page.evaluate("__harness.type('请检查构建失败的具体原因')")
+            page.wait_for_function("""() => __harness.store()?.phase === 'ready' &&
+                document.querySelector('[data-composer-quill=text]')?.textContent === '，找出报错的那几行。'""")
+        draft, suggestion = editor.inner_text(), text.inner_text()
+        count = "__harness.calls.filter(c => ['next','compose'].includes(c.mode)).length"
+        calls = page.evaluate(count)
+        # Mount and press in the same task, before observers or focus can catch up.
+        forwarded = page.evaluate("""mode => {
+            const modal = document.createElement('div')
+            modal.id = 'cover'
+            modal.setAttribute('role', mode === 'compose' ? 'alertdialog' : 'dialog')
+            modal.style.cssText = 'position:fixed;inset:0;background:white;z-index:9999'
+            document.body.append(modal)
+            if (mode === 'legacy-placeholder') {
+                document.querySelector('[data-composer-quill=proposal-action]')
+                    .dispatchEvent(new MouseEvent('click', {bubbles:true, detail:1}))
+                return true
+            }
+            if (mode === 'compose') window.dispatchEvent(new Event('resize'))
+            return document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+                {key:'Tab', code:'Tab', bubbles:true, cancelable:true}))
+        }""", mode)
+        page.wait_for_timeout(250)
+        protected = (forwarded and editor.inner_text() == draft and page.evaluate(count) == calls
+                     and not page.evaluate("__harness.calls.some(c => ['adopted','accepted','tab-empty'].includes(c.event))"))
+        page.evaluate("""() => {
+            document.querySelector('#cover').remove()
+            document.querySelector('#shell').setAttribute('role','dialog')
+            document.body.insertAdjacentHTML('beforeend',
+                '<div role="dialog" style="position:fixed;left:-500px;width:100px">drawer</div>' +
+                '<div aria-modal="true" style="visibility:hidden">hidden</div><div role="menu">menu</div>')
+        }""")
+        restored = False
+        if protected:
+            text.wait_for()
+            if mode == "legacy-placeholder":
+                page.locator('[data-composer-quill=proposal-action]').click()
+            else:
+                editor.press('Tab')
+            restored = editor.inner_text() == draft + suggestion
+        record("S27c 弹窗遮挡期间禁止采纳 " + mode, protected and restored,
+               f"遮挡期间受保护={protected} 关闭后可采纳={restored}")
+        page.close()
+
+
 def verify_next_placeholder(browser):
     for mode in ("native", "escape", "disable", "legacy-placeholder"):
         page = browser.new_page()
@@ -489,6 +545,152 @@ def verify_ime_ownership(browser):
             drafts = page.evaluate("__harness.calls.filter(c => c.mode === 'compose').map(c => c.draft)")
             record("S7d 组字中替换编辑器 " + case, drafts == [text], f"补写草稿={drafts}")
             cdp.detach()
+        page.close()
+
+
+def verify_ime_lifecycle(browser):
+    for session in ("s-harness", "other"):
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.goto(URL)
+        editor = page.locator('[data-composer-input]').first
+        editor.focus()
+        page.wait_for_selector('[data-composer-quill=text]')
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Input.imeSetComposition", {"text":"ceshipinyin", "selectionStart":11, "selectionEnd":11})
+        page.evaluate("id => __harness.setSession(id)", session)
+        page.wait_for_function("id => document.querySelector('[data-composer-quill=dock]')?.dataset.session === id", arg=session)
+        page.wait_for_timeout(1200)
+        editor.press("Control+Shift+Space")
+        page.wait_for_timeout(400)
+        requests = "__harness.calls.filter(c => c.mode === 'compose').map(c => [c.sessionId, c.draft])"
+        blocked = page.evaluate(requests) == [] and not page.locator('[data-composer-quill=proposal-action]').is_visible()
+        cdp.send("Input.insertText", {"text":"检查构建日志"})
+        page.wait_for_timeout(100)
+        editor.press("Control+Shift+Space")
+        page.wait_for_timeout(500)
+        drafts = page.evaluate(requests)
+        record("S7e 组字中重挂 " + session, blocked and drafts == [[session, "检查构建日志"]],
+               f"预编辑保护={blocked} 提交后总请求数={len(drafts)}")
+        cdp.detach()
+        page.close()
+
+    page = browser.new_page()
+    page.set_default_timeout(5000)
+    page.goto(URL)
+    editor = page.locator('[data-composer-input]').first
+    editor.focus()
+    page.wait_for_selector('[data-composer-quill=text]')
+    editor.press("ArrowRight")
+    page.wait_for_function("__harness.store().index === 1")
+    original = page.evaluate("__harness.store().items[1]")
+    count = "__harness.calls.filter(c => ['next','compose'].includes(c.mode)).length"
+    before = page.evaluate(count)
+    restored = []
+    for lag in (0, 90, 90):
+        editor.evaluate("""el => {
+            el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))
+            __harness.type('pinyin')
+        }""")
+        page.wait_for_timeout(120)
+        # The browser ends composition before the host publishes the empty draft.
+        editor.evaluate("""(el, lag) => {
+            el.textContent = ''
+            el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true, data:''}))
+            const publish = () => __harness.type('')
+            if (lag) setTimeout(publish, lag)
+            else queueMicrotask(publish)
+        }""", lag)
+        page.wait_for_timeout(450)
+        restored.append(page.evaluate("__harness.store().index === 1 && __harness.draft() === ''")
+                        and page.locator('[data-composer-quill=text]').inner_text() == original)
+    extra = page.evaluate(count) - before
+    record("S7f 取消组字保留当前候选", all(restored) and extra == 0, f"原候选={restored} 额外请求={extra}")
+    page.close()
+
+    for session in ("s-harness", "other"):
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.goto(URL)
+        editor = page.locator('[data-composer-input]').first
+        editor.focus()
+        page.wait_for_selector('[data-composer-quill=text]')
+        editor.press("ArrowRight")
+        page.wait_for_function("__harness.store().index === 1")
+        page.set_viewport_size({"width":360, "height":640})
+        page.add_style_tag(content="#shell{display:flex;flex-direction:column;height:540px;justify-content:center} #dock{display:contents}")
+        page.wait_for_timeout(150)
+        expected = page.evaluate("__harness.store().items[1]") if session == "s-harness" else "看一下"
+        editor.evaluate("el => el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))")
+        page.wait_for_timeout(100)
+        before = editor.bounding_box()["y"]
+        page.evaluate("id => __harness.setSession(id)", session)
+        page.wait_for_timeout(650)
+        if session == "s-harness":
+            stable = abs(editor.bounding_box()["y"] - before) <= 1
+        else:
+            stable = page.locator('[data-composer-quill=dock]').evaluate(
+                "el => parseFloat(getComputedStyle(el).marginBlockStart) === 0")
+        quiet = not page.locator('[data-composer-quill=text]').is_visible() and page.evaluate(count) == 1
+        editor.evaluate("el => el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true, data:''}))")
+        page.wait_for_timeout(950)
+        sessions = page.evaluate("__harness.calls.filter(c => c.mode === 'next').map(c => c.sessionId)")
+        restored = page.locator('[data-composer-quill=text]').all_inner_texts() == [expected]
+        wanted = ["s-harness"] if session == "s-harness" else ["s-harness", session]
+        record("S7g 重挂后取消组字 " + session, stable and quiet and restored and sessions == wanted,
+               f"布局={stable} 组字静默={quiet} 正确候选={restored} 请求={sessions}")
+        page.close()
+
+
+def verify_ime_position(browser):
+    for mode, layout in (("native", "center"), ("native", "flex-end"),
+                         ("legacy-placeholder", "center"), ("legacy-placeholder", "flex-end")):
+        page = browser.new_page(viewport={"width": 360, "height": 640})
+        page.set_default_timeout(5000)
+        page.goto(URL + "?" + mode + "=1")
+        page.add_style_tag(content="""
+            #shell {display:flex;flex-direction:column;height:540px;gap:8px;justify-content:%s}
+            #dock {display:contents}
+        """ % layout)
+        editor = page.locator('[data-composer-input]').first
+        editor.focus()
+        dock = page.locator('[data-composer-quill=dock]')
+        preview = page.locator('[data-composer-quill=proposal-preview]')
+        preview.wait_for()
+        short = dock.bounding_box()["height"]
+        original_height = editor.evaluate("el => el.style.minHeight")
+        editor.press("ArrowRight")
+        page.wait_for_function("__harness.store().index === 1")
+        page.wait_for_timeout(150)
+        expanded = dock.bounding_box()["height"]
+        cdp = page.context.new_cdp_session(page)
+        page.evaluate("""() => {
+            const editor = document.querySelector('[data-composer-input]')
+            window.editorY = []
+            function sample() {
+                editorY.push(editor.getBoundingClientRect().top)
+                window.imeFrame = requestAnimationFrame(sample)
+            }
+            sample()
+        }""")
+        for value in ("p", "pinyin", "", "zhong"):
+            cdp.send("Input.imeSetComposition", {"text":value, "selectionStart":len(value), "selectionEnd":len(value)})
+            page.wait_for_timeout(140)
+        quiet = not preview.is_visible() and not page.locator('[data-composer-quill=text]').is_visible()
+        movement = page.evaluate("""() => {
+            cancelAnimationFrame(imeFrame)
+            return Math.max(...editorY) - Math.min(...editorY)
+        }""")
+        cdp.send("Input.insertText", {"text":"中文"})
+        # The DOM already has the commit, even if the host draft is still empty.
+        page.wait_for_timeout(200)
+        released = dock.evaluate("el => Math.abs(parseFloat(getComputedStyle(el).marginBlockStart)) < 1")
+        ok = (expanded > short + 5 and movement <= 1 and quiet and released
+              and editor.evaluate("el => el.style.minHeight") == original_height
+              and dock.bounding_box()["height"] <= short + 1 and editor.inner_text() == "中文")
+        record("S7h 长预测组字位置 " + mode + " " + layout, ok,
+               f"位移={movement:.2f}px 隐藏={quiet} 提交释放={released}")
+        cdp.detach()
         page.close()
 
 
@@ -3234,9 +3436,12 @@ def main() -> int:
         verify_editor_snapshots(browser, errors)
         verify_next_placeholder(browser)
         verify_dialog_close(browser)
+        verify_modal_accept(browser)
         verify_long_next(browser)
         verify_ime_dispatch(browser)
         verify_ime_ownership(browser)
+        verify_ime_lifecycle(browser)
+        verify_ime_position(browser)
         verify_peer_dock(browser)
         verify_copy_and_model_fallback(browser)
         verify_stability(browser)
@@ -3255,7 +3460,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 134
+EXPECTED_SCENARIOS = 146
 
 
 if __name__ == "__main__":

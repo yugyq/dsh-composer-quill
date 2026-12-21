@@ -90,7 +90,7 @@ Only retained local records from 0.35.8 onward are counted. Mixed-version impres
 
 If the session stays unavailable (409), Quill retries a prediction at most six times after the initial request. Once retries stop, request a suggestion manually, edit the draft or reopen the session.
 
-**The settings appear, but there is no grey text?** If a dialog is open, close it first. Quill restores the suggestion if it still applies. Check that **Completion** is on. In **Manual only** mode, press `Ctrl+Shift+Space` or click Retry to request a suggestion. Then check that the selected model is available. An occasional reply with nothing suitable to add does not mean the installation failed.
+**The settings appear, but there is no grey text?** While a dialog covers the composer, Quill leaves Tab available for navigation and ignores clicks on the suggestion. Close the dialog to use the suggestion if it still applies. Check that **Completion** is on. In **Manual only** mode, press `Ctrl+Shift+Space` or click Retry to request a suggestion. Then check that the selected model is available. An occasional reply with nothing suitable to add does not mean the installation failed.
 
 If the problem persists, include the DSH and Quill versions, how you installed Quill, and its load status. You can copy this from **Settings → Quill → Diagnostics**. [Report an issue](https://github.com/yugyq/dsh-composer-quill/issues) · [Screenshot gallery](docs/DETAIL.en.md#screenshots) · [Development guide](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
 
@@ -106,7 +106,7 @@ If the problem persists, include the DSH and Quill versions, how you installed Q
 | `Esc` | Dismiss the current suggestion without changing the draft. Use the manual shortcut to ask again for the same draft. |
 | `Ctrl+Shift+Space` | Request a suggestion now. With an empty composer, it asks for a next-message prediction. With a draft, it asks for completion. |
 
-Change the accept, dismiss, and manual request shortcuts in **Settings → Quill → Shortcuts**. Quill asks for confirmation before saving a non-default shortcut and waits for the input method to finish composing. During IME composition, Quill pauses previews and acceptance. If the editor is replaced mid-composition, suggestions can resume in the new editor. Dismiss a suggestion with `Esc` before using `Tab` for focus navigation.
+Change the accept, dismiss, and manual request shortcuts in **Settings → Quill → Shortcuts**. Quill asks for confirmation before saving a non-default shortcut and waits for the input method to finish composing. During IME composition, Quill pauses previews and acceptance. When a long prediction disappears as you start composing, the input field stays in place. Cancelling composition without changing your message keeps the selected prediction. If the editor is replaced mid-composition, suggestions can resume in the new editor. Dismiss a suggestion with `Esc` before using `Tab` for focus navigation.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
