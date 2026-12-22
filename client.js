@@ -29,8 +29,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.35.12'
-    const CLIENT_REVISION = 'a3cd33187b20'
+    const BUILD = '0.35.13'
+    const CLIENT_REVISION = 'e29813b246c9'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
