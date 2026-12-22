@@ -19,6 +19,9 @@ let attachmentItems = []
 // A Host that reports the new draft one frame late. Zero by default: the fixture has
 // always been synchronous, which is exactly why the invisible-undo bug survived it.
 let hostLagMs = 0
+// Let a learning regression make the next host write fail without changing text.
+let failNextInsert = false
+let failNextSetDraft = false
 window.__harnessAborts = 0
 // A token-only route answers 401 when the page token is missing or stale. Counting
 // those refusals is what lets a scenario prove the client still sends the token after
@@ -504,6 +507,10 @@ async function main() {
       input: { draft, attachmentIds: attachmentItems.map((item) => item.id) },
       inputActions: {
         insertText: (text) => {
+        if (failNextInsert) {
+          failNextInsert = false
+          return false
+        }
         window.__harnessInserted = text
         // A real insertion preserves existing hard breaks in contenteditable.
         const next = (editor.querySelector('br') ? editor.innerText : editor.textContent || '') + text
@@ -519,6 +526,10 @@ async function main() {
         return true
       },
         setDraft: (text) => {
+          if (failNextSetDraft) {
+            failNextSetDraft = false
+            return false
+          }
           window.__harnessSetDraft = text
           // The host really replaces the draft; the harness must too, or a scenario that
           // reads the draft back cannot tell whether the plugin worked.
@@ -1024,6 +1035,11 @@ async function main() {
     setComposeMode(mode) {
       composeMode = mode
       composeFailures = 0
+    },
+    /** Make the next host insertion or draft replacement report failure. */
+    failNextWrite(kind = 'insert') {
+      if (kind === 'setDraft') failNextSetDraft = true
+      else failNextInsert = true
     },
     setModelsMode(mode) {
       modelsMode = mode

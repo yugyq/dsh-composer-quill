@@ -9,6 +9,7 @@ Each scenario prints PASS/FAIL with the evidence used.
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 import time
@@ -880,6 +881,1320 @@ def verify_copy_and_model_fallback(browser):
     record("S117 设置新文案准确，模型列表失败或为空时仍显示已保存的固定模型", copy_ok,
            f"加载失败显示={failed['shown']!r} 选项={failed['options']} 保存值={failed['saved']}；"
            f"列表为空显示={empty['shown']!r}；记录开关={failed['captureLabel']!r}")
+
+
+def learning_features(text, kind):
+    """Independent expectation for the six local feature buckets."""
+    value = str(text or "")
+    length = "xs" if len(value) < 8 else "s" if len(value) < 24 else "m" if len(value) < 48 else "l"
+    opener = "punct" if value[:1] in "，。、,.!?！？;；:" else "word"
+    greeting = "yes" if re.match(
+        r"^(好的|好[，,！!]|嗯|收到|没问题|ok|okay|sure|thanks)(?:[，,。.!！?：:\s]|$)",
+        value,
+        re.I,
+    ) else "no"
+    ending = "period" if value[-1:] in ".!?！？。" else "open"
+    cjk = sum(1 for ch in value if "\u3000" <= ch <= "\u9fff")
+    latin = sum(1 for ch in value if ("A" <= ch <= "Z") or ("a" <= ch <= "z"))
+    script = "none" if cjk == 0 and latin == 0 else "zh" if cjk > latin * 2 else "en" if latin > cjk * 2 else "mixed"
+    return {
+        "kind": f"kind:{kind}",
+        "length": f"len:{length}",
+        "opener": f"open:{opener}",
+        "greeting": f"greet:{greeting}",
+        "ending": f"end:{ending}",
+        "script": f"script:{script}",
+    }
+
+
+def verify_learning_acceptance(browser):
+    """Drive real simulator interactions from empty local prefs to stored outcomes."""
+    def fresh():
+        page = browser.new_page(viewport={"width": 980, "height": 520})
+        page.set_default_timeout(6000)
+        page.goto(URL)
+        page.wait_for_function("window.__harnessReady === true")
+        h(page, "resetLearning()")
+        return page
+
+    def h(page, expression):
+        return page.evaluate("() => window.__harness." + expression)
+
+    def store(page):
+        return page.evaluate("() => JSON.parse(localStorage.getItem('dsh.composer-quill.learning') || '{}')")
+
+    def events(page):
+        return [
+            call.get("event") for call in h(page, "calls")
+            if call.get("event") in ("shown", "adopted", "accepted", "ignored", "undone", "tab-empty")
+        ]
+
+    def expected(text, kind, outcomes=1):
+        return {bucket: {"shown": outcomes, "accepted": outcomes} for bucket in learning_features(text, kind).values()}
+
+    def ignored(text, kind):
+        return {bucket: {"shown": 1, "accepted": 0} for bucket in learning_features(text, kind).values()}
+
+    def evidence(store_value):
+        return json.dumps({
+            "kind": store_value.get("kind:next") or store_value.get("kind:compose"),
+            "length": store_value.get("len:xs") or store_value.get("len:s") or store_value.get("len:m") or store_value.get("len:l"),
+            "all": store_value,
+        }, ensure_ascii=False)
+
+    def has_positive(value):
+        return any(int(entry.get("accepted", 0)) > 0 for entry in value.values())
+
+    def show_next(page):
+        h(page, "type('')")
+        page.locator('[data-composer-quill="proposal-action"]:visible').first.wait_for(timeout=5000)
+        page.wait_for_function("() => __harness.calls.some(call => call.event === 'shown')")
+        page.wait_for_timeout(180)
+        return h(page, "ghostNow()")["text"]
+
+    def finish_tail(page, draft, expected_tail="，找出报错的那几行。"):
+        h(page, "setComposeTiming({first:0, step:20})")
+        h(page, "type(" + json.dumps(draft) + ")")
+        page.wait_for_function(
+            "tail => document.querySelector('[data-composer-quill=text]')?.textContent === tail",
+            arg=expected_tail, timeout=6000,
+        )
+        page.wait_for_timeout(220)
+        return h(page, "ghostNow()")["text"]
+
+    # S119: empty-composer next by trusted Tab.
+    page = fresh()
+    shown = show_next(page)
+    before = store(page)
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=shown)
+    page.wait_for_timeout(180)
+    after = store(page)
+    names = events(page)
+    record(
+        "S119 空框 Tab 采纳写入 next 正样本一次",
+        shown == "看一下" and before == {} and after == expected(shown, "next")
+        and names == ["shown", "adopted"],
+        f"建议={shown!r} 事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S120: empty-composer next by real pointer click.
+    page = fresh()
+    shown = show_next(page)
+    before = store(page)
+    page.locator('[data-composer-quill="proposal-action"]:visible').first.click()
+    page.wait_for_function("value => __harness.draft() === value", arg=shown)
+    page.wait_for_timeout(180)
+    after = store(page)
+    names = events(page)
+    pointer = [call for call in h(page, "calls") if call.get("event") == "adopted"]
+    record(
+        "S120 空框鼠标点击写入 next 正样本一次",
+        before == {} and after == expected(shown, "next") and names == ["shown", "adopted"]
+        and len(pointer) == 1 and pointer[0].get("via") == "pointer",
+        f"建议={shown!r} 事件={names} 路径={pointer[0].get('via') if pointer else None} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S121: cycle to the long candidate and accept only that candidate's features.
+    page = fresh()
+    first = show_next(page)
+    page.keyboard.press("ArrowRight")
+    page.wait_for_function("value => document.querySelector('[data-composer-quill=text]')?.textContent !== value", arg=first)
+    page.wait_for_timeout(180)
+    selected = h(page, "ghostNow()")["text"]
+    before = store(page)
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=selected)
+    page.wait_for_timeout(180)
+    after = store(page)
+    names = events(page)
+    record(
+        "S121 切到第二候选后只记被选中的长候选",
+        selected != first and "len:l" in learning_features(selected, "next").values()
+        and before == {} and after == expected(selected, "next")
+        and names == ["shown", "adopted"],
+        f"首条={first!r} 选中长度={len(selected)} 事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S122: ordinary streaming tail; local prefs start empty and store only the displayed tail's features.
+    page = fresh()
+    draft = "帮我看下这个报错"
+    shown = finish_tail(page, draft)
+    before = store(page)
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=draft + shown)
+    page.wait_for_timeout(180)
+    after = store(page)
+    names = events(page)
+    record(
+        "S122 普通尾部补写写入 compose 正样本一次",
+        shown == "，找出报错的那几行。" and before == {} and after == expected(shown, "compose")
+        and names == ["shown", "adopted"],
+        f"显示尾巴={shown!r} 事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S123: whole-draft rewrite; score the displayed replacement, not the applied full draft.
+    page = fresh()
+    h(page, "setComposeTiming({first:0, step:20})")
+    draft = "帮我看下这段曰志"
+    rewrite = "帮我把这段日志整理一下，找出报错的那几行。"
+    h(page, "type(" + json.dumps(draft) + ")")
+    page.wait_for_function(
+        "value => document.querySelector('[data-composer-quill=proposal-preview]')?.innerText === value",
+        arg=rewrite, timeout=6000,
+    )
+    page.wait_for_timeout(220)
+    displayed = page.locator('[data-composer-quill="proposal-preview"]').inner_text()
+    before = store(page)
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=displayed)
+    page.wait_for_timeout(180)
+    after = store(page)
+    names = events(page)
+    record(
+        "S123 整段改写写入 compose 正样本一次",
+        before == {} and displayed == rewrite and after == expected(displayed, "compose")
+        and names == ["shown", "adopted"],
+        f"显示改写={displayed!r} 事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S124/S125: dismissal stays a single negative sample, never a positive.
+    page = fresh()
+    shown = show_next(page)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(180)
+    after = store(page)
+    names = events(page)
+    record(
+        "S124 空框 Esc 保留 next 负样本",
+        shown == "看一下" and h(page, "draft()") == "" and after == ignored(shown, "next")
+        and names == ["shown", "ignored"],
+        f"事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    page = fresh()
+    draft = "帮我看下这个报错"
+    shown = finish_tail(page, draft)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(180)
+    after = store(page)
+    names = events(page)
+    record(
+        "S125 普通补写 Esc 保留 compose 负样本",
+        h(page, "draft()") == draft and after == ignored(shown, "compose")
+        and names == ["shown", "ignored"],
+        f"事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S126: plugin undo keeps the original positive learning sample and telemetry semantics.
+    page = fresh()
+    shown = show_next(page)
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=shown)
+    accepted_store = store(page)
+    page.locator('[data-composer-quill="undo-action"]:visible').click()
+    page.wait_for_function("() => __harness.draft() === ''")
+    page.wait_for_timeout(180)
+    after = store(page)
+    names = events(page)
+    record(
+        "S126 撤销不冲减也不重复记录已采纳正样本",
+        accepted_store == expected(shown, "next") and after == accepted_store
+        and names == ["shown", "adopted", "undone"],
+        f"事件={names} 采纳后={evidence(accepted_store)} 撤销后={evidence(after)}",
+    )
+    page.close()
+
+    # S127: a refused host write never reaches afterInsert and never scores.
+    checks = []
+    page = fresh()
+    shown = show_next(page)
+    h(page, "failNextWrite('insert')")
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(200)
+    first_names = events(page)
+    first_store = store(page)
+    checks.append(h(page, "draft()") == "" and first_store == {} and not has_positive(first_store)
+                  and "adopted" not in first_names)
+    page.close()
+    page = fresh()
+    h(page, "setComposeTiming({first:0, step:20})")
+    h(page, "type('帮我看下这段曰志')")
+    page.wait_for_function("document.querySelector('[data-composer-quill=proposal-action]')?.innerText.includes('采用改写')")
+    page.wait_for_timeout(220)
+    h(page, "failNextWrite('setDraft')")
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(200)
+    second_names = events(page)
+    second_store = store(page)
+    checks.append(h(page, "draft()") == "帮我看下这段曰志" and second_store == {} and not has_positive(second_store)
+                  and "adopted" not in second_names)
+    page.close()
+    record(
+        "S127 宿主写入失败不记正样本",
+        all(checks),
+        f"插入失败事件={first_names} 存储={first_store}；改写失败事件={second_names} 存储={second_store}",
+    )
+
+    # S128: non-collapsed selection blocks compose acceptance and scoring.
+    page = fresh()
+    draft = "帮我看下这个报错"
+    shown = finish_tail(page, draft)
+    page.evaluate("""() => {
+        const node = document.querySelector('[data-composer-input]').firstChild
+        const range = document.createRange()
+        range.setStart(node, 0)
+        range.setEnd(node, 2)
+        const selection = window.getSelection()
+        selection.removeAllRanges()
+        selection.addRange(range)
+    }""")
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(200)
+    after = store(page)
+    names = events(page)
+    record(
+        "S128 选区阻塞采纳不记正样本",
+        h(page, "draft()") == draft and after == {} and not has_positive(after) and "adopted" not in names,
+        f"灰字={shown!r} 事件={names} 草稿={h(page, 'draft()')!r} 存储={after}",
+    )
+    page.close()
+
+    # S129: active IME composition does not accept or score.
+    page = fresh()
+    shown = show_next(page)
+    page.evaluate("() => document.querySelector('[data-composer-input]').dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))")
+    page.wait_for_timeout(120)
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(200)
+    after = store(page)
+    names = events(page)
+    record(
+        "S129 输入法组字期间不记正样本",
+        h(page, "draft()") == "" and after == {} and not has_positive(after) and "adopted" not in names,
+        f"建议={shown!r} 事件={names} 存储={after}",
+    )
+    page.close()
+
+    # S130: a blocking modal leaves the draft and learning untouched.
+    page = fresh()
+    shown = show_next(page)
+    page.evaluate("""() => {
+        const modal = document.createElement('div')
+        modal.id = 'learning-cover'
+        modal.setAttribute('role', 'dialog')
+        modal.style.cssText = 'position:fixed;inset:0;background:white;z-index:9999'
+        document.body.append(modal)
+    }""")
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(200)
+    after = store(page)
+    names = events(page)
+    record(
+        "S130 弹窗遮挡期间不记正样本",
+        h(page, "draft()") == "" and after == {} and not has_positive(after) and "adopted" not in names,
+        f"建议={shown!r} 事件={names} 存储={after}",
+    )
+    page.close()
+
+    # S131: a read-only composer (the sending shape) does not accept or score.
+    page = fresh()
+    shown = show_next(page)
+    page.evaluate("() => document.querySelector('[data-composer-input]').setAttribute('contenteditable', 'false')")
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(200)
+    after = store(page)
+    names = events(page)
+    record(
+        "S131 发送只读输入框不记正样本",
+        h(page, "draft()") == "" and after == {} and not has_positive(after) and "adopted" not in names,
+        f"建议={shown!r} 事件={names} 存储={after}",
+    )
+    page.close()
+
+    # S132: a candidate changed ahead of React is accepted from the fresh draft; the
+    # stale remembered full tail must not be credited as if the whole tail were taken.
+    page = fresh()
+    draft = "帮我看下这个报错"
+    complete = finish_tail(page, draft)
+    inserted = page.evaluate("""() => {
+        const h = window.__harness
+        h.typeAhead('帮我看下这个报错，找')
+        h.accept(false)
+        return window.__harnessInserted
+    }""")
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = events(page)
+    record(
+        "S132 过期展示不把较短的实际补全记成正样本",
+        inserted == "出报错的那几行。" and inserted != complete
+        and h(page, "draft()") == draft + complete and after == {} and not has_positive(after)
+        and names == ["shown", "adopted"],
+        f"原显示={complete!r} 实际插入={inserted!r} 事件={names} 存储={after}",
+    )
+    page.close()
+
+    # S133: accepting during a stream credits the partial tail actually shown and inserted.
+    page = fresh()
+    h(page, "setComposeTiming({first:0, step:900})")
+    draft = "请核对这段模拟输出"
+    h(page, "type(" + json.dumps(draft) + ")")
+    page.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+    page.wait_for_timeout(140)
+    shown = h(page, "ghostNow()")["text"]
+    assert shown and len(shown) < len("，找出报错的那几行。"), shown
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=draft + shown)
+    # Let the cancelled tail finish arriving if cancellation regressed: late
+    # frames must not turn the one early acceptance into a second sample.
+    page.wait_for_timeout(1000)
+    after = store(page)
+    names = events(page)
+    record(
+        "S133 流式早采纳写入当前所见尾巴的正样本",
+        after == expected(shown, "compose") and names == ["shown", "adopted"]
+        and h(page, "draft()") == draft + shown,
+        f"所见尾巴={shown!r} 事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S134: history completion already belonged to learnedShown; a successful Tab now
+    # reaches the same compose buckets. Telemetry has no shown id for history, listed separately.
+    page = fresh()
+    h(page, "setComposeMode('stall')")
+    draft = "帮我把这段日志"
+    h(page, "type(" + json.dumps(draft) + ")")
+    page.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+    page.wait_for_timeout(320)
+    shown = h(page, "ghostNow()")["text"]
+    before = store(page)
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=draft + shown)
+    page.wait_for_timeout(180)
+    after = store(page)
+    names = events(page)
+    record(
+        "S134 历史补全采纳沿用既有 compose 正样本口径",
+        shown == "整理一下，找出报错的那几行" and before == {} and after == expected(shown, "compose")
+        and names == ["adopted"],
+        f"历史尾巴={shown!r} 事件={names} 计数={evidence(after)}（历史无 shown id，另列）",
+    )
+    page.close()
+
+    # S135: the same candidate text in two independently mounted Sessions scores once
+    # per real acceptance, never twice for one action and never from the previous Dock.
+    page = fresh()
+    first = show_next(page)
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=first)
+    page.wait_for_timeout(150)
+    one = store(page)
+    first_events = events(page)
+    h(page, "type('')")
+    page.wait_for_function("() => __harness.draft() === ''")
+    h(page, "setSession('s-learning-b')")
+    page.wait_for_function("() => __harness.store()?.sessionId === 's-learning-b' && Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+    page.wait_for_timeout(180)
+    second = h(page, "ghostNow()")["text"]
+    count_before = len(h(page, "calls"))
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=second)
+    page.wait_for_timeout(180)
+    two = store(page)
+    second_events = [call.get("event") for call in h(page, "calls")[count_before:]
+                     if call.get("event") in ("adopted", "accepted", "ignored")]
+    record(
+        "S135 同文本换会话各自只记一次正样本",
+        first == second == "看一下" and one == expected(first, "next")
+        and two == expected(first, "next", outcomes=2)
+        and first_events == ["shown", "adopted"] and second_events == ["adopted"],
+        f"首会话事件={first_events} 第二会话事件={second_events} 计数={evidence(two)}",
+    )
+    page.close()
+
+    # S136: ArrowRight and Tab in the same task accept the old candidate; only its
+    # short-text features are credited, never the not-yet-committed second candidate.
+    page = fresh()
+    first = show_next(page)
+    page.evaluate("() => { __harness.press({key:'ArrowRight'}); __harness.accept(false) }")
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = events(page)
+    record(
+        "S136 快速切候选同任务只记实际被采纳的旧候选",
+        h(page, "draft()") == first and after == expected(first, "next")
+        and "len:xs" in after and "len:l" not in after and names == ["shown", "adopted"],
+        f"首条={first!r} 事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+
+def verify_learning_visibility(browser):
+    """Only a concrete candidate that actually reached the screen may be learned."""
+    def fresh(hidden=False):
+        page = browser.new_page(viewport={"width": 980, "height": 520})
+        page.set_default_timeout(6000)
+        initial = "hidden" if hidden else "visible"
+        page.add_init_script("""(() => {
+            const probe = window.__learningVisibility = {
+                state: sessionStorage.getItem('__learningHiddenReload') === '1' ? 'hidden' : %s
+            }
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => probe.state })
+        })()""" % json.dumps(initial))
+        page.goto(URL)
+        page.wait_for_function("window.__harnessReady === true")
+        h(page, "resetLearning()")
+        return page
+
+    def h(page, expression, arg=None):
+        if arg is None:
+            return page.evaluate("() => window.__harness." + expression)
+        return page.evaluate("arg => window.__harness." + expression, arg)
+
+    def store(page):
+        return page.evaluate("() => JSON.parse(localStorage.getItem('dsh.composer-quill.learning') || '{}')")
+
+    def events(page):
+        return [
+            call for call in h(page, "calls")
+            if call.get("event") in ("shown", "adopted", "accepted", "ignored", "undone", "tab-empty")
+        ]
+
+    def event_names(page):
+        return [call.get("event") for call in events(page)]
+
+    def shown_count(page):
+        return event_names(page).count("shown")
+
+    def expected(text, kind, outcomes=1):
+        return {bucket: {"shown": outcomes, "accepted": outcomes} for bucket in learning_features(text, kind).values()}
+
+    def ignored(text, kind):
+        return {bucket: {"shown": 1, "accepted": 0} for bucket in learning_features(text, kind).values()}
+
+    def evidence(value):
+        return json.dumps(value, ensure_ascii=False)
+
+    def visibility(page, state):
+        page.evaluate("""state => {
+            window.__learningVisibility.state = state
+            document.dispatchEvent(new Event('visibilitychange'))
+        }""", state)
+        page.wait_for_timeout(140)
+
+    def wait_next(page):
+        page.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+        page.wait_for_timeout(300)
+        return h(page, "ghostNow()")["text"]
+
+    def show_next(page):
+        h(page, "type('')")
+        return wait_next(page)
+
+    # S137-S139: hidden from the start never obtains eligibility; actions themselves stay intact.
+    page = fresh(hidden=True)
+    shown = show_next(page)
+    before = store(page)
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    after = store(page)
+    record(
+        "S137 从未可见的建议在回合开始不计负样本",
+        shown == "看一下" and before == {} and after == {} and shown_count(page) == 0,
+        f"事件={event_names(page)} 回合前={before} 回合后={after}",
+    )
+    page.close()
+
+    page = fresh(hidden=True)
+    shown = show_next(page)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = event_names(page)
+    record(
+        "S138 从未可见的建议按 Esc 不记负样本也不伪造 shown",
+        shown == "看一下" and h(page, "ghostNow()") is None and after == {}
+        and names.count("shown") == 0 and "adopted" not in names and "ignored" in names,
+        f"事件={names} 存储={after}",
+    )
+    page.close()
+
+    page = fresh(hidden=True)
+    shown = show_next(page)
+    before = store(page)
+    h(page, "accept(false)")
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = event_names(page)
+    record(
+        "S139 从未可见的建议程序化采纳不记正样本但动作照常",
+        before == {} and h(page, "draft()") == shown and after == {}
+        and names.count("adopted") == 1 and names.count("shown") == 0 and "accepted" not in names,
+        f"草稿={h(page, 'draft()')!r} 事件={names} 存储={after}",
+    )
+    page.close()
+
+    # S140-S141: becoming visible qualifies once; the model shown is still reported once.
+    page = fresh(hidden=True)
+    shown = show_next(page)
+    visibility(page, "visible")
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=shown)
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = event_names(page)
+    record(
+        "S140 隐藏后恢复可见并采纳只记一次 next 正样本",
+        after == expected(shown, "next") and names == ["shown", "adopted"],
+        f"事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    page = fresh(hidden=True)
+    shown = show_next(page)
+    visibility(page, "visible")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = event_names(page)
+    record(
+        "S141 隐藏后恢复可见按 Esc 只记一次 next 负样本",
+        after == ignored(shown, "next") and names == ["shown", "ignored"],
+        f"事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S142-S143: qualification persists for the same visible content after hiding,
+    # but an accepted showing is consumed and cannot later add a rejection.
+    page = fresh()
+    seen = show_next(page)
+    visibility(page, "hidden")
+    h(page, "sendTurn()")
+    page.wait_for_timeout(700)
+    first = store(page)
+    page.wait_for_timeout(1000)
+    second = store(page)
+    record(
+        "S142 已见 A 后隐藏且内容未变回合开始至多一次负样本",
+        first == ignored(seen, "next") and second == first,
+        f"第一次={evidence(first)} 稍后={evidence(second)}",
+    )
+    page.close()
+
+    page = fresh()
+    seen = show_next(page)
+    visibility(page, "visible")
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=seen)
+    page.wait_for_timeout(220)
+    accepted = store(page)
+    visibility(page, "hidden")
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    after = store(page)
+    record(
+        "S143 已采纳后隐藏并开始回合不补负样本",
+        accepted == expected(seen, "next") and after == accepted and "adopted" in event_names(page),
+        f"采纳后={evidence(accepted)} 隐藏回合后={evidence(after)} 事件={event_names(page)}",
+    )
+    page.close()
+
+    # S144-S145: the same model id carries several candidates. Once hidden, B is a
+    # new content version and cannot inherit A's qualification.
+    page = fresh()
+    first = show_next(page)
+    visibility(page, "visible")
+    visibility(page, "hidden")
+    h(page, "press({key:'ArrowRight'})")
+    page.wait_for_function("value => document.querySelector('[data-composer-quill=text]')?.textContent !== value", arg=first)
+    page.wait_for_timeout(220)
+    selected = h(page, "ghostNow()")["text"]
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    after = store(page)
+    record(
+        "S144 同 ID 隐藏切到未见 B 后回合开始不计 A 或 B 的负样本",
+        selected != first and after == {} and shown_count(page) == 1,
+        f"A={first!r} B长度={len(selected)} 事件={event_names(page)} 存储={after}",
+    )
+    page.close()
+
+    page = fresh()
+    first = show_next(page)
+    visibility(page, "visible")
+    visibility(page, "hidden")
+    h(page, "press({key:'ArrowRight'})")
+    page.wait_for_function("value => document.querySelector('[data-composer-quill=text]')?.textContent !== value", arg=first)
+    page.wait_for_timeout(220)
+    selected = h(page, "ghostNow()")["text"]
+    visibility(page, "visible")
+    page.wait_for_timeout(160)
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=selected)
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = event_names(page)
+    record(
+        "S145 同 ID 隐藏切 B 后恢复可见只给实际采纳的 B 记正样本",
+        after == expected(selected, "next") and "len:l" in after and "len:xs" not in after
+        and names.count("shown") == 1 and names.count("adopted") == 1,
+        f"事件={names} 选中长度={len(selected)} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S146-S147: a visible streaming prefix does not lend its qualification to a
+    # later unseen final text. Restoring visibility must credit the final features.
+    page = fresh(hidden=True)
+    draft = "请核对这段模拟输出"
+    complete = "，找出报错的那几行。"
+    h(page, "setComposeTiming({first:0, step:900})")
+    h(page, "type(" + json.dumps(draft) + ")")
+    page.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+    page.wait_for_timeout(140)
+    short = h(page, "ghostNow()")["text"]
+    visibility(page, "visible")
+    page.wait_for_timeout(220)
+    visibility(page, "hidden")
+    page.wait_for_function("value => document.querySelector('[data-composer-quill=text]')?.textContent === value", arg=complete, timeout=6000)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(240)
+    after = store(page)
+    record(
+        "S146 只见流式短尾后隐藏增长为未见全文按 Esc 不计负样本",
+        short != complete and after == {} and shown_count(page) == 1 and "adopted" not in event_names(page),
+        f"短尾={short!r} 全文={complete!r} 事件={event_names(page)} 存储={after}",
+    )
+    page.close()
+
+    page = fresh(hidden=True)
+    h(page, "setComposeTiming({first:0, step:900})")
+    h(page, "type(" + json.dumps(draft) + ")")
+    page.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+    page.wait_for_timeout(140)
+    short = h(page, "ghostNow()")["text"]
+    visibility(page, "visible")
+    page.wait_for_timeout(220)
+    visibility(page, "hidden")
+    page.wait_for_function("value => document.querySelector('[data-composer-quill=text]')?.textContent === value", arg=complete, timeout=6000)
+    visibility(page, "visible")
+    page.wait_for_timeout(180)
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=draft + complete)
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = event_names(page)
+    record(
+        "S147 短尾后隐藏增长为全文，恢复可见采纳按全文特征只记一次",
+        short != complete and after == expected(complete, "compose")
+        and "len:s" in after and "len:xs" not in after and "end:period" in after and "end:open" not in after
+        and names.count("shown") == 1 and names.count("adopted") == 1,
+        f"短尾={short!r} 事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S148-S150: history has no model id. Its actual preview still gates learning;
+    # compose classification is unchanged and no model shown is manufactured.
+    page = fresh(hidden=True)
+    h(page, "setComposeMode('stall')")
+    hidden_draft = "帮我把这段日志"
+    h(page, "type(" + json.dumps(hidden_draft) + ")")
+    page.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+    page.wait_for_timeout(300)
+    hidden_tail = h(page, "ghostNow()")["text"]
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(220)
+    after = store(page)
+    record(
+        "S148 无 ID 历史从未可见时 Esc 不计学习也不新增模型 shown",
+        after == {} and shown_count(page) == 0 and "ignored" in event_names(page),
+        f"尾巴={hidden_tail!r} 事件={event_names(page)} 存储={after}",
+    )
+    page.close()
+
+    page = fresh(hidden=True)
+    h(page, "setComposeMode('stall')")
+    h(page, "type(" + json.dumps(hidden_draft) + ")")
+    page.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+    page.wait_for_timeout(300)
+    history_tail = h(page, "ghostNow()")["text"]
+    visibility(page, "visible")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(220)
+    after = store(page)
+    record(
+        "S149 无 ID 历史恢复可见后 Esc 记一次 compose 负样本且无模型 shown",
+        history_tail == "整理一下，找出报错的那几行" and after == ignored(history_tail, "compose")
+        and shown_count(page) == 0 and event_names(page) == ["ignored"],
+        f"事件={event_names(page)} 计数={evidence(after)}",
+    )
+    page.close()
+
+    page = fresh(hidden=True)
+    h(page, "setComposeMode('stall')")
+    h(page, "type(" + json.dumps(hidden_draft) + ")")
+    page.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+    page.wait_for_timeout(300)
+    visibility(page, "visible")
+    visibility(page, "hidden")
+    h(page, "type('帮我把这段日志按')")
+    page.wait_for_function("() => document.querySelector('[data-composer-quill=text]')?.textContent === '时间排好，并标出错误行'")
+    page.wait_for_timeout(240)
+    hidden_tail = h(page, "ghostNow()")["text"]
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(220)
+    after = store(page)
+    record(
+        "S150 历史建议隐藏期间被替换，新尾巴不继承旧资格",
+        hidden_tail == "时间排好，并标出错误行" and after == {} and shown_count(page) == 0,
+        f"替换尾巴={hidden_tail!r} 事件={event_names(page)} 存储={after}",
+    )
+    page.close()
+
+    # S151/S156: cached restoration gets fresh refs. Visible restoration can learn
+    # once; a hidden restoration never inherits the old page's qualification.
+    page = fresh()
+    cached = show_next(page)
+    page.reload()
+    page.wait_for_function("window.__harnessReady === true")
+    page.wait_for_timeout(1500)
+    restored_id = h(page, "ghostId()")
+    page.locator('[data-composer-input]').focus()
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=cached)
+    page.wait_for_timeout(220)
+    after = store(page)
+    page_events = events(page)
+    record(
+        "S151 缓存恢复后可见采纳仍记一次 next 正样本",
+        cached == "看一下" and restored_id.startswith("restored-") and after == expected(cached, "next")
+        and sum(call.get("event") == "shown" for call in page_events) == 1
+        and sum(call.get("event") == "adopted" for call in page_events) == 1,
+        f"恢复ID={restored_id!r} 事件={[call.get('event') for call in page_events]} 计数={evidence(after)}",
+    )
+    page.close()
+
+    page = fresh()
+    cached = show_next(page)
+    page.evaluate("sessionStorage.setItem('__learningHiddenReload', '1')")
+    page.reload()
+    page.wait_for_function("window.__harnessReady === true")
+    page.wait_for_timeout(1500)
+    restored_id = h(page, "ghostId()")
+    before = store(page)
+    h(page, "accept(false)")
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = event_names(page)
+    record(
+        "S156 缓存恢复在隐藏状态下采纳不继承旧资格也不记正样本",
+        cached == "看一下" and restored_id.startswith("restored-") and before == {} and after == {}
+        and h(page, "draft()") == cached and names.count("adopted") == 1 and names.count("shown") == 0,
+        f"恢复ID={restored_id!r} 事件={names} 存储={after}",
+    )
+    page.close()
+
+    # S152: outside the viewport: the accept still writes and emits adopted, but no
+    # shown text reached the user and learning stays untouched.
+    page = fresh(hidden=True)
+    shown = show_next(page)
+    page.add_style_tag(content="""[data-composer-quill="dock-suggestion"], [data-composer-quill="text"] {
+        position: fixed !important; left: -9999px !important; top: -9999px !important;
+        width: 10px !important; height: 10px !important;
+    }""")
+    visibility(page, "visible")
+    page.wait_for_timeout(200)
+    before = store(page)
+    h(page, "accept(false)")
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = event_names(page)
+    record(
+        "S152 预览在视口外时采纳照常但不记学习正样本",
+        shown == "看一下" and before == {} and after == {} and h(page, "draft()") == shown
+        and names.count("adopted") == 1 and names.count("shown") == 0,
+        f"草稿={h(page, 'draft()')!r} 事件={names} 存储={after}",
+    )
+    page.close()
+
+    # S153: modal occlusion blocks qualification even once page visibility returns;
+    # removal actually exposes the preview and then one acceptance scores.
+    page = fresh(hidden=True)
+    shown = show_next(page)
+    page.evaluate("""() => {
+        const modal = document.createElement('div')
+        modal.id = 'learning-visibility-cover'
+        modal.setAttribute('role', 'dialog')
+        modal.style.cssText = 'position:fixed;inset:0;background:white;z-index:9999'
+        document.body.append(modal)
+    }""")
+    visibility(page, "visible")
+    page.wait_for_timeout(200)
+    blocked_store = store(page)
+    h(page, "accept(false)")
+    page.wait_for_timeout(180)
+    blocked_draft = h(page, "draft()")
+    page.evaluate("() => document.querySelector('#learning-visibility-cover')?.remove()")
+    page.wait_for_timeout(450)
+    page.locator('[data-composer-input]').focus()
+    page.keyboard.press("Tab")
+    page.wait_for_function("value => __harness.draft() === value", arg=shown)
+    page.wait_for_timeout(220)
+    after = store(page)
+    names = event_names(page)
+    record(
+        "S153 弹窗遮挡期间不取得资格，解除后可见采纳只记一次",
+        blocked_store == {} and blocked_draft == "" and after == expected(shown, "next")
+        and names.count("shown") == 1 and names.count("adopted") == 1,
+        f"遮挡中存储={blocked_store} 草稿={blocked_draft!r} 解除后事件={names} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S154: returning to a visible tab during IME composition does not qualify;
+    # a turn start in that state records no rejection.
+    page = fresh(hidden=True)
+    shown = show_next(page)
+    page.evaluate("() => document.querySelector('[data-composer-input]').dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))")
+    visibility(page, "visible")
+    page.wait_for_timeout(220)
+    before = store(page)
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    after = store(page)
+    record(
+        "S154 组字期间恢复可见不取得资格，随后回合开始不计负样本",
+        shown == "看一下" and before == {} and after == {} and "adopted" not in event_names(page),
+        f"事件={event_names(page)} 存储={after}",
+    )
+    page.close()
+
+    # S155: same visible text returning under a new model id gets no inherited
+    # qualification while hidden; only the earlier explicitly visible h1 is learned.
+    page = fresh()
+    first = show_next(page)
+    first_id = h(page, "ghostId()")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(220)
+    baseline = store(page)
+    visibility(page, "hidden")
+    page.keyboard.press("Control+Shift+Space")
+    page.wait_for_function("id => __harness.ghostId() !== id && Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)", arg=first_id)
+    second_id = h(page, "ghostId()")
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    after = store(page)
+    record(
+        "S155 相同文本的新 ID 在隐藏期间出现不继承旧候选资格",
+        first == "看一下" and second_id != first_id and baseline == ignored(first, "next") and after == baseline,
+        f"旧ID={first_id!r} 新ID={second_id!r} 事件={event_names(page)} 计数={evidence(after)}",
+    )
+    page.close()
+
+    # S157: two pages share one origin/localStorage. Instrument only this page's
+    # setItem call and record which page really wrote, not just the shared final value.
+    writer = browser.new_context(viewport={"width": 980, "height": 520})
+    writer.add_init_script("""(() => {
+        const original = Storage.prototype.setItem
+        window.__learningWrites = []
+        Storage.prototype.setItem = function (key, value) {
+            if (this === window.localStorage && key === 'dsh.composer-quill.learning') {
+                const before = this.getItem(key)
+                const result = original.call(this, key, value)
+                const counts = raw => {
+                    try {
+                        const data = JSON.parse(raw || '{}')
+                        return {
+                            kindNext: data['kind:next'] || null,
+                            kindCompose: data['kind:compose'] || null,
+                            totalShown: Object.values(data).reduce((n, entry) => n + Number(entry.shown || 0), 0),
+                            totalAccepted: Object.values(data).reduce((n, entry) => n + Number(entry.accepted || 0), 0),
+                        }
+                    } catch { return null }
+                }
+                window.__learningWrites.push({ key, before: counts(before), after: counts(value), result: result === undefined })
+            }
+            return result
+        }
+    })()""")
+    page_a = writer.new_page()
+    page_a.set_default_timeout(6000)
+    page_a.goto(URL)
+    page_a.wait_for_function("window.__harnessReady === true")
+    page_b = writer.new_page()
+    page_b.set_default_timeout(6000)
+    page_b.add_init_script("""(() => {
+        const probe = window.__learningVisibility = { state: 'hidden' }
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => probe.state })
+    })()""")
+    page_b.goto(URL)
+    page_b.wait_for_function("window.__harnessReady === true")
+    h(page_a, "resetLearning()")
+    page_a.evaluate("localStorage.removeItem('dsh.composer-quill.learning')")
+    page_a.evaluate("window.__learningWrites = []")
+    page_b.evaluate("window.__learningWrites = []")
+    h(page_a, "type('')")
+    page_b.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+    page_a.wait_for_timeout(550)
+    h(page_a, "sendTurn()")
+    page_a.wait_for_timeout(600)
+    a_writes = page_a.evaluate("window.__learningWrites")
+    b_writes = page_b.evaluate("window.__learningWrites")
+    first_shared = store(page_a)
+    first_ok = (
+        len(a_writes) == 1 and b_writes == [] and a_writes[0].get("result") is True
+        and a_writes[0]["before"]["totalShown"] == 0 and a_writes[0]["after"]["totalShown"] == 6
+        and a_writes[0]["after"]["kindNext"] == {"shown": 1, "accepted": 0}
+        and first_shared == ignored("看一下", "next")
+    )
+    page_a.evaluate("localStorage.removeItem('dsh.composer-quill.learning'); window.__learningWrites = []")
+    page_b.evaluate("window.__learningWrites = []")
+    h(page_b, "sendTurn()")
+    page_b.wait_for_timeout(600)
+    hidden_a = page_a.evaluate("window.__learningWrites")
+    hidden_b = page_b.evaluate("window.__learningWrites")
+    hidden_shared = store(page_b)
+    hidden_ok = hidden_a == [] and hidden_b == [] and hidden_shared == {}
+    page_b.evaluate("""() => {
+        window.__learningVisibility.state = 'visible'
+        document.dispatchEvent(new Event('visibilitychange'))
+    }""")
+    h(page_b, "setRunning(false)")
+    h(page_b, "type('')")
+    page_b.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+    page_b.wait_for_timeout(550)
+    page_a.evaluate("window.__learningWrites = []")
+    page_b.evaluate("window.__learningWrites = []")
+    page_b.keyboard.press("Escape")
+    page_b.wait_for_timeout(300)
+    visible_a = page_a.evaluate("window.__learningWrites")
+    visible_b = page_b.evaluate("window.__learningWrites")
+    visible_shared = store(page_a)
+    visible_ok = (
+        visible_a == [] and len(visible_b) == 1 and visible_b[0].get("result") is True
+        and visible_b[0]["before"]["totalShown"] == 0 and visible_b[0]["after"]["totalShown"] == 6
+        and visible_b[0]["after"]["kindNext"] == {"shown": 1, "accepted": 0}
+        and visible_shared == ignored("看一下", "next")
+    )
+    record(
+        "S157 双页共享存储时逐页观察实际写入来源与可见状态",
+        first_ok and hidden_ok and visible_ok,
+        f"A=visible B=hidden 可见A写入 {len(a_writes)} 次/B {len(b_writes)} 次 变化 "
+        f"{a_writes[0]['before']['totalShown'] if a_writes else '?'}→{a_writes[0]['after']['totalShown'] if a_writes else '?'}；"
+        f"隐藏B写入 A {len(hidden_a)}/B {len(hidden_b)} 次 值={hidden_shared}；"
+        f"恢复可见B的Esc写入 A {len(visible_a)}/B {len(visible_b)} 次 变化 "
+        f"{visible_b[0]['before']['totalShown'] if visible_b else '?'}→{visible_b[0]['after']['totalShown'] if visible_b else '?'} 值={visible_shared}",
+    )
+    writer.close()
+
+
+def verify_learning_window(browser):
+    """The turn-start learning window starts at first exposure, not on repaint."""
+    def fresh(hidden=False):
+        page = browser.new_page(viewport={"width": 980, "height": 520})
+        page.set_default_timeout(6000)
+        page.add_init_script("""(() => {
+            const realNow = Date.now.bind(Date)
+            window.__learningClock = { offset: 0 }
+            Date.now = () => realNow() + window.__learningClock.offset
+            const original = Storage.prototype.setItem
+            window.__learningWrites = []
+            Storage.prototype.setItem = function (key, value) {
+                const result = original.call(this, key, value)
+                if (this === window.localStorage && key === 'dsh.composer-quill.learning') {
+                    let parsed = {}
+                    try { parsed = JSON.parse(value) } catch {}
+                    window.__learningWrites.push({
+                        at: Date.now(),
+                        kindNext: parsed['kind:next'] || null,
+                    })
+                }
+                return result
+            }
+        })()""")
+        initial_visibility = "hidden" if hidden else "visible"
+        page.add_init_script("""(() => {
+            const probe = window.__learningVisibility = { state: %s }
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => probe.state })
+        })()""" % json.dumps(initial_visibility))
+        page.goto(URL)
+        page.wait_for_function("window.__harnessReady === true")
+        h(page, "resetLearning()")
+        page.evaluate("window.__learningWrites = []")
+        return page
+
+    def h(page, expression):
+        return page.evaluate("() => window.__harness." + expression)
+
+    def store(page):
+        return page.evaluate("() => JSON.parse(localStorage.getItem('dsh.composer-quill.learning') || '{}')")
+
+    def writes(page):
+        return page.evaluate("() => window.__learningWrites")
+
+    def shown_count(page):
+        return sum(1 for call in h(page, "calls") if call.get("event") == "shown")
+
+    def candidate(page):
+        now = h(page, "ghostNow()")
+        return {"id": h(page, "ghostId()"), "text": now["text"] if now is not None else ""}
+
+    def advance(page, milliseconds):
+        page.evaluate("ms => { window.__learningClock.offset += ms }", milliseconds)
+
+    def visibility(page, state):
+        page.evaluate("""state => {
+            window.__learningVisibility.state = state
+            document.dispatchEvent(new Event('visibilitychange'))
+        }""", state)
+        page.wait_for_timeout(140)
+
+    def show_next(page):
+        h(page, "type('')")
+        page.wait_for_function("() => Boolean(document.querySelector('[data-composer-quill=text]')?.textContent)")
+        page.wait_for_timeout(260)
+        return candidate(page)
+
+    def scroll_unrelated(page):
+        page.evaluate("""() => {
+            let box = document.querySelector('#learning-scroll-probe')
+            if (box === null) {
+                box = document.createElement('div')
+                box.id = 'learning-scroll-probe'
+                box.style.cssText = 'position:fixed;top:1px;left:1px;width:50px;height:50px;overflow:auto'
+                box.innerHTML = '<div style="height:500px"></div>'
+                document.body.append(box)
+            }
+            box.scrollTop = box.scrollTop === 0 ? 40 : 0
+        }""")
+        page.wait_for_timeout(120)
+
+    def next_negative(text):
+        return {bucket: {"shown": 1, "accepted": 0} for bucket in learning_features(text, "next").values()}
+
+    def evidence(page):
+        return json.dumps({
+            "candidate": candidate(page), "shown": shown_count(page),
+            "writes": writes(page), "learning": store(page),
+        }, ensure_ascii=False)
+
+    # S158: fresh visible candidate, turn inside the original 120 s window.
+    page = fresh()
+    initial = show_next(page)
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    after = store(page)
+    actual = writes(page)
+    record(
+        "S158 学习时间窗内立即开始回合记一次负样本",
+        after == next_negative(initial["text"]) and len(actual) == 1
+        and actual[0]["kindNext"] == {"shown": 1, "accepted": 0} and shown_count(page) == 1,
+        f"候选={initial} 写入={evidence(page)}",
+    )
+    page.close()
+
+    # S159: no extra visibility report after the clock moves past 120 s.
+    page = fresh()
+    initial = show_next(page)
+    advance(page, 125_000)
+    same = candidate(page) == initial
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    record(
+        "S159 超过原时间窗且无额外重绘开始回合不记负样本",
+        store(page) == {} and writes(page) == [] and shown_count(page) == 1 and same,
+        evidence(page),
+    )
+    page.close()
+
+    # S160/S161: unrelated scroll and viewport resize used to renew at forever.
+    page = fresh()
+    initial = show_next(page)
+    advance(page, 125_000)
+    scroll_unrelated(page)
+    assert candidate(page) == initial
+    same = True
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    record(
+        "S160 超时后滚动无关区域不续期同一候选",
+        store(page) == {} and writes(page) == [] and shown_count(page) == 1 and same,
+        evidence(page),
+    )
+    page.close()
+
+    page = fresh()
+    initial = show_next(page)
+    advance(page, 125_000)
+    page.set_viewport_size({"width": 920, "height": 470})
+    page.wait_for_timeout(160)
+    assert candidate(page) == initial
+    same = True
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    record(
+        "S161 超时后调整视口不续期同一候选",
+        store(page) == {} and writes(page) == [] and shown_count(page) == 1 and same,
+        evidence(page),
+    )
+    page.close()
+
+    page = fresh()
+    initial = show_next(page)
+    advance(page, 125_000)
+    scroll_unrelated(page)
+    scroll_unrelated(page)
+    for size in ({"width": 900, "height": 470}, {"width": 980, "height": 520}, {"width": 940, "height": 480}):
+        page.set_viewport_size(size)
+        page.wait_for_timeout(140)
+    assert candidate(page) == initial
+    same = True
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    record(
+        "S162 超时后多次滚动和缩放仍不续期同一候选",
+        store(page) == {} and writes(page) == [] and shown_count(page) == 1 and same,
+        evidence(page),
+    )
+    page.close()
+
+    # S163/S164: hide and restore the same content keeps the first exposure time.
+    page = fresh()
+    initial = show_next(page)
+    advance(page, 60_000)
+    visibility(page, "hidden")
+    visibility(page, "visible")
+    advance(page, 65_000)
+    assert candidate(page) == initial
+    same = True
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    record(
+        "S163 隐藏后恢复同一内容不重开时间窗，累计过期不计负样本",
+        store(page) == {} and writes(page) == [] and shown_count(page) == 1 and same,
+        evidence(page),
+    )
+    page.close()
+
+    page = fresh()
+    initial = show_next(page)
+    advance(page, 60_000)
+    visibility(page, "hidden")
+    visibility(page, "visible")
+    same = candidate(page) == initial
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    record(
+        "S164 隐藏后恢复同一内容仍在原窗口内，回合开始只记一次负样本",
+        store(page) == next_negative(initial["text"]) and len(writes(page)) == 1
+        and shown_count(page) == 1 and same,
+        evidence(page),
+    )
+    page.close()
+
+    # S165/S166: created hidden for 125 s; first visibility starts the timer.
+    page = fresh(hidden=True)
+    initial = show_next(page)
+    advance(page, 125_000)
+    visibility(page, "visible")
+    assert candidate(page) == initial
+    same = True
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    record(
+        "S165 后台生成 125 秒后才首次可见，从首次可见起算窗口仍可记负样本",
+        store(page) == next_negative(initial["text"]) and len(writes(page)) == 1
+        and writes(page)[0]["at"] >= 125_000 and shown_count(page) == 1 and same,
+        evidence(page),
+    )
+    page.close()
+
+    page = fresh(hidden=True)
+    initial = show_next(page)
+    advance(page, 125_000)
+    visibility(page, "visible")
+    advance(page, 125_000)
+    same = candidate(page) == initial
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    record(
+        "S166 晚首次可见后再过 125 秒，回合开始不再记负样本",
+        store(page) == {} and writes(page) == [] and shown_count(page) == 1 and same,
+        evidence(page),
+    )
+    page.close()
+
+    # S167/S168: a genuinely new candidate gets its own exposure timestamp,
+    # even under the same model showing id.
+    page = fresh()
+    first = show_next(page)
+    advance(page, 125_000)
+    h(page, "press({key:'ArrowRight'})")
+    page.wait_for_function("value => document.querySelector('[data-composer-quill=text]')?.textContent !== value", arg=first["text"])
+    page.wait_for_timeout(220)
+    second = candidate(page)
+    assert second["text"] != first["text"]
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    expected_second = next_negative(second["text"])
+    record(
+        "S167 旧候选过期后实际切到新候选，首次可见从当前时刻起算并只记新候选",
+        second["id"] == first["id"] and store(page) == expected_second
+        and "len:l" in store(page) and "len:xs" not in store(page)
+        and len(writes(page)) == 1 and shown_count(page) == 1,
+        f"first={first} second={second} {evidence(page)}",
+    )
+    page.close()
+
+    page = fresh()
+    first = show_next(page)
+    advance(page, 125_000)
+    h(page, "press({key:'ArrowRight'})")
+    page.wait_for_function("value => document.querySelector('[data-composer-quill=text]')?.textContent !== value", arg=first["text"])
+    page.wait_for_timeout(220)
+    second = candidate(page)
+    advance(page, 125_000)
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    record(
+        "S168 新候选自身可见时间也超过窗口后不计负样本",
+        second["id"] == first["id"] and second["text"] != first["text"] and store(page) == {}
+        and writes(page) == [] and shown_count(page) == 1,
+        f"first={first} second={second} {evidence(page)}",
+    )
+    page.close()
+
+    # S169: repeated confirmations of the same late-visible content keep the
+    # first visibility instant and never renew it.
+    page = fresh(hidden=True)
+    initial = show_next(page)
+    advance(page, 125_000)
+    visibility(page, "visible")
+    const_time = writes(page)
+    advance(page, 60_000)
+    scroll_unrelated(page)
+    page.set_viewport_size({"width": 930, "height": 480})
+    page.wait_for_timeout(150)
+    visibility(page, "hidden")
+    visibility(page, "visible")
+    advance(page, 65_000)
+    assert candidate(page) == initial
+    same = True
+    h(page, "sendTurn()")
+    page.wait_for_timeout(650)
+    record(
+        "S169 晚首次可见后多次确认不续期，累计 125 秒后不记负样本",
+        const_time == [] and store(page) == {} and writes(page) == []
+        and shown_count(page) == 1 and same,
+        evidence(page),
+    )
+    page.close()
 
 
 def verify_stability(browser):
@@ -3444,6 +4759,9 @@ def main() -> int:
         verify_ime_position(browser)
         verify_peer_dock(browser)
         verify_copy_and_model_fallback(browser)
+        verify_learning_acceptance(browser)
+        verify_learning_visibility(browser)
+        verify_learning_window(browser)
         verify_stability(browser)
         verify_spacing(browser)
         record("S9 无页面异常", not errors, f"errors={errors[:2]}")
@@ -3460,7 +4778,7 @@ def main() -> int:
 
 # The number the READMEs and the CHANGELOG claim. A drift here means a scenario was
 # added or deleted without updating the docs — say so instead of quietly reporting N/N.
-EXPECTED_SCENARIOS = 146
+EXPECTED_SCENARIOS = 197
 
 
 if __name__ == "__main__":

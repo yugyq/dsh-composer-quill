@@ -375,17 +375,37 @@
             enabled: input.enabled,
           }),
         })
-        // Remember what reached the screen so an accept/reject can be attributed.
-        if (input.shown !== '') {
-          input.learnedShown.current = {
-            features: featuresOf(input.shown, input.nextActive ? 'next' : 'compose'),
-            text: input.shown,
-            at: Date.now(),
-            consumed: false,
-          }
-        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [input.decisionKey])
+      // Keep the learning record in step with what is actually on screen. A streamed
+      // tail grows without changing the decision key, so refreshing only on decisions
+      // left the first delta as the remembered text and made the final accept mismatch.
+      // The id and Session fence out a new showing with the same text; consumed stays
+      // final for that showing so late frames cannot make one acceptance score twice.
+      React.useEffect(() => {
+        if (input.shown === '') return
+        const previous = input.learnedShown.current
+        const id = typeof input.suggestionId === 'string' ? input.suggestionId : ''
+        const mode = input.nextActive ? 'next' : input.historyActive ? 'history' : 'compose'
+        const features = featuresOf(input.shown, input.nextActive ? 'next' : 'compose')
+        const candidate = { sessionId: input.sessionId, id, mode, text: input.shown, features }
+        const confirmed = input.confirmedShown.current
+        if (confirmed !== null && !learningCandidateMatches(confirmed, candidate)) input.confirmedShown.current = null
+        if (previous !== null && previous.consumed === true && id !== '' && previous.id === id) {
+          input.confirmedShown.current = null
+          return
+        }
+        const fresh = input.confirmedShown.current
+        input.learnedShown.current = {
+          features,
+          text: input.shown,
+          id,
+          sessionId: input.sessionId,
+          mode,
+          at: learningCandidateMatches(fresh, candidate) ? fresh.at : Date.now(),
+          consumed: false,
+        }
+      }, [input.shown, input.suggestionId, input.sessionId, input.nextActive, input.composeActive, input.historyActive, input.confirmedShown])
     }
 
     /**
@@ -1164,7 +1184,7 @@
         sessionId, running, nextEnabled, draftEmpty, settings, request, dismissAll, latest,
         ghost, ghostLayer, sendDock, hydrateStored, bumpHistoryEpoch, refs, stopTimer, composing, imePending,
       } = passed
-      const { previous, retriedFor, learnedShown } = refs
+      const { previous, retriedFor, learnedShown, confirmedShown } = refs
       // A dock remounted during preedit must defer its initial prediction.
       // Only remember the position, never transfer text across sessions.
       const resume = React.useRef(null)
@@ -1219,6 +1239,7 @@
           }
           if (running) {
             const shown = learnedShown.current
+            const confirmed = confirmedShown.current
             // The emptied-draft order is handled by the store's own window (see
             // `onTurnStarted`): the effect does not run on the commit that clears the
             // draft, so a React-side deadline would never fire.
@@ -1226,8 +1247,9 @@
               // Mark it here, report it in one place only: the store's window owns the
               // `ignored(turn-started)` row, so a send cannot be counted twice.
               shown.consumed = true
-              recordOutcome(shown.features, false)
+              if (learningCandidateMatches(shown, confirmed)) recordOutcome(shown.features, false)
             }
+            confirmedShown.current = null
             // A turn started: stop any in-flight request and hide the ghost, but
             // keep the proposal. The row is hidden by `running` anyway, and keeping
             // it means a suggestion is already on screen the instant the turn ends

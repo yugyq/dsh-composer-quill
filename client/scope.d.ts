@@ -52,6 +52,7 @@ declare function labelLine(t: (key: string) => string, label: string, value: str
 declare function boundedNumber(draft: string, fallback: number, min: number, max: number): number
 declare function historyRetryDelay(attempt: number): number | null
 declare function learningMatches(shown: { text?: string } | null | undefined, accepted: string): boolean
+declare function learningCandidateMatches(left: any, right: any): boolean
 declare function composerForDock(sessionId: string | null): Element | null
 declare function restoredSuggestionId(draft: string, seq: number): string
 

@@ -115,23 +115,59 @@
       }, [])
       const suggestionRef = React.useRef(null)
       const shownIds = React.useRef(new Set())
+      const shownCandidate = React.useRef(null)
+      const confirmedShown = React.useRef(null)
       const reportShown = React.useCallback(() => {
         const live = latest.current
-        if (live.locked === true || document.visibilityState === 'hidden') return
+        if (live.locked === true || document.visibilityState === 'hidden') return false
         const id = ghost.suggestionId()
-        if (id === '' || shownIds.current.has(id)) return
-        const visible = [suggestionRef.current, ghostLayer.suggestionElement()].some((element) => {
-          if (element?.isConnected !== true || element.getAttribute('data-suggestion-id') !== id) return false
+        const candidate = shownCandidate.current
+        const elements = [suggestionRef.current, ghostLayer.suggestionElement()]
+        const exposed = (element) => {
+          if (element?.isConnected !== true) return false
           if (element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return false
           const bounds = element.getBoundingClientRect()
           return bounds.width > 0 && bounds.height > 0 && bounds.left < window.innerWidth
             && bounds.top < window.innerHeight && bounds.right > 0 && bounds.bottom > 0
-        })
-        if (!visible) return
-        if (shownIds.current.size >= 512) shownIds.current.delete(shownIds.current.values().next().value)
-        shownIds.current.add(id)
-        report('shown', { id, sessionId: live.sessionId })
-      }, [ghost, ghostLayer, report])
+        }
+        // Learning eligibility always rechecks the actual content, even after this
+        // model id was already reported once. The header can be the only visible
+        // preview (rewrite/narrow host); the layer is the inline tail or placeholder.
+        let eligible = false
+        const owner = composerForDock(sessionId)
+        if (candidate !== null && !composing.has(owner) && !blockingDialog(owner)) {
+          eligible = elements.some((element) => {
+            if (!exposed(element) || element.getAttribute('data-suggestion-id') !== candidate.id) return false
+            const node = element === suggestionRef.current
+              ? element.querySelector('[data-composer-quill="proposal-preview"]')
+              : element
+            return node?.textContent === candidate.text
+          })
+          if (eligible) {
+            // Confirmation may repeat on scroll, resize or visibility events. Keep the
+            // first exposure instant for this exact content; only a new candidate/version
+            // starts a new window, and the record shares this one timestamp.
+            const previous = confirmedShown.current
+            if (!learningCandidateMatches(previous, candidate)) {
+              confirmedShown.current = { ...candidate, at: Date.now() }
+            }
+            const confirmed = confirmedShown.current
+            const record = learnedShown.current
+            if (record?.consumed !== true && learningCandidateMatches(record, candidate)) record.at = confirmed.at
+          }
+        }
+        // Telemetry keeps its original id-only dedup and never gains history or
+        // unconfirmed rows when learning cannot qualify a candidate.
+        if (id !== '' && !shownIds.current.has(id)) {
+          const visible = elements.some((element) => exposed(element) && element.getAttribute('data-suggestion-id') === id)
+          if (visible) {
+            if (shownIds.current.size >= 512) shownIds.current.delete(shownIds.current.values().next().value)
+            shownIds.current.add(id)
+            report('shown', { id, sessionId: live.sessionId })
+          }
+        }
+        return eligible
+      }, [ghost, ghostLayer, report, sessionId, composing])
       React.useEffect(() => {
         document.addEventListener('visibilitychange', reportShown)
         window.addEventListener('scroll', reportShown, true)
@@ -209,6 +245,8 @@
        */
       const dismissAll = React.useCallback((options) => {
         const shown = learnedShown.current
+        const confirmed = confirmedShown.current
+        confirmedShown.current = null
         if (shown !== null && shown.consumed !== true) {
           shown.consumed = true
           // `silent` is for a dismissal we took while the user was looking somewhere
@@ -216,7 +254,7 @@
           // this suggestion, so it must not become a "not accepted" in the learning
           // counters. It still counts as consumed — a later dismissal must not score it.
           if (options?.silent !== true) {
-            recordOutcome(shown.features, false)
+            if (learningCandidateMatches(shown, confirmed)) recordOutcome(shown.features, false)
             const claimed = ghost.outcomeClaimed()
             ghost.noteIgnored()
             if (!claimed && typeof report === 'function') {
@@ -277,7 +315,7 @@
       useSessionBoundary({
         sessionId, running, nextEnabled, draftEmpty, settings, request, dismissAll, latest,
         ghost, ghostLayer, sendDock, hydrateStored, bumpHistoryEpoch, stopTimer,
-        composing, imePending: imeActive || settling, refs: { previous, retriedFor, learnedShown },
+        composing, imePending: imeActive || settling, refs: { previous, retriedFor, learnedShown, confirmedShown },
       })
 
       // Typing drives the compose request (debounced on the settled draft).
@@ -422,16 +460,24 @@
         // also tells Tab not to claim this key or record a failed shortcut.
         if (editor.selectionActive()) return null
         const editorNow = editor.readDraft()
-        reportShown()
+        const confirmedForAccept = reportShown() === true
         const acceptedId = ghost.suggestionId()
-        const afterInsert = (applied, path, insertedSpan = null) => {
+        const afterInsert = (applied, path, insertedSpan = null, acceptedText = '') => {
           const shown = learnedShown.current
+          const confirmed = confirmedShown.current
+          confirmedShown.current = null
           if (shown !== null && shown.consumed !== true) {
             shown.consumed = true
             // Scoring is by text: a record that no longer matches what was accepted
             // would credit a candidate the user never took. Earning rewrites back is
             // not scoring — the user accepted something, so suppression ends either way.
-            if (learningMatches(shown, latest.current)) recordOutcome(shown.features, true)
+            const live = latest.current
+            const acceptedMode = nextActive ? 'next' : historyActive ? 'history' : 'compose'
+            const sameRecord = (shown.sessionId === undefined || shown.sessionId === live.sessionId)
+              && (shown.mode === undefined || shown.mode === acceptedMode)
+              && (shown.features?.kind === undefined || shown.features.kind === `kind:${nextActive ? 'next' : 'compose'}`)
+            if (confirmedForAccept && learningCandidateMatches(shown, confirmed) && sameRecord
+                && learningMatches(shown, acceptedText)) recordOutcome(shown.features, true)
             const claimed = ghost.outcomeClaimed()
             ghost.noteAccepted()
             // The join key for capture: the Host wrote (sessionId, draftHash) when it
@@ -469,7 +515,7 @@
           // the first keystroke reached the DOM, and a next sentence belongs in an
           // empty composer.
           if (editorNow.trim() !== '') return false
-          return editor.insert(current) && afterInsert(current, 'insert')
+          return editor.insert(current) && afterInsert(current, 'insert', null, current)
         }
         if (!composeActive) {
           return historyActive && historyMatch !== null
@@ -478,7 +524,7 @@
         if (proposalIsTail) return editor.append(current, editorNow, afterInsert)
         // A rewrite belongs only to the exact draft it was computed for.
         if (editorNow.replace(/\u200b/g, '').trimEnd() !== forDraft.trimEnd()) return false
-        return editor.replace(proposal) && afterInsert(proposal, 'setDraft')
+        return editor.replace(proposal) && afterInsert(proposal, 'setDraft', null, proposal)
       }, [visible, nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer, reportShown])
 
         const [undoOffer, setUndoOffer] = React.useState(null)
@@ -593,6 +639,14 @@
       // Only long next-message predictions need more than one row.
       const statusText = nextActive ? current : (composeActive || historyActive) ? proposal : ''
       const suggestionId = nextActive || composeActive ? ghost.suggestionId() : ''
+      const shownMode = nextActive ? 'next' : historyActive ? 'history' : 'compose'
+      shownCandidate.current = statusText === '' ? null : {
+        sessionId,
+        id: typeof suggestionId === 'string' ? suggestionId : '',
+        mode: shownMode,
+        text: statusText,
+        features: featuresOf(statusText, nextActive ? 'next' : 'compose'),
+      }
       React.useEffect(() => { reportShown() }, [reportShown, suggestionId, statusText])
       const ownsStatus = !running && !locked && sessionId !== null && state.sessionId === sessionId
       const canShowStatus = state.kind === 'compose' ? composeEnabled && !draftEmpty : nextEnabled && draftEmpty
@@ -634,7 +688,7 @@
         t, decisionKey, sessionId, session, running, draft, state, history, enabled, suppress,
         droppedFrames: typeof ghost.streamDropped === 'function' ? ghost.streamDropped() : 0,
         nextActive, composeActive, historyActive, pendingCompose, pendingNext, statusText, draftEmpty,
-        shown: nextActive ? current : proposal, learnedShown, report,
+        shown: statusText, suggestionId, learnedShown, confirmedShown, report,
         // An empty attachment list is only meaningful next to why it is empty.
         attachmentCount: attached.length,
         attachmentIds: Array.isArray(input?.attachmentIds) ? input.attachmentIds.length : -1,

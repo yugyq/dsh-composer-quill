@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'composer-quill'
     const BUILD = '0.35.12'
-    const CLIENT_REVISION = '137a302e7560'
+    const CLIENT_REVISION = 'a3cd33187b20'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'
     /** The browser's own language, used when the Host has no style profile. */
@@ -113,6 +113,21 @@ window.__ModuleLoader__.load({
     if (shown === null || shown === undefined) return false
     if (typeof shown.text !== 'string') return true
     return shown.text === accepted
+  }
+
+  /**
+   * Did this exact in-memory candidate actually reach the screen? A model showing
+   * id can span several candidates and streamed revisions, and history has no id at
+   * all, so eligibility is pinned to the confirmed text and its source, not an id
+   * alone or the current visibility at settlement time.
+   */
+  function learningCandidateMatches(left, right) {
+    return left !== null && left !== undefined && right !== null && right !== undefined
+      && left.sessionId === right.sessionId
+      && left.id === right.id
+      && left.mode === right.mode
+      && left.text === right.text
+      && left.features?.kind === right.features?.kind
   }
 
   const IGNORE_STREAK_LIMIT = 1
@@ -2702,13 +2717,13 @@ const COVERED_DEBOUNCE_MS = 1200
               typeof actions?.insertText !== 'function' || node.contentEditable === 'false') return false
           if (!actions.insertText(chunk, { ...span, start, end: start })) return false
           // One content change advances draftRev once. Caret moves do not.
-          return accepted(after, 'insert', { start, end: start + chunk.length, draftRev: span.draftRev + 1 })
+          return accepted(after, 'insert', { start, end: start + chunk.length, draftRev: span.draftRev + 1 }, chunk)
         }
         // A completion always belongs at the end, even with the caret inside.
         if (caretPlacement(node) === 'inside' && typeof actions?.setDraft === 'function') {
-          return replace(after) && accepted(after, 'setDraft')
+          return replace(after) && accepted(after, 'setDraft', null, chunk)
         }
-        return insert(chunk) && accepted(after, 'insert')
+        return insert(chunk) && accepted(after, 'insert', null, chunk)
       }
       const restore = (offer) => {
         // Never roll back a rich draft through setDraft, even if the host
@@ -3762,17 +3777,37 @@ const COVERED_DEBOUNCE_MS = 1200
             enabled: input.enabled,
           }),
         })
-        // Remember what reached the screen so an accept/reject can be attributed.
-        if (input.shown !== '') {
-          input.learnedShown.current = {
-            features: featuresOf(input.shown, input.nextActive ? 'next' : 'compose'),
-            text: input.shown,
-            at: Date.now(),
-            consumed: false,
-          }
-        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [input.decisionKey])
+      // Keep the learning record in step with what is actually on screen. A streamed
+      // tail grows without changing the decision key, so refreshing only on decisions
+      // left the first delta as the remembered text and made the final accept mismatch.
+      // The id and Session fence out a new showing with the same text; consumed stays
+      // final for that showing so late frames cannot make one acceptance score twice.
+      React.useEffect(() => {
+        if (input.shown === '') return
+        const previous = input.learnedShown.current
+        const id = typeof input.suggestionId === 'string' ? input.suggestionId : ''
+        const mode = input.nextActive ? 'next' : input.historyActive ? 'history' : 'compose'
+        const features = featuresOf(input.shown, input.nextActive ? 'next' : 'compose')
+        const candidate = { sessionId: input.sessionId, id, mode, text: input.shown, features }
+        const confirmed = input.confirmedShown.current
+        if (confirmed !== null && !learningCandidateMatches(confirmed, candidate)) input.confirmedShown.current = null
+        if (previous !== null && previous.consumed === true && id !== '' && previous.id === id) {
+          input.confirmedShown.current = null
+          return
+        }
+        const fresh = input.confirmedShown.current
+        input.learnedShown.current = {
+          features,
+          text: input.shown,
+          id,
+          sessionId: input.sessionId,
+          mode,
+          at: learningCandidateMatches(fresh, candidate) ? fresh.at : Date.now(),
+          consumed: false,
+        }
+      }, [input.shown, input.suggestionId, input.sessionId, input.nextActive, input.composeActive, input.historyActive, input.confirmedShown])
     }
 
     /**
@@ -4551,7 +4586,7 @@ const COVERED_DEBOUNCE_MS = 1200
         sessionId, running, nextEnabled, draftEmpty, settings, request, dismissAll, latest,
         ghost, ghostLayer, sendDock, hydrateStored, bumpHistoryEpoch, refs, stopTimer, composing, imePending,
       } = passed
-      const { previous, retriedFor, learnedShown } = refs
+      const { previous, retriedFor, learnedShown, confirmedShown } = refs
       // A dock remounted during preedit must defer its initial prediction.
       // Only remember the position, never transfer text across sessions.
       const resume = React.useRef(null)
@@ -4606,6 +4641,7 @@ const COVERED_DEBOUNCE_MS = 1200
           }
           if (running) {
             const shown = learnedShown.current
+            const confirmed = confirmedShown.current
             // The emptied-draft order is handled by the store's own window (see
             // `onTurnStarted`): the effect does not run on the commit that clears the
             // draft, so a React-side deadline would never fire.
@@ -4613,8 +4649,9 @@ const COVERED_DEBOUNCE_MS = 1200
               // Mark it here, report it in one place only: the store's window owns the
               // `ignored(turn-started)` row, so a send cannot be counted twice.
               shown.consumed = true
-              recordOutcome(shown.features, false)
+              if (learningCandidateMatches(shown, confirmed)) recordOutcome(shown.features, false)
             }
+            confirmedShown.current = null
             // A turn started: stop any in-flight request and hide the ghost, but
             // keep the proposal. The row is hidden by `running` anyway, and keeping
             // it means a suggestion is already on screen the instant the turn ends
@@ -4890,23 +4927,59 @@ const COVERED_DEBOUNCE_MS = 1200
       }, [])
       const suggestionRef = React.useRef(null)
       const shownIds = React.useRef(new Set())
+      const shownCandidate = React.useRef(null)
+      const confirmedShown = React.useRef(null)
       const reportShown = React.useCallback(() => {
         const live = latest.current
-        if (live.locked === true || document.visibilityState === 'hidden') return
+        if (live.locked === true || document.visibilityState === 'hidden') return false
         const id = ghost.suggestionId()
-        if (id === '' || shownIds.current.has(id)) return
-        const visible = [suggestionRef.current, ghostLayer.suggestionElement()].some((element) => {
-          if (element?.isConnected !== true || element.getAttribute('data-suggestion-id') !== id) return false
+        const candidate = shownCandidate.current
+        const elements = [suggestionRef.current, ghostLayer.suggestionElement()]
+        const exposed = (element) => {
+          if (element?.isConnected !== true) return false
           if (element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return false
           const bounds = element.getBoundingClientRect()
           return bounds.width > 0 && bounds.height > 0 && bounds.left < window.innerWidth
             && bounds.top < window.innerHeight && bounds.right > 0 && bounds.bottom > 0
-        })
-        if (!visible) return
-        if (shownIds.current.size >= 512) shownIds.current.delete(shownIds.current.values().next().value)
-        shownIds.current.add(id)
-        report('shown', { id, sessionId: live.sessionId })
-      }, [ghost, ghostLayer, report])
+        }
+        // Learning eligibility always rechecks the actual content, even after this
+        // model id was already reported once. The header can be the only visible
+        // preview (rewrite/narrow host); the layer is the inline tail or placeholder.
+        let eligible = false
+        const owner = composerForDock(sessionId)
+        if (candidate !== null && !composing.has(owner) && !blockingDialog(owner)) {
+          eligible = elements.some((element) => {
+            if (!exposed(element) || element.getAttribute('data-suggestion-id') !== candidate.id) return false
+            const node = element === suggestionRef.current
+              ? element.querySelector('[data-composer-quill="proposal-preview"]')
+              : element
+            return node?.textContent === candidate.text
+          })
+          if (eligible) {
+            // Confirmation may repeat on scroll, resize or visibility events. Keep the
+            // first exposure instant for this exact content; only a new candidate/version
+            // starts a new window, and the record shares this one timestamp.
+            const previous = confirmedShown.current
+            if (!learningCandidateMatches(previous, candidate)) {
+              confirmedShown.current = { ...candidate, at: Date.now() }
+            }
+            const confirmed = confirmedShown.current
+            const record = learnedShown.current
+            if (record?.consumed !== true && learningCandidateMatches(record, candidate)) record.at = confirmed.at
+          }
+        }
+        // Telemetry keeps its original id-only dedup and never gains history or
+        // unconfirmed rows when learning cannot qualify a candidate.
+        if (id !== '' && !shownIds.current.has(id)) {
+          const visible = elements.some((element) => exposed(element) && element.getAttribute('data-suggestion-id') === id)
+          if (visible) {
+            if (shownIds.current.size >= 512) shownIds.current.delete(shownIds.current.values().next().value)
+            shownIds.current.add(id)
+            report('shown', { id, sessionId: live.sessionId })
+          }
+        }
+        return eligible
+      }, [ghost, ghostLayer, report, sessionId, composing])
       React.useEffect(() => {
         document.addEventListener('visibilitychange', reportShown)
         window.addEventListener('scroll', reportShown, true)
@@ -4984,6 +5057,8 @@ const COVERED_DEBOUNCE_MS = 1200
        */
       const dismissAll = React.useCallback((options) => {
         const shown = learnedShown.current
+        const confirmed = confirmedShown.current
+        confirmedShown.current = null
         if (shown !== null && shown.consumed !== true) {
           shown.consumed = true
           // `silent` is for a dismissal we took while the user was looking somewhere
@@ -4991,7 +5066,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // this suggestion, so it must not become a "not accepted" in the learning
           // counters. It still counts as consumed — a later dismissal must not score it.
           if (options?.silent !== true) {
-            recordOutcome(shown.features, false)
+            if (learningCandidateMatches(shown, confirmed)) recordOutcome(shown.features, false)
             const claimed = ghost.outcomeClaimed()
             ghost.noteIgnored()
             if (!claimed && typeof report === 'function') {
@@ -5052,7 +5127,7 @@ const COVERED_DEBOUNCE_MS = 1200
       useSessionBoundary({
         sessionId, running, nextEnabled, draftEmpty, settings, request, dismissAll, latest,
         ghost, ghostLayer, sendDock, hydrateStored, bumpHistoryEpoch, stopTimer,
-        composing, imePending: imeActive || settling, refs: { previous, retriedFor, learnedShown },
+        composing, imePending: imeActive || settling, refs: { previous, retriedFor, learnedShown, confirmedShown },
       })
 
       // Typing drives the compose request (debounced on the settled draft).
@@ -5197,16 +5272,24 @@ const COVERED_DEBOUNCE_MS = 1200
         // also tells Tab not to claim this key or record a failed shortcut.
         if (editor.selectionActive()) return null
         const editorNow = editor.readDraft()
-        reportShown()
+        const confirmedForAccept = reportShown() === true
         const acceptedId = ghost.suggestionId()
-        const afterInsert = (applied, path, insertedSpan = null) => {
+        const afterInsert = (applied, path, insertedSpan = null, acceptedText = '') => {
           const shown = learnedShown.current
+          const confirmed = confirmedShown.current
+          confirmedShown.current = null
           if (shown !== null && shown.consumed !== true) {
             shown.consumed = true
             // Scoring is by text: a record that no longer matches what was accepted
             // would credit a candidate the user never took. Earning rewrites back is
             // not scoring — the user accepted something, so suppression ends either way.
-            if (learningMatches(shown, latest.current)) recordOutcome(shown.features, true)
+            const live = latest.current
+            const acceptedMode = nextActive ? 'next' : historyActive ? 'history' : 'compose'
+            const sameRecord = (shown.sessionId === undefined || shown.sessionId === live.sessionId)
+              && (shown.mode === undefined || shown.mode === acceptedMode)
+              && (shown.features?.kind === undefined || shown.features.kind === `kind:${nextActive ? 'next' : 'compose'}`)
+            if (confirmedForAccept && learningCandidateMatches(shown, confirmed) && sameRecord
+                && learningMatches(shown, acceptedText)) recordOutcome(shown.features, true)
             const claimed = ghost.outcomeClaimed()
             ghost.noteAccepted()
             // The join key for capture: the Host wrote (sessionId, draftHash) when it
@@ -5244,7 +5327,7 @@ const COVERED_DEBOUNCE_MS = 1200
           // the first keystroke reached the DOM, and a next sentence belongs in an
           // empty composer.
           if (editorNow.trim() !== '') return false
-          return editor.insert(current) && afterInsert(current, 'insert')
+          return editor.insert(current) && afterInsert(current, 'insert', null, current)
         }
         if (!composeActive) {
           return historyActive && historyMatch !== null
@@ -5253,7 +5336,7 @@ const COVERED_DEBOUNCE_MS = 1200
         if (proposalIsTail) return editor.append(current, editorNow, afterInsert)
         // A rewrite belongs only to the exact draft it was computed for.
         if (editorNow.replace(/\u200b/g, '').trimEnd() !== forDraft.trimEnd()) return false
-        return editor.replace(proposal) && afterInsert(proposal, 'setDraft')
+        return editor.replace(proposal) && afterInsert(proposal, 'setDraft', null, proposal)
       }, [visible, nextActive, composeActive, historyActive, historyMatch, proposal, proposalIsTail, current, forDraft, inputActions, ghost, ghostLayer, reportShown])
 
         const [undoOffer, setUndoOffer] = React.useState(null)
@@ -5368,6 +5451,14 @@ const COVERED_DEBOUNCE_MS = 1200
       // Only long next-message predictions need more than one row.
       const statusText = nextActive ? current : (composeActive || historyActive) ? proposal : ''
       const suggestionId = nextActive || composeActive ? ghost.suggestionId() : ''
+      const shownMode = nextActive ? 'next' : historyActive ? 'history' : 'compose'
+      shownCandidate.current = statusText === '' ? null : {
+        sessionId,
+        id: typeof suggestionId === 'string' ? suggestionId : '',
+        mode: shownMode,
+        text: statusText,
+        features: featuresOf(statusText, nextActive ? 'next' : 'compose'),
+      }
       React.useEffect(() => { reportShown() }, [reportShown, suggestionId, statusText])
       const ownsStatus = !running && !locked && sessionId !== null && state.sessionId === sessionId
       const canShowStatus = state.kind === 'compose' ? composeEnabled && !draftEmpty : nextEnabled && draftEmpty
@@ -5409,7 +5500,7 @@ const COVERED_DEBOUNCE_MS = 1200
         t, decisionKey, sessionId, session, running, draft, state, history, enabled, suppress,
         droppedFrames: typeof ghost.streamDropped === 'function' ? ghost.streamDropped() : 0,
         nextActive, composeActive, historyActive, pendingCompose, pendingNext, statusText, draftEmpty,
-        shown: nextActive ? current : proposal, learnedShown, report,
+        shown: statusText, suggestionId, learnedShown, confirmedShown, report,
         // An empty attachment list is only meaningful next to why it is empty.
         attachmentCount: attached.length,
         attachmentIds: Array.isArray(input?.attachmentIds) ? input.attachmentIds.length : -1,

@@ -333,13 +333,13 @@
               typeof actions?.insertText !== 'function' || node.contentEditable === 'false') return false
           if (!actions.insertText(chunk, { ...span, start, end: start })) return false
           // One content change advances draftRev once. Caret moves do not.
-          return accepted(after, 'insert', { start, end: start + chunk.length, draftRev: span.draftRev + 1 })
+          return accepted(after, 'insert', { start, end: start + chunk.length, draftRev: span.draftRev + 1 }, chunk)
         }
         // A completion always belongs at the end, even with the caret inside.
         if (caretPlacement(node) === 'inside' && typeof actions?.setDraft === 'function') {
-          return replace(after) && accepted(after, 'setDraft')
+          return replace(after) && accepted(after, 'setDraft', null, chunk)
         }
-        return insert(chunk) && accepted(after, 'insert')
+        return insert(chunk) && accepted(after, 'insert', null, chunk)
       }
       const restore = (offer) => {
         // Never roll back a rich draft through setDraft, even if the host

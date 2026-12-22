@@ -89,6 +89,21 @@
     return shown.text === accepted
   }
 
+  /**
+   * Did this exact in-memory candidate actually reach the screen? A model showing
+   * id can span several candidates and streamed revisions, and history has no id at
+   * all, so eligibility is pinned to the confirmed text and its source, not an id
+   * alone or the current visibility at settlement time.
+   */
+  function learningCandidateMatches(left, right) {
+    return left !== null && left !== undefined && right !== null && right !== undefined
+      && left.sessionId === right.sessionId
+      && left.id === right.id
+      && left.mode === right.mode
+      && left.text === right.text
+      && left.features?.kind === right.features?.kind
+  }
+
   const IGNORE_STREAK_LIMIT = 1
 /** While the draft stays inside the on-screen proposal, wait this long. */
 const COVERED_DEBOUNCE_MS = 1200
