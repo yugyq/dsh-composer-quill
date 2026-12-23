@@ -3,7 +3,7 @@
     const h = React.createElement
 
     const NS = 'composer-quill'
-    const BUILD = '0.35.13'
+    const BUILD = '0.35.14'
     const CLIENT_REVISION = '@@CLIENT_REVISION@@'
     const ROUTE = '/composer-quill/predict'
     const BEACON = '/composer-quill/beacon'

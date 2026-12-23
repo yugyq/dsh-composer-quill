@@ -1,6 +1,6 @@
 # 开发与验证
 
-> 适用版本：0.35.13 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
+> 适用版本：0.35.14 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
 
 
 ## 1. 目录结构
@@ -395,7 +395,7 @@ npm run release:prepare -- 0.35.8 --dsh (Get-Command dsh).Source
 从 npm 升级并重启的实机验证使用临时 DSH 配置。先安装旧版，再安装新版并检查空白新会话、补写、Tab 采纳和撤销。
 
 ```powershell
-python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.35.12 --to 0.35.13
+python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.35.13 --to 0.35.14
 ```
 
 验收脚本同时观察子节点和 `data-composer-quill` 属性。建议切换为撤销时，按钮与子元素可以原位复用，只观察子节点会漏记撤销状态。参见 [MutationObserver.observe](https://developer.mozilla.org/zh-CN/docs/Web/API/MutationObserver/observe)。
