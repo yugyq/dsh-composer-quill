@@ -34,7 +34,7 @@ dsh plugin --profile web add dsh-composer-quill
 
 Use the instructions for the version you run. After installing or updating, quit the desktop app completely and reopen it; for Web, restart the DSH service and reload the page.
 
-**Compatibility:** the compatibility declaration covers DSH 0.2.x starting with `0.2.1-rc.2` and all of 0.3.x, including prereleases and stable releases. The version currently verified in practice is `0.3.0-rc.2`. `0.4.0-0` and higher are not included and require explicit support later. [Changelog](CHANGELOG.md) · [npm](https://www.npmjs.com/package/dsh-composer-quill)
+**Compatibility:** the compatibility declaration covers DSH 0.2.x starting with `0.2.1-rc.2`, all of 0.3.x, and the specific release `0.4.0-alpha.1`, including prereleases and stable releases within those older ranges. The version most recently verified in practice is `0.4.0-alpha.1`. Other 0.4 prereleases and releases, and `0.5.0` or higher, are not included and require explicit support later. [Changelog](CHANGELOG.md) · [npm](https://www.npmjs.com/package/dsh-composer-quill)
 
 > **Know what a suggestion costs**　Automatic suggestions are on by default. Even before you send a message, Quill may submit your draft, relevant conversation, and model-supported attachments to the selected model, which may incur charges. To decide when to request a suggestion, first choose **Manual only** under **Settings → Quill → Mode**.
 

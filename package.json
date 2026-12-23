@@ -5,7 +5,7 @@
   "description": "Quill for DeepSeek Harness: inline composer completion, draft rewrites, next-message predictions, and history completion.",
   "license": "MIT",
   "engines": {
-    "dsh": ">=0.2.1-rc.2 <0.4.0-0",
+    "dsh": ">=0.2.1-rc.2 <0.4.0-0 || 0.4.0-alpha.1",
     "node": ">=20"
   },
   "repository": {
