@@ -2,6 +2,13 @@
 
 [简体中文](README.zh.md) · [English](README.md)
 
+> [!IMPORTANT]
+> **维护公告**
+>
+> 感谢大家一直以来的使用、反馈、测试与包容。由于我早期开发经验不足、设计思路存在局限，插件中积累了不少问题，给大家的使用带来了困扰与不便，对此我深表歉意。
+>
+> 目前我已完成重构规划，并启动了底层重写，后续将公开全新的仓库。在新仓库公开之前，本仓库只进行必要的兼容性维护，不再新增功能。新仓库公开后，我会在这里附上链接。再次感谢大家的理解与支持。
+
 [![npm 版本](https://img.shields.io/npm/v/dsh-composer-quill?label=npm&color=orange)](https://www.npmjs.com/package/dsh-composer-quill) [![npm 月下载量](https://img.shields.io/npm/dm/dsh-composer-quill?label=downloads%2Fmonth&color=blue)](https://www.npmjs.com/package/dsh-composer-quill) [![MIT 许可证](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![GitHub：yugyq/dsh-composer-quill](https://img.shields.io/badge/GitHub-yugyq%2Fdsh--composer--quill-24292f?logo=github&logoColor=white)](https://github.com/yugyq/dsh-composer-quill) [![测试通过](https://github.com/yugyq/dsh-composer-quill/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/yugyq/dsh-composer-quill/actions/workflows/test.yml)
 
 **写消息或提示词时，有时只差后半句。** Quill 是 DeepSeek Harness（DSH）的第三方插件。写到一半停一下，看看灰字能不能接上你的意思。

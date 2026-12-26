@@ -2,6 +2,13 @@
 
 [简体中文](README.zh.md) · [English](README.md)
 
+> [!IMPORTANT]
+> **Maintenance notice**
+>
+> Thank you to everyone who has used, tested, reported issues with, contributed to, and been patient with Quill. I am sincerely sorry for the trouble and inconvenience caused by the issues that accumulated because of my limited early development experience and the shortcomings in my original design.
+>
+> I have now completed a refactoring plan and begun a ground-up rewrite, and I will publish a new repository in the future. Until that repository is public, this repository will receive only necessary compatibility maintenance, with no new features. I will add a link here once the new repository is published. Thank you again for your understanding and support.
+
 [![npm version](https://img.shields.io/npm/v/dsh-composer-quill?label=npm&color=orange)](https://www.npmjs.com/package/dsh-composer-quill) [![npm downloads per month](https://img.shields.io/npm/dm/dsh-composer-quill?label=downloads%2Fmonth&color=blue)](https://www.npmjs.com/package/dsh-composer-quill) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![GitHub: yugyq/dsh-composer-quill](https://img.shields.io/badge/GitHub-yugyq%2Fdsh--composer--quill-24292f?logo=github&logoColor=white)](https://github.com/yugyq/dsh-composer-quill) [![Tests passing](https://github.com/yugyq/dsh-composer-quill/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/yugyq/dsh-composer-quill/actions/workflows/test.yml)
 
 **Sometimes a message or prompt is only half a sentence away.** Quill is a third-party plugin for DeepSeek Harness (DSH). Pause mid-draft and see whether grey text can carry your meaning forward.
