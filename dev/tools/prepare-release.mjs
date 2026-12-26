@@ -21,9 +21,10 @@ function prepare() {
     dsh: { type: 'string' },
     python: { type: 'string', default: 'python' },
     'live-model': { type: 'boolean' },
+    fresh: { type: 'boolean' },
   } })
   if (values.help) {
-    console.log('npm run release:prepare -- <version> [--notes <file>] [--from <version>] [--dsh <launcher>] [--python <executable>] [--live-model]')
+    console.log('npm run release:prepare -- <version> [--notes <file>] [--from <version>] [--dsh <launcher>] [--python <executable>] [--live-model] [--fresh]')
     return
   }
   const [target] = positionals
@@ -40,6 +41,7 @@ function prepare() {
   if (!stable.test(prior) || semverOrder(prior, target) >= 0) {
     throw new Error('The installed comparison version must be a stable version older than the target')
   }
+  if (values.fresh && values.from) throw new Error('Use either --fresh or --from, not both')
   const notes = `docs/releases/RELEASE_NOTES_${target}.md`
   const changelog = read('CHANGELOG.md')
   if (existsSync(join(root, notes)) || changelog.split(/\r?\n/).includes(`### ${target}`)) {
@@ -84,7 +86,8 @@ function prepare() {
     run(process.execPath, [npm, 'run', 'check:version'])
     run(process.execPath, [npm, 'run', 'check:assets'])
     run(process.execPath, [npm, 'pack', '--pack-destination', destination])
-    const verify = ['dev/verify/verify_installed.py', '--from', prior, '--to', target, '--package', archive]
+    const verify = ['dev/verify/verify_installed.py', '--to', target, '--package', archive]
+    if (!values.fresh) verify.push('--from', prior)
     if (values.dsh) verify.push('--dsh', resolve(process.env.INIT_CWD ?? root, values.dsh))
     if (values['live-model']) verify.push('--live-model')
     run(values.python, verify)

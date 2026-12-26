@@ -1,6 +1,6 @@
 # 开发与验证
 
-> 适用版本：0.35.14 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
+> 适用版本：0.35.15 ｜ 宿主是手写 ESM，没有构建；浏览器端源码在 `client/`，由 `npm run build:client` 拼成 `client.js`
 
 
 ## 1. 目录结构
@@ -390,12 +390,14 @@ npm run release:prepare -- 0.35.8 --dsh (Get-Command dsh).Source
 
 脚本同步版本和构建标记，生成版本说明，重建客户端，检查打包图片，并把候选包安装到临时 DSH profile。验证通过后，终端会显示归档位置，待发布说明会进入对应版本的文件。验证失败时恢复脚本修改的文件。默认从当前版本升级，使用受控流式响应。省略 `--dsh` 时从 npm 脚本的 PATH 查找启动器，装有多个 DSH 时可像示例一样显式指定。可用 `--from` 指定对照版本、`--notes` 指定说明文件，或用 `--live-model` 验证真实模型。
 
+当上一版发布于当前宿主尚不支持的声明范围时（例如从只声明 alpha.1 的 `0.35.14` 发布 alpha.2 维护版），旧版会被宿主正确拒绝，不能先安装旧版再升级。此时给 `release:prepare` 加 `--fresh`，只把候选归档安装到新的临时 profile 并验证加载、模块、补写、Tab 采纳和撤销；`--fresh` 不能与 `--from` 同时使用。
+
 更新界面截图时，在装有目标版本的 DSH 中使用测试草稿取景。两份 README 使用 `docs/assets/` 现行截图的 GitHub 原图地址，供 GitHub 和 npm 页面显示。完整图集在 [界面预览](DETAIL.md#界面预览)，插件市场从 `screenshots.json` 读取图片路径。CI 用 `npm run check:assets` 检查 README 和市场详情引用的文件是否随 npm 包发布，也检查旧版本引用的图片路径是否仍可用。
 
 从 npm 升级并重启的实机验证使用临时 DSH 配置。先安装旧版，再安装新版并检查空白新会话、补写、Tab 采纳和撤销。
 
 ```powershell
-python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.35.13 --to 0.35.14
+python dev/verify/verify_installed.py --dsh (Get-Command dsh).Source --from 0.35.14 --to 0.35.15
 ```
 
 验收脚本同时观察子节点和 `data-composer-quill` 属性。建议切换为撤销时，按钮与子元素可以原位复用，只观察子节点会漏记撤销状态。参见 [MutationObserver.observe](https://developer.mozilla.org/zh-CN/docs/Web/API/MutationObserver/observe)。
@@ -461,6 +463,8 @@ Linux 下先检查 `xdg-user-dir DOCUMENTS` 是否返回可写的绝对路径，
 测试候选包时加 `--package` 并传入归档路径。核对新宿主时，用可重复的 `--runtime` 传入确切版本。
 
 2026-12-23 的独立兼容补丁将 `engines.dsh` 扩为 `>=0.2.1-rc.2 <0.4.0-0 || 0.4.0-alpha.1`：保留原 0.2/0.3 范围，只新增当前实测的精确版本 `0.4.0-alpha.1`，不接受该版本前后的其他 0.4 预发布或正式版。已核对安装版升级索引中从 `0.3.0-rc.4` 到 `0.4.0-alpha.1` 的条目；其中 Agent 工厂、事件、工具注册表、工作区与持久化变更不属于续笔使用的宿主面，续笔依赖的模块加载、`webServer`、`clientModules`、会话输入槽位与浏览器输入动作未列出破坏性改名。在隔离真实 Web `0.4.0-alpha.1` 中验证了模块加载、自动补写、下一句、Tab 与点击采纳、撤销、文件及聊天引用；隔离 Windows 桌面 `0.4.0-alpha.1` 中验证了 Tab/点击采纳、撤销、重复补写及提示栏对齐。纯 `0.35.13` 基线的旧归因缺陷（例如多窗原生菜单下写入成功但缺 `adopted` 遥测的断言）不随本兼容补丁修改，不能把本轮宿主适配当作那些修复已发布。
+
+2026-12-26 的维护补丁将 `engines.dsh` 扩为 `>=0.2.1-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-alpha.2`，只新增实测的 `0.4.0-alpha.2`，仍不接受该版本之后的 0.4 预发布或正式版。已核对安装版升级索引中从 `0.4.0-alpha.1` 到 `0.4.0-alpha.2` 的条目；续笔未使用本版变更的 `agentLoop.create()`、`ctx.timer`、Workspace Files、Forge、session search 或 PTC runtime，继续使用 `ctx.agents.get`、原 Web 插槽和输入框契约。在隔离真实 Web `0.4.0-alpha.2` 中验证了下一句预测、Tab 采纳与原生撤销、草稿改写建议、采用改写及撤销恢复。该维护补丁不改提示词、排序、过滤或交互逻辑。
 
 仅在 DSH 关闭时用 `dev/tools/rebuild-usage.mjs --write` 从本机日志恢复总量。工具保留原有会话与清空时间，跳过清空前的记录。轮转、旧版缺失字段以及非 DeepSeek 模型会影响估算，无法还原丢失的会话明细。默认试算不写盘。
 

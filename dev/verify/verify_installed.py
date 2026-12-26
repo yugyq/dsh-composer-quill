@@ -296,30 +296,34 @@ def verify_upgrade(launcher, prior, target, archive=None, live_model=False, chec
             shutil.copyfile(archive, local_package)
             candidate = str(local_package)
         browser = p.chromium.launch(headless=True, executable_path=CHROME or None)
-        install(launcher, root, environment, f"dsh-composer-quill@{prior}", prior)
-        with start_host(launcher, root, environment, "before") as (url, log):
-            page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="zh-CN")
-            open_composer(page, url, log, prior, check_module)
-            page.close()
+        if prior is not None:
+            install(launcher, root, environment, f"dsh-composer-quill@{prior}", prior)
+            with start_host(launcher, root, environment, "before") as (url, log):
+                page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="zh-CN")
+                open_composer(page, url, log, prior, check_module)
+                page.close()
         install(launcher, root, environment, candidate, target)
         with start_host(launcher, root, environment, "after") as (url, log):
             page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="zh-CN")
             open_composer(page, url, log, target, check_module)
-            print(f"PASS: DSH restarted and loaded {prior} → {target}", flush=True)
+            if prior is None:
+                print(f"PASS: fresh install loaded {target}", flush=True)
+            else:
+                print(f"PASS: DSH restarted and loaded {prior} → {target}", flush=True)
             smoke_after_restart(page, log, live_model)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dsh", type=Path, default=shutil.which("dsh"), help="Path to the DSH launcher (default: dsh on PATH)")
-    parser.add_argument("--from", dest="prior", required=True, help="Previous npm version")
+    parser.add_argument("--from", dest="prior", help="Previous npm version; omit to test a fresh candidate install")
     parser.add_argument("--to", dest="target", required=True, help="Expected updated version")
     parser.add_argument("--package", type=Path, help="Optional local npm archive for the updated version")
     parser.add_argument("--live-model", action="store_true", help="Use the configured model and record real model usage")
     args = parser.parse_args()
     if args.dsh is None:
         parser.error("DSH launcher not found on PATH; pass --dsh")
-    if not all(map(exact_version, (args.prior, args.target))):
+    if not exact_version(args.target) or (args.prior is not None and not exact_version(args.prior)):
         parser.error("Use exact package versions")
     launcher = args.dsh.resolve(strict=True)
     archive = args.package.resolve(strict=True) if args.package else None
